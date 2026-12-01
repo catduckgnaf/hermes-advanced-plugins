@@ -24,66 +24,73 @@
 # Every message also gets Snooze 1d and Ack. Ack keeps the item but stops the noise: repeats only edit
 # the message. A `hermes clarify clear --key KEY` from the script, a passing check or the ttl resolves it;
 # if it happens again after that it reopens with a new message.
+#
+# The entries below are patterns to adapt. Paths, unit names and profiles are placeholders: replace them
+# with your own before relying on a `check`.
 
 runbooks:
-  fleet-export:gitleaks:
-    title: Fleet export blocked
-    why: gitleaks found something that looks like a secret in fleet/. Nothing was pushed, so the fleet
-      repo on Gitea is stale until this is cleared.
-    need: Decide whether it is a real secret or a false positive.
-    owner: homelab
-    check: "cd ~/.hermes/fleet && gitleaks detect --no-git --source . -q"
+  # A backup script that asks on failure and clears on the next good run.
+  backup:nightly:
+    title: Nightly backup failed
+    why: Last night's backup did not finish and verify, so there is no new copy. Older copies are kept
+      until a new one verifies.
+    need: Find the failing step and re-run it.
+    owner: default
+    ttl: 2d
     recommended: Fix it
     options:
       - label: Fix it
         does: kanban
-        text: Find the finding with `gitleaks detect --no-git --source ~/.hermes/fleet -v`, remove the secret
-          from fleet/, rotate it if it is real, then re-run the export. Comment what was rotated.
-      - label: False positive
+        text: Read `journalctl --user -u my-backup.service` for the failing step, fix it, then
+          `systemctl --user start my-backup.service` and confirm it verifies.
+      - label: Seen
+        does: ack
+
+  # A git clone that refuses to pull over local edits. The check resolves it once the tree is clean.
+  repo-pull:local-changes:
+    title: Daily repo pull stopped
+    why: The clone has uncommitted changes, so the pull stopped instead of overwriting them. It stays on
+      the old version until this is sorted.
+    need: Keep the changes (commit them) or move them out.
+    owner: default
+    check: "test -z \"$(git -C ~/src/my-repo status --porcelain)\""
+    recommended: Sort it out
+    options:
+      - label: Sort it out
         does: kanban
-        text: Add a narrow allowlist entry for this finding to fleet/.gitleaks.toml (path + rule, no regex
-          wildcards) and re-run the export.
+        text: Review `git -C ~/src/my-repo status` and the diff. Commit and push intended changes, or save
+          stray files elsewhere and remove them, then re-run the pull.
       - label: Snooze a week
         does: snooze
         for: 7d
 
-  skills-pull:local-changes:
-    title: Skills repo daily pull failed
-    why: The skills clone has local changes, so the daily pull stopped instead of overwriting them.
-      Skills stay on the old version until this is sorted.
-    need: Keep the local changes (commit them) or throw them away.
-    owner: coding
-    check: "git -C ~/.hermes/skills diff --quiet && git -C ~/.hermes/skills diff --cached --quiet"
-    recommended: Commit them
+  # A disk check with a lower clear threshold than its alert threshold, so it does not flap.
+  disk:root:
+    title: Root disk filling up
+    why: The root filesystem was at or above 80%. This clears once it drops below 75%.
+    need: Find what is growing.
+    owner: default
+    check: "python3 -c 'import os,sys; s=os.statvfs(\"/\"); sys.exit(100*(1-s.f_bavail/s.f_blocks) >= 75)'"
     options:
-      - label: Commit them
+      - label: Look into it
         does: kanban
-        text: Review `git -C ~/.hermes/skills status` and diff, commit the intended changes with a clear
-          message, push, then confirm the next pull succeeds.
-      - label: Discard them
-        does: kanban
-        text: Save `git -C ~/.hermes/skills diff` to plugin-data, then `git reset --hard` the clone and pull.
-
-  shadow-health:*:
-    title: Weekly agy/Claude shadow health failed
-    why: The weekly shadow check compares agy and Claude Code on the same tasks; a FAIL means one of them
-      is broken or drifting and delegated work may be going to the weaker one.
-    owner: coding
-    ttl: 8d
-    options:
-      - label: Investigate
-        does: kanban
-        text: Read the latest shadow-health report, find which check failed and why, and fix or file it.
-      - label: Known issue
+        text: Find the biggest growth (`du -xh --max-depth=2 ~ | sort -h | tail`) and free space without
+          touching databases or backups.
+      - label: Seen
         does: ack
 
-  runaway-watch:*:
-    title: Runaway watch on Dysprosium
-    why: A process was using far more CPU or memory than its baseline.
+  # A noisy watcher whose alerts usually clear themselves: a short ttl and Seen first.
+  process-watch:*:
+    title: Process using too much CPU or memory
+    why: A process ran well above its usual baseline.
+    need: Usually nothing; it clears itself when the process settles.
     ttl: 1d
     options:
       - label: Seen
         does: ack
+      - label: Look into it
+        does: kanban
+        text: Find the process in the message (top, journalctl) and why it ran away.
 
   "*":
     # Fallback for every other key: no explanation yet, still dedupes and edits in place.

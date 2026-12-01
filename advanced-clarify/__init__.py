@@ -110,7 +110,7 @@ SCHEMA = {
                                                  "description": {"type": "string"}},
                 "required": ["label"], "additionalProperties": False}},
             "recommended": {"type": "string", "description": "Label of the option you recommend."},
-            "key": {"type": "string", "description": "Stable id for dedupe, e.g. 'fleet-export:gitleaks'."},
+            "key": {"type": "string", "description": "Stable id for dedupe, e.g. 'backup:nightly'."},
         },
         "required": ["question", "why"],
         "additionalProperties": False,

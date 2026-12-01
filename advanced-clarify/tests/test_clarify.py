@@ -239,7 +239,7 @@ def test_runbook_option_actions(env, monkeypatch):
 def test_example_runbooks_parse():
     hy = pytest.importorskip("hermes_yaml")
     books = core.load_runbooks(HERE / "runbooks.example.yaml", hy.safe_load)
-    assert "fleet-export:gitleaks" in books and list(books)[-1] == "*"
+    assert "backup:nightly" in books and list(books)[-1] == "*"
     for rb in books.values():
         for opt in rb.get("options") or []:
             assert opt.get("does", "answer") in core.OPTION_ACTIONS and len(opt["label"]) <= 40

@@ -34,20 +34,20 @@ The message text stays; add a stable key. Repeats now edit one message, and the 
 
 ```bash
 # before
-hermes send -t telegram "Fleet export blocked: gitleaks detected a secret in fleet/. Nothing was pushed."
+hermes send -t telegram "Nightly backup failed: checksum mismatch, nothing new was kept."
 # after
-hermes clarify ask --key fleet-export:gitleaks "Fleet export blocked: gitleaks detected a secret in fleet/. Nothing was pushed."
-# when the script sees it is fine again ("Runaway watch on Dysprosium: all clear again.")
-hermes clarify clear --key runaway-watch:dysprosium
+hermes clarify ask --key backup:nightly "Nightly backup failed: checksum mismatch, nothing new was kept."
+# when the script sees it is fine again (the next good run)
+hermes clarify clear --key backup:nightly
 # read the owner's answer later (exit 0 answered, 1 not yet, 2 unknown key)
-if choice=$(hermes clarify answer --key skills-pull:local-changes); then echo "owner chose: $choice"; fi
+if choice=$(hermes clarify answer --key repo-pull:local-changes); then echo "owner chose: $choice"; fi
 ```
 
 ```python
 import subprocess
-subprocess.run(["hermes", "clarify", "ask", "--key", "skills-pull:local-changes",
+subprocess.run(["hermes", "clarify", "ask", "--key", "repo-pull:local-changes",
                 "--option", "Commit them", "--option", "Discard them",
-                "Skills repo daily pull failed: clone has local changes."], check=False, timeout=60)
+                "Daily repo pull stopped: clone has local changes."], check=False, timeout=60)
 ```
 
 `ask` and `clear` return in milliseconds and never contact the gateway or Telegram.
@@ -63,7 +63,7 @@ subprocess.run(["hermes", "clarify", "ask", "--key", "skills-pull:local-changes"
 | `/clarify-review` | Walk open questions in chat |
 | `clarify_later` tool | `question`, `why`, `options[{label, description}]`, `recommended`, optional `key` |
 
-Keys: letters, digits and `._:/@-`, up to 120 characters, for example `fleet-export:gitleaks`.
+Keys: letters, digits and `._:/@-`, up to 120 characters, for example `backup:nightly`.
 
 ## Configure
 
