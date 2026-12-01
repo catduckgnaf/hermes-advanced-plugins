@@ -340,15 +340,31 @@ async def _loop() -> None:
 
 
 def _telegram_factory(native: Any, adapter: Any) -> None:
+    """Wire the button handler and start the delivery loop. A plugin update or reload loads a new
+    copy of this module; core re-runs the factory for it (each load has its own qualname, see
+    register), so first retire the previous copy's handler and loop on this same native client."""
     from telegram.ext import CallbackQueryHandler
     _S["app"], _S["adapter"] = native, adapter
-    native.add_handler(CallbackQueryHandler(_on_callback, pattern=r"^acl:"))
+    old = getattr(native, "_advanced_clarify", None)
+    if old:
+        try:
+            native.remove_handler(old["handler"])
+        except Exception:
+            pass
+        if old.get("task") is not None and not old["task"].done():
+            old["task"].cancel()
+    handler = CallbackQueryHandler(_on_callback, pattern=r"^acl:")
+    native.add_handler(handler)
     task = _S["task"]
     if task is None or task.done():
         try:
             _S["task"] = _S["ctx"].spawn_task(_loop(), name=f"{PLUGIN}:loop")
         except RuntimeError:  # no running loop: the first tap or the next connect starts it
             log.warning("no running event loop at connect; delivery loop not started")
+    try:
+        native._advanced_clarify = {"handler": handler, "task": _S["task"]}
+    except Exception:
+        pass
 
 
 # --------------------------------------------------------------------------- /clarify-review
@@ -450,4 +466,9 @@ def register(ctx: Any) -> None:
     ctx.register_cli_command(name="clarify", help="Questions for the owner from scripts, cron and Kanban",
                              setup_fn=_cli_setup, handler_fn=_cli)
     ctx.register_command("clarify-review", review, description="Walk open Advanced Clarify questions")
-    ctx.register_telegram_handler(_telegram_factory)
+    # Core wires each (plugin, factory qualname) once per Telegram client, so give every load of this
+    # module its own qualname: after an update or reload the new copy is wired (and retires the old).
+    def factory(native: Any, adapter: Any) -> None:
+        _telegram_factory(native, adapter)
+    factory.__qualname__ = f"_telegram_factory@{id(_S):x}"
+    ctx.register_telegram_handler(factory)
