@@ -11,8 +11,10 @@ sends ONE notice per new or re-opened incident:
 * otherwise as plain text through ``hermes send`` with the exact commands to run.
 
 ``bot_chat_output`` (off | copy | redirect) handles jobs that deliver into a profile's Bot Chat, and
-``/cron-review`` walks open incidents in any chat. Jobs and incidents change only through the public
-``hermes`` CLI; jobs.json and executions.db are only read.
+``/cron-review`` walks open incidents in any chat. ``halt_as_failure`` (on by default) records a cron run
+that core's tool-loop guardrail stopped as failed instead of ok (see ``halt.py``), so it reaches you too.
+Jobs and incidents change only through the public ``hermes`` CLI; jobs.json and executions.db are only
+read.
 """
 from __future__ import annotations
 
@@ -27,12 +29,13 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from . import core
+from . import core, halt
 
 log = logging.getLogger("advanced-cron")
 PLUGIN = "advanced-cron"
 DEFAULTS = {"notify": "auto", "telegram_target": "telegram", "bot_chat_output": "off",
-            "redirect_to": "telegram", "poll_seconds": 60, "max_age_days": 14, "notify_recovered": True}
+            "redirect_to": "telegram", "poll_seconds": 60, "max_age_days": 14, "notify_recovered": True,
+            "halt_as_failure": True}
 ANSWERS = {"Rerun": "rerun", "Fix": "fix"}
 COPY_CHARS = 3500
 KEEP_DONE_DAYS = 30
@@ -439,9 +442,21 @@ def _cli(args: Any) -> None:
         print("\n".join(undo_redirects(root, args.job)))
 
 
+def _on_llm_output(**kw: Any) -> Optional[str]:
+    """``transform_llm_output`` in every profile that enables the plugin; acts only on cron turns."""
+    if kw.get("platform") != "cron" or not _setting("halt_as_failure"):
+        return None
+    try:
+        return halt.mark(**kw)
+    except Exception as exc:  # never break a turn
+        log.warning("halt_as_failure skipped: %s", exc)
+        return None
+
+
 def register(ctx: Any) -> None:
     _S["ctx"] = ctx
     ctx.register_hook("on_kanban_dispatch_tick", _on_tick)
+    ctx.register_hook("transform_llm_output", _on_llm_output)
     ctx.register_command("cron-review", review, description="Walk open cron incidents in every profile",
                          args_hint="[list]")
     ctx.register_cli_command(name="advanced-cron", help="Cron failure notices and Bot Chat delivery",

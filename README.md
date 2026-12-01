@@ -7,7 +7,7 @@ Four small plugins for [Hermes Agent](https://github.com/NousResearch/hermes-age
 | [**Advanced Kanban**](advanced-kanban/) | Waits become dependencies. A card that has to wait on CI, a review, a merge or a time hands off to a follow-up card that starts on its own. No card ever parks and nobody has to wake it. |
 | [**Advanced Clarify**](advanced-clarify/) | `clarify` for places with no live chat. Kanban workers, cron runs and host scripts can ask you a question with the reason, what's needed and options. You answer from a Telegram button or `/clarify-review`, and repeats update one message instead of piling up. |
 | [**Advanced Skill Review**](advanced-skill-review/) | With skill approval on, proposals stop getting buried. Each one says why, what changes and what you need to decide, reaches you once, and `/skill-review` walks you through them. |
-| [**Advanced Cron**](advanced-cron/) | Nothing a cron job does gets lost in a bot chat. A failed routine reaches you once with Rerun, Fix, Snooze and Ack (through Advanced Clarify when installed), repeats update the same message, and recovery clears it. Optionally copies or redirects jobs that deliver to a bot chat. |
+| [**Advanced Cron**](advanced-cron/) | Nothing a cron job does gets lost in a bot chat. A failed routine reaches you once with Rerun, Fix, Snooze and Ack (through Advanced Clarify when installed), repeats update the same message, and recovery clears it. A run that gives up on a tool loop counts as a failure, not a success. Optionally copies or redirects jobs that deliver to a bot chat. |
 
 ## Why I built these
 

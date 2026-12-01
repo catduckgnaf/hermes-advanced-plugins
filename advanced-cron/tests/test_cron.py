@@ -31,7 +31,7 @@ def asks(plugin):
 
 
 def test_registers_hook_command_and_cli(plugin):
-    assert set(plugin.ctx.hooks) == {"on_kanban_dispatch_tick"}
+    assert set(plugin.ctx.hooks) == {"on_kanban_dispatch_tick", "transform_llm_output"}
     assert "cron-review" in plugin.ctx.commands
     setup, handler = plugin.ctx.cli["advanced-cron"]
     parser = argparse.ArgumentParser()
