@@ -5,6 +5,8 @@ JSON file into ``<root>/plugin-data/advanced-clarify/spool/``. The gateway (Tele
 into one SQLite store, sends one message per question with buttons, edits that same message on repeats
 and on resolve, runs runbook checks and TTLs, and carries answers back to blocked Kanban cards with
 the public ``hermes kanban comment`` / ``unblock`` CLI. ``/clarify-review`` walks open items in chat.
+Every question also has Revise: the owner's typed reply is stored as ``revise: <text>``.
+``clarify_spool.py`` is the stdlib-only fast path for host scripts (no Hermes start-up).
 """
 from __future__ import annotations
 
@@ -147,11 +149,17 @@ def _tool(args: Any, **_: Any) -> str:
 
 # --------------------------------------------------------------------------- answers (Telegram taps and /clarify-review)
 
+REVISE_ASK = "Reply with what should change."
+
+
 def apply(st: core.Store, row: dict, action: str) -> str:
-    """Apply 's', 'a' or 'o<N>' to a row. Returns a short confirmation."""
+    """Apply 's', 'a', 'r' or 'o<N>' to a row. Returns a short confirmation. 'r' changes nothing yet:
+    the caller sends the Revise prompt and the reply goes through ``revise``."""
     if row["state"] not in ("open", "snoozed"):
         return "Already handled."
     v = core.view(row, core.match_runbook(runbooks(), row["key"]))
+    if action == "r":
+        return REVISE_ASK
     if action == "s":
         st.act(row["key"], "snooze", until=st.clock() + core.DAY)
         return "Snoozed for 1 day."
@@ -182,6 +190,32 @@ def apply(st: core.Store, row: dict, action: str) -> str:
     return f"Answered: {opt['label']}"
 
 
+def revise(st: core.Store, row: dict, text: str) -> str:
+    """Store the owner's free text as ``revise: <text>``. A runbook with a ``does: kanban`` option
+    gets a card for its owner carrying the revision; a worker's card gets it as the usual comment."""
+    if row["state"] not in ("open", "snoozed"):
+        return "Already handled."
+    try:
+        answer = core.revise_answer(text)
+    except ValueError as exc:
+        return str(exc).capitalize() + "."
+    revision = answer[len(core.REVISE):]
+    v = core.view(row, core.match_runbook(runbooks(), row["key"]))
+    plan = next((o for o in v["options"] if o.get("does") == "kanban"), None)
+    note, said = None, f"Revision saved for {v['title']}."
+    if plan is not None:
+        owner = v["owner"] or _S["profile"]
+        ok, out = _hermes("kanban", "create", f"{v['title']}: revised"[:200], "--assignee", owner, "--body",
+                          f"The owner revised this ({row['key']}):\n{revision}\n\n"
+                          f"Runbook plan it replaces: {plan.get('text') or plan['label']}\n\n"
+                          f"Question:\n{v['text'] or v['title']}",
+                          "--idempotency-key", f"acl:{row['key']}:{row['count']}:revise")
+        note = f"card for {owner}" if ok else f"card failed: {out[:120]}"
+        said = f"Revision saved; card created for {owner}." if ok else f"Revision saved, but no card: {out}"
+    st.revise(row["key"], revision, note=note)
+    return said
+
+
 def owners() -> set:
     ids: set = set()
     extra = getattr(getattr(_S["adapter"], "config", None), "extra", None) or {}
@@ -205,6 +239,23 @@ def target_chat() -> Optional[str]:
     return ids[0] if len(ids) == 1 else None
 
 
+def handle_reply(chat: Any, reply_to: Any, text: str, user_id: Any) -> str:
+    """A text reply to a Revise prompt or to an open question's message (see ``core.Store.watched``)."""
+    if not core.is_owner(user_id, owners()):
+        return "Only the owner can answer this."
+    st = store()
+    try:
+        key = st.watched().get((str(chat), str(reply_to)))
+        row = st.get(key) if key else None
+        return revise(st, row, text) if row else "Already handled or expired."
+    finally:
+        st.close()
+
+
+def _refresh_watched(st: core.Store) -> None:
+    _RT["watched"] = st.watched()
+
+
 def handle_tap(data: str, user_id: Any) -> str:
     parsed = core.parse_callback(data)
     if not parsed:
@@ -226,7 +277,55 @@ async def _on_callback(update: Any, context: Any) -> None:
         await query.answer(text[:190])
     except Exception:
         pass
+    if text == REVISE_ASK:
+        await _revise_prompt(context.bot, core.parse_callback(query.data)[0])
     await _pass()
+
+
+async def _revise_prompt(bot: Any, nonce: str) -> None:
+    """Send the ForceReply prompt under the question and remember it, so the reply is caught."""
+    st = await asyncio.to_thread(store)
+    try:
+        row = st.by_nonce(nonce)
+        if not row or not row.get("chat"):
+            return
+        title = core.view(row, core.match_runbook(runbooks(), row["key"]))["title"]
+        try:
+            from telegram import ForceReply
+            markup = ForceReply(selective=True, input_field_placeholder="What should change?")
+        except Exception:
+            markup = None
+        msg = await bot.send_message(chat_id=row["chat"], text=f"Revise: {title}\n{REVISE_ASK}",
+                                     reply_to_message_id=int(row["msg"]) if row.get("msg") else None,
+                                     reply_markup=markup)
+        st.set_fields(row["key"], revise_msg=str(msg.message_id), dirty=1)
+        _refresh_watched(st)
+    except Exception as exc:
+        log.warning("revise prompt for %s failed: %s", nonce, exc)
+    finally:
+        st.close()
+
+
+async def _on_reply(update: Any, context: Any) -> None:
+    msg = update.effective_message
+    said = await asyncio.to_thread(handle_reply, msg.chat_id, msg.reply_to_message.message_id, msg.text or "",
+                                   getattr(msg.from_user, "id", None))
+    try:
+        await msg.reply_text(said[:400])
+    except Exception:
+        pass
+    await _pass()
+
+
+def _is_revise_reply(message: Any) -> bool:
+    """Handler filter: an owner's text reply to a message we watch. Anything else is left to core."""
+    to = getattr(message, "reply_to_message", None)
+    text = getattr(message, "text", None)
+    if to is None or not text or text.startswith("/"):
+        return False
+    if (str(message.chat_id), str(to.message_id)) not in (_RT.get("watched") or {}):
+        return False
+    return core.is_owner(getattr(getattr(message, "from_user", None), "id", None), owners())
 
 
 # --------------------------------------------------------------------------- gateway loop
@@ -327,6 +426,7 @@ async def _pass() -> None:
                 await deliver(st, app.bot, chat, books, markup=_markup)
             else:
                 log.warning("no target chat: set plugins.entries.%s.settings.chat_id", PLUGIN)
+            _refresh_watched(st)
         finally:
             st.close()
 
@@ -342,22 +442,45 @@ async def _loop() -> None:
         await asyncio.sleep(float(_setting("poll_seconds", 20) or 20))
 
 
+def _reply_handler() -> Any:
+    from telegram.ext import MessageHandler, filters
+
+    class RevisePrompt(filters.MessageFilter):
+        def filter(self, message: Any) -> bool:
+            return _is_revise_reply(message)
+    return MessageHandler(filters.TEXT & filters.REPLY & RevisePrompt(), _on_reply)
+
+
+def _hoist(native: Any, handlers: list) -> None:
+    """Put our (narrowly scoped) group-0 handlers first: PTB runs only the first match per group and
+    core's catch-alls would otherwise win when this runs after connect (a reload in a live gateway).
+    Never ApplicationHandlerStop: core expects every update to reach its group-99 observer."""
+    table = getattr(native, "handlers", None)
+    group = table.get(0) if isinstance(table, dict) else None
+    if isinstance(group, list):
+        ids = {id(h) for h in handlers}
+        group[:] = [h for h in group if id(h) in ids] + [h for h in group if id(h) not in ids]
+
+
 def _telegram_factory(native: Any, adapter: Any) -> None:
-    """Wire the button handler and start the delivery loop. A plugin update or reload loads a new
-    copy of this module; core re-runs the factory for it (each load has its own qualname, see
-    register), so first retire the previous copy's handler and loop on this same native client."""
+    """Wire the button and reply handlers and start the delivery loop. A plugin update or reload loads
+    a new copy of this module; core re-runs the factory for it (each load has its own qualname, see
+    register), so first retire the previous copy's handlers and loop on this same native client."""
     from telegram.ext import CallbackQueryHandler
     _S["app"], _S["adapter"] = native, adapter
     old = getattr(native, "_advanced_clarify", None)
     if old:
-        try:
-            native.remove_handler(old["handler"])
-        except Exception:
-            pass
+        for h in old.get("handlers") or [old.get("handler")]:  # 1.0.x kept a single "handler"
+            try:
+                native.remove_handler(h)
+            except Exception:
+                pass
         if old.get("task") is not None and not old["task"].done():
             old["task"].cancel()
-    handler = CallbackQueryHandler(_on_callback, pattern=r"^acl:")
-    native.add_handler(handler)
+    handlers = [CallbackQueryHandler(_on_callback, pattern=r"^acl:"), _reply_handler()]
+    for handler in handlers:
+        native.add_handler(handler)
+    _hoist(native, handlers)
     task = _S["task"]
     if task is None or task.done():
         try:
@@ -365,7 +488,7 @@ def _telegram_factory(native: Any, adapter: Any) -> None:
         except RuntimeError:  # no running loop: the first tap or the next connect starts it
             log.warning("no running event loop at connect; delivery loop not started")
     try:
-        native._advanced_clarify = {"handler": handler, "task": _S["task"]}
+        native._advanced_clarify = {"handlers": handlers, "handler": handlers[0], "task": _S["task"]}
     except Exception:
         pass
     _RT["native"], _RT["adapter"] = native, adapter
@@ -378,9 +501,17 @@ def _telegram_factory(native: Any, adapter: Any) -> None:
 # --------------------------------------------------------------------------- /clarify-review
 
 def review(raw_args: str = "", **_: Any) -> str:
-    st, done = store(), 0
+    """Walk open questions; ``/clarify-review revise KEY text`` stores a revision directly."""
+    st, done, asked = store(), 0, []
     try:
         books = runbooks()
+        verb, _sp, rest = (raw_args or "").strip().partition(" ")
+        if verb == "revise":
+            key, _sp, text = rest.strip().partition(" ")
+            row = st.get(key) if key else None
+            if not row or not text.strip():
+                return "Usage: /clarify-review revise KEY what should change (KEY of an open question)"
+            return revise(st, row, text)
         if not st.rows(("open",)):
             return "Nothing waiting."
         for row in st.rows(("open",)):
@@ -389,20 +520,37 @@ def review(raw_args: str = "", **_: Any) -> str:
             choices = [{"value": f"o{i}", "label": o["label"] + (" (recommended)" if o["label"] == v["recommended"]
                                                                   else ""), "description": o.get("description")}
                        for i, o in opts]
-            choices += [{"value": "s", "label": "Snooze 1d"}, {"value": "skip", "label": "Skip"},
-                        {"value": "stop", "label": "Stop"}]
+            choices += [{"value": "s", "label": "Snooze 1d"},
+                        {"value": "r", "label": "Revise", "description": "type what should change"},
+                        {"value": "skip", "label": "Skip"}, {"value": "stop", "label": "Stop"}]
             text, _b = core.render(row, v)
             picked = _S["ctx"].ask_choice(text, choices)
             if picked is None:
                 return _listing(st) + "\n\n(This surface cannot ask; answer with the Telegram buttons.)"
             if picked == "stop":
                 break
-            if picked != "skip":
+            if picked == "r":
+                asked.append(row["key"])
+                _prompt_from_thread(row)
+            elif picked != "skip":
                 apply(st, row, picked)
                 done += st.get(row["key"])["state"] != "open"
-        return f"Reviewed: {done} answered or snoozed. {len(st.rows(('open',)))} still open."
+        tail = "".join(f"\nRevise {k}: reply to its Telegram prompt, or /clarify-review revise {k} <text>"
+                       for k in asked)
+        return f"Reviewed: {done} answered or snoozed. {len(st.rows(('open',)))} still open." + tail
     finally:
         st.close()
+
+
+def _prompt_from_thread(row: dict) -> None:
+    """From the sync review handler: have the gateway loop send the Telegram Revise prompt."""
+    loop, native = _RT.get("loop"), _S["app"] or _RT.get("native")
+    if loop is None or native is None or not row.get("nonce") or not getattr(loop, "is_running", lambda: False)():
+        return
+    try:
+        asyncio.run_coroutine_threadsafe(_revise_prompt(native.bot, row["nonce"]), loop)
+    except Exception as exc:
+        log.warning("could not send the revise prompt: %s", exc)
 
 
 def _listing(st: core.Store, states: tuple = core.ACTIVE) -> str:

@@ -354,7 +354,8 @@ def test_review_walks_open_items_recommended_first(env):
 
     acl._S["ctx"] = Ctx()
     assert acl.review("") == "Reviewed: 1 answered or snoozed. 1 still open."
-    assert asked[0][0]["label"] == "Fix (recommended)" and [c["value"] for c in asked[0][-3:]] == ["s", "skip", "stop"]
+    assert asked[0][0]["label"] == "Fix (recommended)"
+    assert [c["value"] for c in asked[0][-4:]] == ["s", "r", "skip", "stop"]
     assert st.get("a")["answer"] == "Fix"
     acl._S["ctx"] = SimpleNamespace(ask_choice=lambda q, c: None)
     assert "cannot ask" in acl.review("")

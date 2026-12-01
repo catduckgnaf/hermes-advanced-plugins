@@ -3,6 +3,7 @@
 Stdlib only and no Hermes imports, so host scripts, the gateway and the tests share one code path.
 Every question has a key. Asking again with the same key never makes a new question: it bumps the
 count and marks the Telegram message for an edit. States: open, answered, snoozed, acked, resolved.
+A Revise answer is free text stored as ``revise: <text>`` (``REVISE``) in the same answer column.
 """
 from __future__ import annotations
 
@@ -17,10 +18,12 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 ACTIVE = ("open", "snoozed", "acked")
-CB_RE = re.compile(r"^acl:([0-9a-f]{10}):(o[0-5]|s|a)$")
+CB_RE = re.compile(r"^acl:([0-9a-f]{10}):(o[0-5]|s|a|r)$")
 KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,119}$")
 OPTION_ACTIONS = ("answer", "snooze", "ack", "kanban")
 MAX_OPTIONS = 6
+REVISE = "revise: "   # answer prefix for a Revise reply: `revise: <owner's text>`
+MAX_REVISE = 1000
 DAY = 86400
 
 
@@ -143,7 +146,9 @@ def render(row: dict, v: dict) -> tuple[str, list[list[tuple[str, str]]]]:
     seen = f"Seen {row['count']}x, last {_hm(row['last_seen'])}" if row["count"] > 1 else f"Seen {_hm(row['last_seen'])}"
     lines.append(seen + (f" (from {origin})" if origin else ""))
     if state == "answered":
-        lines.append(f"Answered: {row['answer']} at {_hm(row['answered_at'])}")
+        answer = row["answer"] or ""
+        lines.append(f"Revised at {_hm(row['answered_at'])}: {answer[len(REVISE):]}" if is_revise(answer)
+                     else f"Answered: {answer} at {_hm(row['answered_at'])}")
     elif state == "snoozed":
         lines.append(f"Snoozed until {time.strftime('%a %H:%M', time.localtime(row['snooze_until'] or 0))}")
     elif state == "acked":
@@ -152,15 +157,29 @@ def render(row: dict, v: dict) -> tuple[str, list[list[tuple[str, str]]]]:
         lines.append(f"Resolved {_hm(row['answered_at'])}" + (f": {row['note']}" if row.get("note") else ""))
     if state != "open" or not row.get("nonce"):
         return "\n".join(lines), []
+    if row.get("revise_msg"):
+        lines.append("Revise: reply to the prompt below (or to this message) with what should change.")
     n = row["nonce"]
     buttons = [[(("* " if o["label"] == v["recommended"] else "") + o["label"], f"acl:{n}:o{i}")]
                for i, o in enumerate(v["options"])]
-    buttons.append([("Snooze 1d", f"acl:{n}:s"), ("Ack", f"acl:{n}:a")])
+    buttons.append([("Snooze 1d", f"acl:{n}:s"), ("Ack", f"acl:{n}:a"), ("Revise", f"acl:{n}:r")])
     return "\n".join(lines), buttons
 
 
+def is_revise(answer: Optional[str]) -> bool:
+    return bool(answer) and answer.startswith(REVISE)
+
+
+def revise_answer(text: Any) -> str:
+    """Owner's free text -> the stored answer ``revise: <text>`` (one line, trimmed). Raises ValueError."""
+    text = " ".join(str(text or "").split())[:MAX_REVISE]
+    if not text:
+        raise ValueError("a revision needs some text")
+    return REVISE + text
+
+
 def parse_callback(data: str) -> Optional[tuple[str, str]]:
-    """``acl:<nonce>:<o0..o5|s|a>`` -> (nonce, action); anything else -> None."""
+    """``acl:<nonce>:<o0..o5|s|a|r>`` -> (nonce, action); anything else -> None."""
     m = CB_RE.match(data or "")
     return (m.group(1), m.group(2)) if m else None
 
@@ -187,7 +206,7 @@ CREATE TABLE IF NOT EXISTS q(
   profile TEXT, source TEXT, task TEXT, board TEXT, state TEXT NOT NULL DEFAULT 'open',
   count INTEGER NOT NULL DEFAULT 1, first_seen REAL, last_seen REAL, answer TEXT, answered_at REAL,
   snooze_until REAL, note TEXT, chat TEXT, msg TEXT, nonce TEXT UNIQUE, dirty INTEGER NOT NULL DEFAULT 1,
-  kanban TEXT, kanban_at REAL, checked_at REAL);
+  kanban TEXT, kanban_at REAL, checked_at REAL, revise_msg TEXT);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 """
 
@@ -201,6 +220,9 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(q)")}
+        if "revise_msg" not in cols:  # stores made by 1.0.x
+            self.db.execute("ALTER TABLE q ADD COLUMN revise_msg TEXT")
 
     def close(self) -> None:
         self.db.close()
@@ -254,7 +276,8 @@ class Store:
             vals = [None if (k == "options" and v == "[]") else v for k, v in fields.items()]
             if row["state"] == "resolved":  # it came back: new question, new message
                 self.db.execute(f"UPDATE q SET {sets}, state='open', count=count+1, last_seen=?, answer=NULL, "
-                                "answered_at=NULL, note=NULL, msg=NULL, nonce=?, dirty=1, kanban=NULL WHERE key=?",
+                                "answered_at=NULL, note=NULL, msg=NULL, nonce=?, dirty=1, kanban=NULL, "
+                                "revise_msg=NULL WHERE key=?",
                                 (*vals, now, secrets.token_hex(5), key))
                 return "reopened"
             self.db.execute(f"UPDATE q SET {sets}, count=count+1, last_seen=?, dirty=1 WHERE key=?",
@@ -285,6 +308,24 @@ class Store:
             "THEN ? ELSE answered_at END, snooze_until=?, note=COALESCE(?, note), nonce=NULL, dirty=1, "
             "kanban=CASE WHEN ?='answered' AND task IS NOT NULL THEN 'pending' ELSE kanban END WHERE key=?",
             (state, answer, state, now, until, note, state, key)))
+
+    def revise(self, key: str, text: Any, note: Optional[str] = None) -> str:
+        """Store the owner's free-text revision as the answer (``revise: <text>``); returns it."""
+        answer = revise_answer(text)
+        self.act(key, "answer", answer=answer, note=note)
+        return answer
+
+    def watched(self) -> dict:
+        """``{(chat, message_id): key}`` whose text replies are revisions: every Revise prompt (so a
+        late reply is caught, not handed to the agent) and the message of each open question."""
+        out = {}
+        for r in self.db.execute("SELECT key, state, chat, msg, revise_msg FROM q WHERE chat IS NOT NULL "
+                                 "AND (revise_msg IS NOT NULL OR (state='open' AND msg IS NOT NULL))"):
+            if r["revise_msg"]:
+                out[(str(r["chat"]), str(r["revise_msg"]))] = r["key"]
+            if r["state"] == "open" and r["msg"]:
+                out[(str(r["chat"]), str(r["msg"]))] = r["key"]
+        return out
 
     def wake_snoozed(self) -> int:
         """Snoozes that ran out become open again with a fresh message (an edit would not notify)."""

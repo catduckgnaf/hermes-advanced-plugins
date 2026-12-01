@@ -65,9 +65,9 @@ def test_reload_rewires_and_retires_the_old_copy():
     assert f1.__qualname__ != f2.__qualname__  # core keys wiring by qualname: the new copy gets wired
     native = Native()
     f1(native, None)
-    assert len(native.handlers) == 1 and len(c1.spawned) == 1
+    assert len(native.handlers) == 2 and len(c1.spawned) == 1
     f2(native, None)  # what core's rewire does after the update
-    assert len(native.handlers) == 1 and native.handlers[0] is native._advanced_clarify["handler"]
+    assert native.handlers == native._advanced_clarify["handlers"]
     assert c1.spawned[0].cancelled and len(c2.spawned) == 1 and not c2.spawned[0].cancelled
     assert new._S["app"] is native
 
@@ -92,6 +92,6 @@ def test_update_inside_running_gateway_takes_over_without_core_rewire():
     second = load("acl_update_second")
     c2 = Ctx()
     second.register(c2)                    # `hermes plugins update` reloads; core does not rewire
-    assert second._S["app"] is native and len(native.handlers) == 1
+    assert second._S["app"] is native and len(native.handlers) == 2
     assert c1.spawned[0].cancelled and len(c2.spawned) == 1
     first._RT.clear()
