@@ -11,7 +11,7 @@ Nothing a cron job does gets lost in a bot chat. Stock Hermes records every cron
 - **Failures reach you.** On Kanban dispatcher ticks in the root gateway (at most once a minute), the plugin reads core's cron incidents for every profile home (root and `profiles/*`). For each new or re-opened incident you get **one** Telegram notice with the profile, job name, failure type, a short error, the last good run and the next run.
   - **With [Advanced Clarify](../advanced-clarify/) enabled** (the preferred path), each incident becomes one clarify question with the key `cron:<profile>:<incident_id>` and the buttons **Rerun**, **Fix**, **Snooze 1d** and **Ack**. A repeat of the same failure edits that message ("Seen 3x"). When core resolves the incident after a clean run, the plugin runs `hermes clarify clear` and the message is edited to say it was resolved. On each pass Advanced Cron reads your answers with `hermes clarify list --all --json` and carries them out itself:
     - **Rerun** runs `hermes -p <profile> cron run <job>`.
-    - **Fix** runs `hermes kanban create` to open a card for the owning profile with the error, the incident and the job id.
+    - **Fix** runs `hermes kanban create` to open a card for the owning profile with the error, the incident and the job id. Kanban workers cannot run cron jobs, so the card tells the worker to fix the cause and complete the card; when it is done, Advanced Cron reruns the job once itself. If the job recovers while the card is still idle (todo, ready or blocked), Advanced Cron completes the card with that note, so no stale Fix card stays on the board.
     - Clarify's own **Ack** runs `hermes -p <profile> cron incidents ack <id>`, which also clears the Bots-tab card.
     - Clarify's own **Snooze 1d** is handled by clarify.
 
@@ -79,12 +79,13 @@ Jobs with `deliver: local` (and `failure_deliver: local`) are never changed or c
 ## Disclosure
 
 - **Reads (read-only):** `<home>/cron/executions.db` for the root home and each `profiles/<name>/`, opened with SQLite `mode=ro`. That covers the `cron_incidents` rows and the newest `completed` row of `executions` for "last good run". Also `<home>/cron/jobs.json` (name, next run, delivery) and, in `copy` mode, `<home>/cron/output/<job>/*.md`. These are core's on-disk formats, not a published API. The Hermes CLI has no machine-readable incident listing and cuts the error short. Every read is wrapped: if a future core changes the schema, that home reads as "no incidents" and nothing is written. The only Hermes import is `halt_as_failure` building its match pattern from core's own halt reply (`agent.tool_guardrails`, `run_agent`), once, inside the agent process; if that fails it uses the fixed 0.23.5 wording.
-- **Writes** only under `<root>/plugin-data/advanced-cron/`: `state.json` and `state.lock`. `state.json` holds announced incidents, the clarify key, the last answer handled, copy positions and redirect records. Finished incidents are dropped after 30 days. It never writes `jobs.json`, `executions.db`, core files, SOUL.md, MEMORY.md or USER.md.
+- **Writes** only under `<root>/plugin-data/advanced-cron/`: `state.json` and `state.lock`. `state.json` holds announced incidents, the clarify key, the last answer handled, the Fix card id and its state, copy positions and redirect records. Finished incidents are dropped after 30 days. It never writes `jobs.json`, `executions.db`, core files, SOUL.md, MEMORY.md or USER.md.
 - **Commands run** (as the gateway user, through `hermes`):
   - `clarify --help` (detection), `clarify ask|clear|list --all --json`
   - `-p <profile> cron run <job>` (Rerun)
   - `-p <profile> cron incidents ack <id>` (Ack)
   - `kanban create <title> --assignee <profile> --body ... --created-by advanced-cron --idempotency-key advanced-cron:<profile>:<incident>:<round>` (Fix)
+  - `kanban show <card> --json` (follow the Fix card), `kanban complete <card> --result ...` (only an idle Fix card whose job already recovered), and `-p <profile> cron run <job>` once after the Fix card is done
   - `-p <profile> cron edit <job> --deliver ... [--failure-deliver ...]` (`redirect` and `undo-redirects`)
   - `send -t <telegram_target> -q [-s <subject>] -- <text>`
 

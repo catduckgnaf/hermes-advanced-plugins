@@ -90,6 +90,50 @@ def test_answers_are_carried_out_once(plugin, failing):
     assert plugin.runner.named("cron", "incidents", "ack") == [["-p", "shop", "cron", "incidents", "ack", inc]]
 
 
+def _fix(plugin, root):
+    plugin.scan(root)
+    key = asks(plugin)[0][asks(plugin)[0].index("--key") + 1]
+    plugin.runner.rows[key] = {"key": key, "state": "answered", "answer": "Fix", "answered_at": 100.0}
+    plugin.runner.cards["t_abc123"] = "ready"
+    plugin.scan(root)
+    [card] = plugin.runner.named("kanban", "create")
+    return card
+
+
+def test_fix_card_tells_worker_not_to_run_the_job(plugin, failing):
+    root, prof, inc = failing
+    body = _fix(plugin, root)
+    body = body[body.index("--body") + 1]
+    assert "Do not run the job yourself" in body and "cron run" not in body
+
+
+def test_completed_fix_card_reruns_the_job_once(plugin, failing):
+    root, prof, inc = failing
+    _fix(plugin, root)
+    plugin.scan(root)
+    assert plugin.runner.named("cron", "run") == []
+    plugin.runner.cards["t_abc123"] = "done"
+    plugin.scan(root)
+    plugin.scan(root)
+    assert plugin.runner.named("cron", "run") == [["-p", "shop", "cron", "run", JOB["id"]]]
+    assert plugin.runner.named("kanban", "complete") == []
+
+
+def test_recovery_closes_an_idle_fix_card_but_not_a_running_one(plugin, failing, ledger):
+    root, prof, inc = failing
+    _fix(plugin, root)
+    plugin.runner.cards["t_abc123"] = "running"
+    ledger.succeed(prof, JOB["id"])
+    plugin.scan(root)
+    assert plugin.runner.named("kanban", "complete") == []
+    plugin.runner.cards["t_abc123"] = "blocked"
+    plugin.scan(root)
+    plugin.scan(root)
+    [done] = plugin.runner.named("kanban", "complete")
+    assert done[2] == "t_abc123" and "ran clean again" in done[done.index("--result") + 1]
+    assert plugin.runner.named("cron", "run") == []
+
+
 def test_failure_after_an_answer_asks_a_fresh_question(plugin, failing, ledger):
     root, prof, inc = failing
     plugin.scan(root)

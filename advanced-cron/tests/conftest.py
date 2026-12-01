@@ -58,12 +58,16 @@ class Runner:
     """Stands in for ``hermes``: records argv, answers ``clarify list --json`` from ``rows``."""
 
     def __init__(self):
-        self.calls, self.rows, self.fail = [], {}, set()
+        self.calls, self.rows, self.fail, self.cards = [], {}, set(), {}
 
     def __call__(self, *args, timeout=120):
         self.calls.append(list(args))
         if args[:2] == ("clarify", "list"):
             return True, json.dumps(list(self.rows.values()))
+        if args[:2] == ("kanban", "show"):
+            status = self.cards.get(args[2])
+            return (True, json.dumps({"task": {"id": args[2], "status": status}})) if status \
+                else (False, f"no such task: {args[2]}")
         return (args[0] not in self.fail), "t_abc123" if args[:2] == ("kanban", "create") else "ok"
 
     def named(self, *prefix):

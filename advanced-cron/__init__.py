@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -37,6 +38,8 @@ DEFAULTS = {"notify": "auto", "telegram_target": "telegram", "bot_chat_output": 
             "redirect_to": "telegram", "poll_seconds": 60, "max_age_days": 14, "notify_recovered": True,
             "halt_as_failure": True}
 ANSWERS = {"Rerun": "rerun", "Fix": "fix"}
+CARD_ID = re.compile(r"\bt_[0-9a-f]{6,}\b")
+IDLE_CARD = ("todo", "triage", "ready", "blocked", "scheduled")
 COPY_CHARS = 3500
 KEEP_DONE_DAYS = 30
 
@@ -120,10 +123,19 @@ def act(root: Path, profile: str, incident_id: str, action: str, st: Optional[di
         ok, out = run("-p", profile, "cron", "incidents", "ack", incident_id)
         msg = f"Acknowledged {incident_id}." if ok else f"Ack failed: {core.short(out, 200)}"
     elif action == "fix":
+        if st is None:
+            with core.locked_state(root) as state:
+                return act(root, profile, incident_id, action, state)
+        ent = st["incidents"].setdefault(f"{profile}:{incident_id}", {
+            "profile": profile, "id": incident_id, "job_id": inc["job_id"], "round": 0,
+            "last_seen": inc["last_seen_at"]})
         job = core.read_jobs(home).get(inc["job_id"])
         title, body = core.fix_card(profile, inc, core.describe(profile, inc, job, None), inc.get("output_file"))
         ok, out = run("kanban", "create", title, "--assignee", profile, "--body", body, "--created-by", PLUGIN,
                       "--idempotency-key", f"{PLUGIN}:{profile}:{incident_id}:{ent.get('round', 0)}")
+        card = CARD_ID.search(out or "") if ok else None
+        if card:
+            ent.update(fix_card=card.group(0), fix_state="open")
         msg = f"Fix card for {profile}: {core.short(out, 120)}" if ok else f"Card failed: {core.short(out, 200)}"
     elif action == "snooze":
         if st is None:
@@ -181,6 +193,41 @@ def _recovered(ent: dict, profile: str, inc: dict, rows: dict) -> None:
     elif ent.get("via") == "send" and inc["state"] == "resolved" and _setting("notify_recovered"):
         _send(f"Recovered: {core.label(profile)} routine job {inc['job_id']} ran clean again "
               f"(incident {inc['id']} resolved).")
+
+
+def _card_status(card: str) -> Optional[str]:
+    ok, out = run("kanban", "show", card, "--json")
+    if not ok:
+        return "missing" if "no such task" in (out or "") else None
+    try:
+        return (json.loads(out).get("task") or {}).get("status")
+    except Exception:
+        return None
+
+
+def fix_cards_pass(st: dict, root: Path) -> None:
+    """A Fix card the owning profile completed -> rerun the job once (workers cannot run cron jobs).
+    An incident that recovered while its Fix card was still idle -> close that card."""
+    for ent in st["incidents"].values():
+        card = ent.get("fix_card")
+        if not card or ent.get("fix_state") != "open":
+            continue
+        status = _card_status(card)
+        if status is None:
+            continue  # could not read it this pass; try again next pass
+        if ent.get("done"):
+            if status in IDLE_CARD:
+                ok, _ = run("kanban", "complete", card, "--result",
+                            f"Job {ent['job_id']} ran clean again (incident {ent['id']} {ent['done']}); "
+                            "nothing left to fix. Closed by advanced-cron.")
+                ent["fix_state"] = "closed" if ok else "open"
+            elif status != "running":
+                ent["fix_state"] = status
+        elif status == "done":
+            ent["fix_state"] = "done"
+            ent["last_action"] = act(root, ent["profile"], ent["id"], "rerun", st)[1]
+        elif status in ("archived", "missing"):
+            ent["fix_state"] = status
 
 
 def sync_answers(st: dict, root: Path, rows: dict) -> None:
@@ -336,6 +383,7 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
             sync_answers(st, root, rows)
         if notify:
             scan_incidents(st, root, now, clarify, rows)
+        fix_cards_pass(st, root)
         bot_chat_pass(st, root, now)
 
 

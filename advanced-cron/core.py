@@ -219,8 +219,10 @@ def fix_card(profile: str, inc: dict, d: dict, output_file: Optional[str]) -> tu
             f"Failure type: {inc.get('failure_type')}\nError:\n{inc.get('error')}\n\n"
             f"Incident: {inc['id']} (first seen {inc.get('first_seen_at')}, last seen {inc.get('last_seen_at')})\n"
             + (f"Run output: {output_file}\n" if output_file else "")
-            + f"\nFind the cause and fix it, then check with `hermes -p {profile} cron run {inc['job_id']}`. "
-              "The incident closes by itself after a clean run. Comment what you changed.")
+            + "\nFind the cause and fix it. Do not run the job yourself: Kanban workers cannot run cron jobs. "
+              "When the fix is in, complete this card and say what you changed. Advanced Cron then reruns the "
+              "job once, and the incident closes by itself after a clean run. If the job recovers before you "
+              "start, this card is closed for you. If you need the owner, ask through clarify before blocking.")
     return short(f"Fix cron job {d['name']} ({profile})", 200), body
 
 
