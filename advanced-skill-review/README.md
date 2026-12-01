@@ -4,7 +4,7 @@
 
 Part of [Hermes Advanced Plugins](../README.md).
 
-Simple on purpose: one tool, two hooks, one command. With `skills.write_approval: true`, Hermes stages every skill change and tells nobody, and the staged record says only what changes, never why; this plugin makes each proposal reach you once, with the agent's reason, what you have to decide and a recommended answer.
+Simple on purpose: one tool, two hooks, one command, and an optional publisher. With `skills.write_approval: true`, Hermes stages every skill change and tells nobody, and the staged record says only what changes, never why; this plugin makes each proposal reach you once, with the agent's reason, what you have to decide and a recommended answer.
 
 ## How it works
 
@@ -14,9 +14,16 @@ Simple on purpose: one tool, two hooks, one command. With `skills.write_approval
    - **Approve / Reject** goes through `<root>/scripts/skill-proposal-act.sh <profile> approve|reject <id>` when that script exists (so owner-specific flows keep working), otherwise through Hermes' own `/skills approve|reject` handler with the owner profile's home bound, exactly as if you had typed it there.
    - **An option** leaves the proposal pending and opens a Kanban card for the owning profile: "stage a revised proposal that does exactly this". When the revision is explained with `supersedes=<old id>`, the original is rejected through the same path. A `supersedes` for a proposal you did not send back for revision is ignored.
 
+4. **Approved changes are published (managed-copy hosts).** Some hosts keep every profile's skills as *managed copies* of one git checkout (`<root>/skills-repo`, kept by a `skills_sync.py` with its state in `<root>/state/skills-sync.json`). Approving a proposal writes only the owning profile's copy, which the sync then reports as a local edit and never overwrites. On such a host the plugin finishes the job by itself:
+   - **Approve** (in `/skill-review`, or by any other route the scan notices) queues each managed copy the proposal touched.
+   - The publisher makes a throwaway worktree of `origin/main` (the main checkout is never touched), copies the profile's version of the skill folder in, pushes a branch `skill-review/<skill>-<id>` and opens a PR with `gh pr create` that names the proposal, the profile and the agent's reason. CI runs on it and the repo's own automerge lands it; the plugin never merges anything itself.
+   - It checks the PR on each tick. Once merged it syncs (`scripts/skills-repo-sync-now.sh` if present, else `git pull --ff-only`; then `scripts/skills_sync.py sync --apply` if present), so every profile holding the skill takes the new version and the editing profile adopts its own edit. You get one Telegram line: published, the PR, how many copies now carry it.
+   - **Reject** changes no copy, so nothing is published. A skill that is not a managed copy of the repo (a new profile-only skill, a copy of another folder) stays local.
+   - **Safety:** if the skill changed on `main` since the copy was last synced (and not by this plugin's own earlier PR), nothing is pushed: the item is marked a conflict and you get one message. A PR closed without merging, or still open after `publish_pr_wait_hours`, is reported the same way. An edit made while its PR is open is published again after that PR lands (at most 3 rounds). Only one publisher runs at a time across gateways.
+
 Discovery uses `on_kanban_dispatch_tick` rather than a loop started from the Telegram adapter: the tick is a documented observer hook that fires in the process that runs the dispatcher, keeps firing when Telegram is down (so Kanban cards still appear and Telegram is retried), needs no event loop, and does not restart on every adapter reconnect. The scan runs on its own short-lived thread so it never holds up the dispatcher, and a file lock keeps two gateways from announcing the same proposal.
 
-**Requires** Hermes Agent 0.23.5 or newer, `skills.write_approval: true`, and a gateway with the Kanban dispatcher running (for discovery). Telegram must be configured for the Telegram message.
+**Requires** Hermes Agent 0.23.5 or newer, `skills.write_approval: true`, and a gateway with the Kanban dispatcher running (for discovery). Telegram must be configured for the Telegram message. Publishing additionally needs `git` and an authenticated `gh` for the gateway's user, with push access to the skills repo.
 
 ## Install
 
@@ -48,14 +55,21 @@ All optional, under `plugins.entries.advanced-skill-review.settings` in the gate
 | `apply_script` | `scripts/skill-proposal-act.sh` | approve/reject script, relative to the root home; used only if the file exists; empty = always use Hermes' own handler |
 | `review_first` | empty (off) | a profile that reviews every proposal before you hear about it, e.g. `default`. It gets a normal review card, checks the diff, and records its review with `skill_proposal_explain`; it never approves or rejects. You are notified once it has reviewed, with its review as the explanation. |
 | `review_wait_hours` | `24` | with `review_first`: notify you anyway after this long, marked "not reviewed in time" |
+| `publish` | `auto` | `auto` = publish approved managed-copy changes when `<root>/state/skills-sync.json` and a git `publish_repo` exist; `off` = never |
+| `publish_repo` | `skills-repo` | the skills checkout, relative to the root home or absolute |
+| `publish_github` | empty | `owner/name` for `gh`; empty = taken from the checkout's `origin` remote |
+| `publish_branch_prefix` | `skill-review/` | prefix of the PR branches |
+| `publish_sync_command` | empty | shell command run in the root home after a merge instead of the default pull + `skills_sync.py sync --apply` |
+| `publish_notify` | `all` | `all` = a line when a change is published and on problems; `problems` = only on problems |
+| `publish_pr_wait_hours` | `6` | report a PR that is still open after this long (once) |
 
 ## Disclosure
 
 - **Reads:** `pending/skills/*.json` in the root home and in each `profiles/<name>/` (never `applied/` or memory proposals); the gateway profile's `config.yaml` (Telegram allow list, these settings).
-- **Writes** only under `<root home>/plugin-data/advanced-skill-review/`: `explanations/<profile>-<id>.json` (the agent's explanation), `state.json` (which proposals were announced, card ids, when resolved; an entry and its explanation are deleted 30 days after resolution), `state.lock`, and `log.jsonl` (one line per decision and its output). It never edits or deletes pending records, skill files, SOUL.md, MEMORY.md or USER.md itself; proposals are applied or removed only by the approve/reject path below.
-- **Runs:** `bash <root>/scripts/skill-proposal-act.sh <profile> approve|reject <id>` when that script exists and you answer Approve or Reject (or a requested revision arrives), otherwise Hermes' `handle_pending_subcommand("skills", ...)` in-process. Nothing else.
+- **Writes** only under `<root home>/plugin-data/advanced-skill-review/`: `explanations/<profile>-<id>.json` (the agent's explanation), `state.json` (which proposals were announced, card ids, when resolved, and the publish queue; entries are deleted 30 days after they finish), `state.lock`, `publish.lock`, and `log.jsonl` (one line per decision, publish notice and its output). With publishing on it also creates and removes temporary git worktrees of the skills checkout under the system temp folder; the checkout's own working tree is never written. It never edits or deletes pending records, skill files, SOUL.md, MEMORY.md or USER.md itself; proposals are applied or removed only by the approve/reject path below.
+- **Runs:** `bash <root>/scripts/skill-proposal-act.sh <profile> approve|reject <id>` when that script exists and you answer Approve or Reject (or a requested revision arrives), otherwise Hermes' `handle_pending_subcommand("skills", ...)` in-process. With publishing on: `git fetch/worktree/commit/push` on the skills checkout (branches under `publish_branch_prefix` only, never `main`), `gh pr create` and `gh pr view` on that repo, and after a merge the sync commands above.
 - **Kanban:** creates only its own cards (idempotency key `advanced-skill-review:...`): one blocked review card per proposal and one revision card per chosen option. It completes only its own review cards.
-- **Telegram:** one message per proposal, through Hermes' own outbound sender (the same path as `hermes send`), to the target above. Up to 5 attempts if sending fails. No other network use, no telemetry, no credentials handled.
+- **Telegram:** one message per proposal (and one per published change or publish problem), through Hermes' own outbound sender (the same path as `hermes send`), to the target above. Up to 5 attempts if sending fails. No other network use, no telemetry, no credentials handled.
 - **Private Hermes APIs:** `gateway.outbound.send.send_message_tool`, `hermes_cli.kanban_db` / `kanban_db_connect`, `hermes_cli.write_approval_commands.handle_pending_subcommand`, `hermes_cli.plugin_choices.asker_bound`. `hermes plugins validate` warns about them. Each call is wrapped: if an update breaks one, that one feature fails with a logged warning or an error in the reply, and the rest keeps working.
 
 ## Development
@@ -65,7 +79,7 @@ cd advanced-skill-review
 HERMES_AGENT_REPO=~/src/hermes-agent python -m pytest -q
 ```
 
-The tests run against a real hermes-agent checkout: staging through `skill_manage`, approve/reject through `/skills`, real Kanban cards, and the clarify asker.
+The tests run against a real hermes-agent checkout: staging through `skill_manage`, approve/reject through `/skills`, real Kanban cards, and the clarify asker. The publishing tests use real git (a bare origin, a checkout, worktrees), the real `skills_sync.py` (`tests/fixtures/`) and a fake `gh` whose "automerge" fast-forwards the origin.
 
 ## Uninstall
 

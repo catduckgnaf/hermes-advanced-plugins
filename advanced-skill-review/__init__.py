@@ -10,7 +10,9 @@ With ``skills.write_approval: true`` Hermes stages each ``skill_manage`` write u
   Telegram message and opens ONE blocked Kanban card per proposal, and closes the card once the
   proposal is gone (approved or rejected by any means);
 * adds ``/skill-review``: one clarify question per proposal (Approve, Reject, the agent's options,
-  recommended first) applied through the owner's apply script or core's ``/skills`` replay.
+  recommended first) applied through the owner's apply script or core's ``/skills`` replay;
+* publishes an approved change to a profile's managed skill copy to the skills repo as a PR, waits for
+  the repo's automerge, then syncs so every profile holding the skill takes it (``publish.py``).
 
 Pending records are never edited; only the sanctioned approve/reject path removes them.
 """
@@ -23,7 +25,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from . import actions, store
+from . import actions, publish, store
 
 log = logging.getLogger("advanced-skill-review")
 
@@ -40,6 +42,7 @@ _ctx: Any = None
 _lock = threading.Lock()
 _busy = False
 _last_scan = 0.0
+_spawn = lambda fn: threading.Thread(target=fn, name="advanced-skill-review-publish", daemon=True).start()  # noqa: E731
 
 
 def _setting(key: str) -> Any:
@@ -48,6 +51,16 @@ def _setting(key: str) -> Any:
     except Exception:
         value = DEFAULTS[key]
     return DEFAULTS[key] if value is None else value
+
+
+def _publish_cfg() -> dict:
+    def get(key: str, default: Any) -> Any:
+        try:
+            value = _ctx.get_config(key, default) if _ctx is not None else default
+        except Exception:
+            value = default
+        return default if value is None else value
+    return publish.settings(get)
 
 
 def _channels() -> set[str]:
@@ -181,6 +194,8 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
         entries = state["proposals"]
         for rec in store.pending(root):
             ent = entries.setdefault(rec["_key"], {"first_seen": int(now), "home": rec["_home"]})
+            ent.setdefault("names", publish.skill_names(rec))
+            ent.setdefault("summary", str(rec.get("summary") or "")[:200])
             exp = store.load_explanation(root, rec["_key"])
             if ent.get("resolved"):
                 continue
@@ -227,6 +242,10 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
             pid = key.split(":", 1)[1]
             if not ent.get("resolved") and not store.pending_path(Path(ent.get("home", root)), pid).exists():
                 _close(ent, "Proposal no longer pending (approved or rejected).", now)
+                if publish.enabled(root, _publish_cfg()):  # a reject leaves the copy unchanged: nothing goes out
+                    publish.queue(state, root, {"_profile": key.split(":", 1)[0], "id": pid,
+                                                "summary": ent.get("summary")}, "resolved outside /skill-review",
+                                  names=ent.get("names") or [], now=now)
             elif ent.get("resolved") and now - ent["resolved"] > KEEP_RESOLVED_DAYS * 86400:
                 del entries[key]
                 store.explanation_path(root, key).unlink(missing_ok=True)
@@ -254,7 +273,7 @@ def _close(ent: dict, result: str, now: float) -> None:
 def _on_tick(dry_run: bool = False, **_: Any) -> None:
     """Rate-limited per process; the work runs off the dispatcher thread."""
     global _busy, _last_scan
-    if dry_run or not _channels():
+    if dry_run or not (_channels() or publish.enabled(store.root_home(), _publish_cfg())):
         return
     with _lock:
         if _busy or time.monotonic() - _last_scan < float(_setting("scan_interval_seconds")):
@@ -264,16 +283,48 @@ def _on_tick(dry_run: bool = False, **_: Any) -> None:
     def run() -> None:
         global _busy
         try:
-            scan()
+            if _channels():
+                scan()
         except BlockingIOError:
             pass  # another gateway is scanning right now
         except Exception as exc:
             log.warning("scan failed: %s", exc)
+        try:
+            _publish_now()
         finally:
             with _lock:
                 _busy = False
 
     threading.Thread(target=run, name="advanced-skill-review", daemon=True).start()
+
+
+# --------------------------------------------------------------------------- publishing
+
+def _publish_now(root: Optional[Path] = None) -> list[str]:
+    """Advance queued publishes one step and tell the owner about finished ones. Never raises."""
+    root = root or store.root_home()
+    cfg = _publish_cfg()
+    try:
+        if not publish.enabled(root, cfg):
+            return []
+        with store.locked_state(root) as state:
+            if not publish.has_work(state):
+                return []
+        why = lambda key: ((store.load_explanation(root, key) or {}).get("why") or "")  # noqa: E731
+        messages = publish.run(root, cfg, store.data_dir(root), store.locked_state, explain=why)
+    except BlockingIOError:
+        return []  # another process is publishing
+    except Exception as exc:
+        log.warning("publish failed: %s", exc)
+        return []
+    for text in messages:
+        store.log_event(root, publish=text)
+        if "telegram" in _channels():
+            try:
+                actions.send_telegram(actions.telegram_target(_setting("telegram_target")), text)
+            except Exception as exc:
+                log.warning("publish notice failed: %s", exc)
+    return messages
 
 
 # --------------------------------------------------------------------------- /skill-review
@@ -286,9 +337,15 @@ def _decide(root: Path, rec: dict, action: str, result_note: str = "") -> tuple[
         ok, out = False, f"{type(exc).__name__}: {exc}"
     store.log_event(root, key=rec["_key"], decision=action, ok=ok, output=out[:500])
     if ok:
+        queued = []
         with store.locked_state(root) as state:
             ent = state["proposals"].setdefault(rec["_key"], {"first_seen": int(time.time()), "home": rec["_home"]})
             _close(ent, f"{PAST[action].capitalize()} via /skill-review. {result_note}".strip(), time.time())
+            if action == "approve" and publish.enabled(root, _publish_cfg()):
+                queued = publish.queue(state, root, rec, "approved with /skill-review")
+        if queued:
+            _spawn(_publish_now)
+            out += f"\nPublishing to the skills repo as a PR: {', '.join(queued)}."
     return ok, out
 
 
@@ -344,7 +401,8 @@ def _command(raw_args: str = "", **_: Any) -> str:
             report.append(f"{rec['id']}: skipped.")
         elif pick in ("approve", "reject"):
             ok, out = _decide(root, rec, pick)
-            report.append(f"{rec['id']}: {PAST[pick]}." if ok else f"{rec['id']}: {pick} failed: {out[:400]}")
+            note = " Publishing it to the skills repo as a PR." if ok and "Publishing to the skills repo" in out else ""
+            report.append(f"{rec['id']}: {PAST[pick]}.{note}" if ok else f"{rec['id']}: {pick} failed: {out[:400]}")
         else:
             option = (exp or {}).get("options", [])[int(pick[-1]) - 1]
             try:
