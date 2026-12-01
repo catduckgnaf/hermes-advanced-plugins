@@ -70,3 +70,28 @@ def test_reload_rewires_and_retires_the_old_copy():
     assert len(native.handlers) == 1 and native.handlers[0] is native._advanced_clarify["handler"]
     assert c1.spawned[0].cancelled and len(c2.spawned) == 1 and not c2.spawned[0].cancelled
     assert new._S["app"] is native
+
+
+class RunningLoop:
+    """Stands in for the gateway's event loop: runs scheduled callbacks at once."""
+
+    def is_running(self):
+        return True
+
+    def call_soon_threadsafe(self, fn, *args):
+        fn(*args)
+
+
+def test_update_inside_running_gateway_takes_over_without_core_rewire():
+    first = load("acl_update_first")
+    c1 = Ctx()
+    first.register(c1)
+    native = Native()
+    c1.factories[0](native, None)          # gateway connect wired the first copy
+    first._RT["loop"] = RunningLoop()      # (a real connect records the running loop itself)
+    second = load("acl_update_second")
+    c2 = Ctx()
+    second.register(c2)                    # `hermes plugins update` reloads; core does not rewire
+    assert second._S["app"] is native and len(native.handlers) == 1
+    assert c1.spawned[0].cancelled and len(c2.spawned) == 1
+    first._RT.clear()

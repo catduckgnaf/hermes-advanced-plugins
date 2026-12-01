@@ -26,6 +26,9 @@ from . import core
 log = logging.getLogger("advanced-clarify")
 PLUGIN = "advanced-clarify"
 _S: dict[str, Any] = {"ctx": None, "profile": "default", "app": None, "adapter": None, "task": None}
+# Survives a plugin update or reload (a new copy of this module): the live Telegram client, its adapter
+# and the gateway's event loop, so a new copy can take over delivery without waiting for a reconnect.
+_RT: dict[str, Any] = sys.modules.setdefault("_advanced_clarify_runtime", type(sys)("_advanced_clarify_runtime")).__dict__
 HOLDER = f"{socket.gethostname()}:{os.getpid()}"
 
 
@@ -365,6 +368,11 @@ def _telegram_factory(native: Any, adapter: Any) -> None:
         native._advanced_clarify = {"handler": handler, "task": _S["task"]}
     except Exception:
         pass
+    _RT["native"], _RT["adapter"] = native, adapter
+    try:
+        _RT["loop"] = asyncio.get_running_loop()
+    except RuntimeError:
+        pass
 
 
 # --------------------------------------------------------------------------- /clarify-review
@@ -472,3 +480,11 @@ def register(ctx: Any) -> None:
         _telegram_factory(native, adapter)
     factory.__qualname__ = f"_telegram_factory@{id(_S):x}"
     ctx.register_telegram_handler(factory)
+    # Reloaded inside a running gateway: take over from the previous copy now (core does not re-run
+    # Telegram factories on `hermes plugins update`), on the gateway's own event loop.
+    loop, native = _RT.get("loop"), _RT.get("native")
+    if loop is not None and native is not None and getattr(loop, "is_running", lambda: False)():
+        try:
+            loop.call_soon_threadsafe(_telegram_factory, native, _RT.get("adapter"))
+        except Exception as exc:
+            log.warning("could not take over delivery after reload: %s", exc)
