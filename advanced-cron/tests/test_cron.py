@@ -1,0 +1,271 @@
+"""Behaviour tests: real core incidents/executions ledgers, every hermes command captured."""
+from __future__ import annotations
+
+import argparse
+import json
+import time
+
+import pytest
+
+
+def write_jobs(home, *jobs):
+    (home / "cron" / "jobs.json").write_text(json.dumps({"jobs": list(jobs), "updated_at": "x"}))
+
+
+JOB = {"id": "84e7a62e4eaa", "name": "Weekly report", "deliver": "local", "failure_deliver": "local",
+       "enabled": True, "next_run_at": "2026-12-07T09:00:00-05:00", "last_status": "error"}
+ERR = "Weekly report failed at render validation: annotations did not quote a saved observation."
+
+
+@pytest.fixture
+def failing(plugin, hermes, ledger):
+    root, prof = hermes
+    write_jobs(prof, JOB)
+    ledger.succeed(prof, JOB["id"])  # a good run before the failure
+    inc = ledger.fail(prof, JOB["id"], ERR)
+    return root, prof, inc
+
+
+def asks(plugin):
+    return plugin.runner.named("clarify", "ask")
+
+
+def test_registers_hook_command_and_cli(plugin):
+    assert set(plugin.ctx.hooks) == {"on_kanban_dispatch_tick"}
+    assert "cron-review" in plugin.ctx.commands
+    setup, handler = plugin.ctx.cli["advanced-cron"]
+    parser = argparse.ArgumentParser()
+    setup(parser)
+    assert parser.parse_args(["fix", "shop:84e7a6_x"]).ref == "shop:84e7a6_x"
+    assert parser.parse_args(["undo-redirects", "--job", "abc"]).job == "abc"
+
+
+def test_new_incident_goes_to_clarify_once_with_the_facts(plugin, failing):
+    root, prof, inc = failing
+    plugin.scan(root)
+    plugin.scan(root)
+    [call] = asks(plugin)
+    key = call[call.index("--key") + 1]
+    assert key == "cron:shop:" + inc
+    assert call[call.index("--title") + 1] == 'Shop: routine "Weekly report" didn\'t go through'
+    text = call[-1]
+    assert "Failure: config." in text and "render validation" in text
+    assert "Last good run: " in text and "Last good run: never" not in text
+    assert "Next run: Mon 07 Dec 09:00" in text and inc in text
+    assert call.count("--option") == 2 and call[call.index("--recommended") + 1] == "Fix"
+    assert not plugin.runner.named("send")
+
+
+def test_repeat_edits_same_key_and_recovery_clears(plugin, failing, ledger):
+    root, prof, inc = failing
+    plugin.scan(root)
+    time.sleep(0.01)
+    ledger.fail(prof, JOB["id"], ERR)  # same error again: same incident, new last_seen
+    plugin.scan(root)
+    keys = [c[c.index("--key") + 1] for c in asks(plugin)]
+    assert len(keys) == 2 and keys[0] == keys[1]
+    ledger.succeed(prof, JOB["id"])
+    plugin.scan(root)
+    assert plugin.runner.named("clarify", "clear") == [["clarify", "clear", "--key", keys[0]]]
+    plugin.scan(root)
+    assert len(plugin.runner.named("clarify", "clear")) == 1
+
+
+def test_answers_are_carried_out_once(plugin, failing):
+    root, prof, inc = failing
+    plugin.scan(root)
+    key = asks(plugin)[0][asks(plugin)[0].index("--key") + 1]
+    plugin.runner.rows[key] = {"key": key, "state": "answered", "answer": "Rerun", "answered_at": 100.0}
+    plugin.scan(root)
+    plugin.scan(root)
+    assert plugin.runner.named("cron", "run") == [["-p", "shop", "cron", "run", JOB["id"]]]
+    plugin.runner.rows[key].update(answer="Fix", answered_at=200.0)
+    plugin.scan(root)
+    [card] = plugin.runner.named("kanban", "create")
+    assert card[card.index("--assignee") + 1] == "shop" and JOB["id"] in card[card.index("--body") + 1]
+    assert ERR in card[card.index("--body") + 1]
+    plugin.runner.rows[key].update(state="acked")
+    plugin.scan(root)
+    plugin.scan(root)
+    assert plugin.runner.named("cron", "incidents", "ack") == [["-p", "shop", "cron", "incidents", "ack", inc]]
+
+
+def test_failure_after_an_answer_asks_a_fresh_question(plugin, failing, ledger):
+    root, prof, inc = failing
+    plugin.scan(root)
+    key = asks(plugin)[0][asks(plugin)[0].index("--key") + 1]
+    plugin.runner.rows[key] = {"key": key, "state": "answered", "answer": "Rerun", "answered_at": 1.0}
+    plugin.scan(root)
+    time.sleep(0.01)
+    ledger.fail(prof, JOB["id"], ERR)
+    plugin.scan(root)
+    assert asks(plugin)[-1][asks(plugin)[-1].index("--key") + 1] == key + ":r1"
+
+
+def test_owner_ack_closes_without_rewriting_the_message(plugin, failing, ledger):
+    root, prof, inc = failing
+    plugin.scan(root)
+    key = asks(plugin)[0][asks(plugin)[0].index("--key") + 1]
+    plugin.runner.rows[key] = {"key": key, "state": "acked", "answered_at": None}
+    plugin.scan(root)
+    ledger.ack(prof, inc)  # what `hermes cron incidents ack` does
+    plugin.scan(root)
+    assert not plugin.runner.named("clarify", "clear")
+
+
+def test_plain_text_fallback(plugin, failing, ledger):
+    root, prof, inc = failing
+    plugin.ctx.settings["notify"] = "telegram"
+    plugin.scan(root)
+    [send] = plugin.runner.named("send")
+    assert send[:3] == ["send", "-t", "telegram"]
+    body = send[-1]
+    for cmd in (f"hermes -p shop cron run {JOB['id']}", f"hermes -p shop cron incidents ack {inc}",
+                f"hermes advanced-cron fix shop:{inc}", f"hermes advanced-cron snooze shop:{inc}"):
+        assert cmd in body
+    time.sleep(0.01)
+    ledger.fail(prof, JOB["id"], ERR)
+    plugin.scan(root)
+    assert len(plugin.runner.named("send")) == 1  # repeats cannot edit plain text: stay quiet
+    ledger.succeed(prof, JOB["id"])
+    plugin.scan(root)
+    assert plugin.runner.named("send")[-1][-1].startswith("Recovered: Shop")
+    ledger.fail(prof, JOB["id"], ERR)  # same error after recovery: core re-opens the incident
+    plugin.scan(root)
+    assert len(plugin.runner.named("send")) == 3 and inc in plugin.runner.named("send")[-1][-1]
+    assert not asks(plugin)
+
+
+def test_clarify_auto_detect_falls_back_to_send(plugin, failing):
+    root, prof, inc = failing
+    plugin.ctx.plugins.clear()
+    plugin.runner.fail.add("clarify")  # `hermes clarify --help` fails: not installed
+    plugin.scan(root)
+    assert plugin.runner.named("send") and not asks(plugin)
+
+
+def test_fallback_snooze_then_reminder(plugin, failing):
+    root, prof, inc = failing
+    plugin.ctx.settings["notify"] = "telegram"
+    plugin.scan(root)
+    ok, msg = plugin.act(root, "shop", inc, "snooze")
+    assert ok
+    plugin.scan(root)
+    assert len(plugin.runner.named("send")) == 1
+    plugin.scan(root, now=time.time() + 2 * 86400)
+    assert len(plugin.runner.named("send")) == 2
+
+
+def test_old_open_incidents_are_not_announced(plugin, failing):
+    root, prof, inc = failing
+    plugin.scan(root, now=time.time() + 30 * 86400)
+    assert not asks(plugin) and not plugin.runner.named("send")
+
+
+def test_notify_off_and_profile_gateway_do_nothing(plugin, failing, monkeypatch):
+    root, prof, inc = failing
+    plugin.ctx.settings["notify"] = "off"
+    plugin.scan(root)
+    assert not plugin.runner.calls
+    monkeypatch.setenv("HERMES_HOME", str(prof))
+    assert plugin._is_root_process() is False
+    plugin._on_tick()
+    assert plugin._S["busy"] is False
+
+
+def test_cron_review_acts_and_lists(plugin, failing):
+    root, prof, inc = failing
+    plugin.ctx.answers = ["ack"]
+    out = plugin.review("")
+    question, choices = plugin.ctx.questions[0]
+    assert "Weekly report" in question
+    assert [c["value"] for c in choices] == ["fix", "rerun", "ack", "skip"] and choices[0]["label"].endswith("(recommended)")
+    assert plugin.runner.named("cron", "incidents", "ack") and "Acknowledged" in out
+    assert "Weekly report" in plugin.review("list")
+    assert "cannot ask" in plugin.review("")
+
+
+# --------------------------------------------------------------------------- Bot Chat delivery
+
+DIGEST = {"id": "626d75d9509a", "name": "Inbox daily digest", "deliver": "bot-chat:office",
+          "failure_deliver": None, "enabled": True, "last_status": "ok"}
+
+
+def test_redirect_and_undo(plugin, hermes):
+    root, prof = hermes
+    write_jobs(prof, DIGEST, dict(JOB, id="aaaaaaaaaaaa"))
+    plugin.ctx.settings.update(bot_chat_output="redirect", notify="off")
+    plugin.scan(root)
+    plugin.scan(root)
+    edits = plugin.runner.named("cron", "edit")
+    assert edits == [["-p", "shop", "cron", "edit", DIGEST["id"], "--deliver", "telegram"]]
+    assert "undo-redirects" in plugin.runner.named("send")[0][-1]
+    write_jobs(prof, dict(DIGEST, deliver="telegram"))  # what the edit did
+    assert plugin.undo_redirects(root) == [f"shop:{DIGEST['id']}: restored"]
+    assert plugin.runner.named("cron", "edit")[-1][-2:] == ["--deliver", "bot-chat:office"]
+    write_jobs(prof, DIGEST)
+    plugin.scan(root)
+    assert len(plugin.runner.named("cron", "edit")) == 2  # undone jobs are left alone
+
+
+def test_undo_skips_jobs_changed_since(plugin, hermes):
+    root, prof = hermes
+    write_jobs(prof, DIGEST)
+    plugin.ctx.settings.update(bot_chat_output="redirect", notify="off")
+    plugin.scan(root)
+    write_jobs(prof, dict(DIGEST, deliver="discord"))
+    assert "left alone" in plugin.undo_redirects(root)[0]
+
+
+def test_copy_sends_new_output_only(plugin, hermes):
+    root, prof = hermes
+    write_jobs(prof, DIGEST)
+    out = prof / "cron" / "output" / DIGEST["id"]
+    out.mkdir(parents=True)
+    head = "# Cron Job: Inbox daily digest\n\n**Job ID:** x\n**Mode:** no_agent (script)\n\n---\n\n"
+    (out / "2026-11-30_07-31-02.md").write_text(head + "old digest")
+    plugin.ctx.settings.update(bot_chat_output="copy", notify="off")
+    plugin.scan(root)
+    assert not plugin.runner.named("send")  # baseline
+    (out / "2026-12-01_07-31-01.md").write_text(head.replace("\n\n---", "\n**Status:** silent (empty output)\n"))
+    plugin.scan(root)
+    assert not plugin.runner.named("send")  # silent run
+    (out / "2026-12-02_07-31-01.md").write_text(head + "- 3 new messages")
+    plugin.scan(root)
+    [send] = plugin.runner.named("send")
+    assert send[send.index("-s") + 1] == "Shop / Inbox daily digest (also in Bot Chat)"
+    assert send[-2:] == ["--", "- 3 new messages"]
+    assert not plugin.runner.named("cron", "edit")
+
+
+def test_core_helpers(plugin):
+    core = plugin.core
+    assert core.redirected("bot-chat:office", "telegram") == "telegram"
+    assert core.redirected("telegram,bot-chat", "telegram") == "telegram"
+    assert core.redirected(["local", "BOT-CHAT:x"], "telegram") == "telegram"
+    assert core.redirected("local", "telegram") is None
+    assert core.redirected("bot-chat", "local") == "local"
+    assert core.delivered_text("# x\n**Prompt Characters:** 3\n## Prompt\n\nabc\n\n## Response\n\nHello\n") == "Hello"
+    assert core.delivered_text("# x\n## Response\n\n[SILENT]\n") is None
+    assert core.clarify_key("shop", "84e7a6_919d", 2) == "cron:shop:84e7a6_919d:r2"
+    assert core.label("default") == "Hermes"
+
+
+def test_clarify_keys_are_accepted_by_advanced_clarify():
+    """The key format must pass advanced-clarify's own validator when that plugin sits next to this one."""
+    import importlib.util
+    from pathlib import Path
+    path = Path(__file__).resolve().parents[2] / "advanced-clarify" / "core.py"
+    if not path.exists():
+        pytest.skip("advanced-clarify not beside this plugin")
+    spec = importlib.util.spec_from_file_location("acl_core_for_test", path)
+    acl = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(acl)
+    spec2 = importlib.util.spec_from_file_location("acr_core_for_test", Path(__file__).resolve().parents[1] / "core.py")
+    acr = importlib.util.module_from_spec(spec2)
+    spec2.loader.exec_module(acr)
+    for key in (acr.clarify_key("shop", "84e7a6_919d77738bf5"), acr.clarify_key("default", "a_b", 3)):
+        assert acl.KEY_RE.match(key)
+    ev = acl.clean_event({"op": "ask", "key": acr.clarify_key("p", "x_y"), "title": "t", "text": "x",
+                          "options": ["Rerun", "Fix"], "recommended": "Fix"})
+    assert [o["label"] for o in ev["options"]] == ["Rerun", "Fix"]

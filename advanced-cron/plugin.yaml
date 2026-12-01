@@ -1,0 +1,23 @@
+name: advanced-cron
+label: Advanced Cron
+kind: standalone
+version: 1.0.0
+author: catduck
+homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-cron
+description: >
+  Nothing a cron job does gets lost in a bot chat. The root gateway reads cron failure incidents
+  for every profile and sends one Telegram notice per new or re-opened incident (profile, job, failure
+  type, error, last good run, next run) with Rerun, Fix, Snooze 1d and Ack; repeats edit the same
+  message and recovery marks it resolved (through Advanced Clarify when enabled, plain hermes send
+  with the exact commands otherwise). bot_chat_output copies or redirects Bot Chat deliveries to
+  Telegram, undoable with one command. /cron-review walks open incidents. Public CLI only.
+requires_hermes: ">=0.23.5"
+provides_tools: []
+hooks:
+  - on_kanban_dispatch_tick
+provides_hooks:
+  - on_kanban_dispatch_tick
+provides_commands:
+  - cron-review
+provides_cli_commands:
+  - advanced-cron

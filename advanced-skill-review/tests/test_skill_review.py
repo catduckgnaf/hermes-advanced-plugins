@@ -219,3 +219,41 @@ def test_tick_is_rate_limited_and_skips_dry_run(plugin, monkeypatch):
             t.join(5)
     plugin._on_tick(board="default")
     assert calls == [1]
+
+
+def _entry(plugin, root, key):
+    return json.loads((plugin.store.data_dir(root) / "state.json").read_text())["proposals"][key]
+
+
+def test_review_first_goes_to_reviewer_before_owner(plugin, hermes, monkeypatch, sent):
+    root, prof = hermes
+    plugin.ctx.settings.update(review_first="default", review_wait_hours=24)
+    pid, result = stage(monkeypatch, prof, "demo-r")
+    hook = plugin.ctx.hooks["transform_tool_result"]
+    assert "reviews it automatically" in json.loads(hook(tool_name="skill_manage", result=result))["next_step"]
+    plugin.ctx.profile_name = "coding"
+    assert "reviews it next" in explain(plugin, pid)["next"]
+    plugin.scan()
+    ent = _entry(plugin, root, f"coding:{pid}")
+    assert ent.get("review_card") and not ent.get("card") and not sent  # owner not told yet
+    rc = card(ent["review_card"])
+    assert rc.assignee == "default" and rc.status == "ready" and "Do NOT approve" in rc.body
+    plugin.ctx.profile_name = "default"
+    assert explain(plugin, pid, why="Reviewed: safe and not a duplicate.")["ok"]
+    plugin.ctx.profile_name = "coding"
+    assert not explain(plugin, pid)["ok"]  # the reviewer's review stands
+    plugin.scan()
+    assert len(sent) == 1 and "Reviewed by default." in sent[0][1] and "Reviewed: safe" in sent[0][1]
+    assert _entry(plugin, root, f"coding:{pid}").get("card")
+
+
+def test_review_first_times_out_to_owner(plugin, hermes, monkeypatch, sent):
+    root, prof = hermes
+    plugin.ctx.settings.update(review_first="default", review_wait_hours=1)
+    plugin.ctx.profile_name = "coding"
+    pid, _ = stage(monkeypatch, prof, "demo-t")
+    explain(plugin, pid)
+    plugin.scan()
+    assert not sent
+    plugin.scan(now=time.time() + 2 * 3600)
+    assert len(sent) == 1 and "Not reviewed by default in time" in sent[0][1]

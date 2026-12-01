@@ -72,6 +72,17 @@ def close_card(card: str, result: str, *, board: Optional[str]) -> bool:
         conn.close()
 
 
+def review_card(key: str, reviewer: str, title: str, body: str, *, board: Optional[str]) -> str:
+    """A normal (ready) card for the configured reviewer profile, before the owner is told."""
+    from hermes_cli import kanban_db as kb
+    conn = _conn(board)
+    try:
+        return kb.create_task(conn, title=title[:200], body=body, assignee=reviewer, created_by=CREATED_BY,
+                              workspace_kind="scratch", idempotency_key=f"{CREATED_BY}:review:{key}")
+    finally:
+        conn.close()
+
+
 def revision_card(key: str, profile: str, title: str, body: str, *, board: Optional[str]) -> str:
     """A normal card for the owner profile to stage a revised proposal."""
     from hermes_cli import kanban_db as kb

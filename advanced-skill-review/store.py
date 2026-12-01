@@ -146,10 +146,14 @@ def _age(created: float) -> str:
     return f"{mins} min" if mins < 120 else f"{mins // 60} h" if mins < 2880 else f"{mins // 1440} days"
 
 
-def describe(rec: dict, exp: Optional[dict]) -> str:
-    """The proposal in plain words: what, why, what changes, what to decide, options."""
+def describe(rec: dict, exp: Optional[dict], reviewer: str = "") -> str:
+    """The proposal in plain words: what, why, what changes, what to decide, options. With a configured
+    ``reviewer`` it also says whether that profile reviewed it."""
     lines = [f"Skill proposal from {rec['_profile']}: {rec.get('action') or '?'} {skill_names(rec)}",
              f"What: {rec.get('summary') or '(no summary)'}"]
+    if reviewer:
+        lines.append(f"Reviewed by {reviewer}." if (exp or {}).get("reviewed_by") == reviewer
+                     else f"Not reviewed by {reviewer} in time; check the diff yourself.")
     if exp:
         lines += [f"Why: {exp['why']}", f"Changes: {exp['changes']}", f"You decide: {exp['needed']}"]
         for i, opt in enumerate(exp.get("options") or [], 1):

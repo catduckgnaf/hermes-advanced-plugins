@@ -1,5 +1,9 @@
 # Advanced Skill Review
 
+![Advanced Skill Review](../assets/advanced-skill-review.jpg)
+
+Part of [Hermes Advanced Plugins](../README.md).
+
 Simple on purpose: one tool, two hooks, one command. With `skills.write_approval: true`, Hermes stages every skill change and tells nobody, and the staged record says only what changes, never why; this plugin makes each proposal reach you once, with the agent's reason, what you have to decide and a recommended answer.
 
 ## How it works
@@ -42,6 +46,8 @@ All optional, under `plugins.entries.advanced-skill-review.settings` in the gate
 | `board` | `default` | Kanban board for review and revision cards |
 | `card_assignee` | empty | assignee for review cards (empty = unassigned; blocked cards never run either way) |
 | `apply_script` | `scripts/skill-proposal-act.sh` | approve/reject script, relative to the root home; used only if the file exists; empty = always use Hermes' own handler |
+| `review_first` | empty (off) | a profile that reviews every proposal before you hear about it, e.g. `default`. It gets a normal review card, checks the diff, and records its review with `skill_proposal_explain`; it never approves or rejects. You are notified once it has reviewed, with its review as the explanation. |
+| `review_wait_hours` | `24` | with `review_first`: notify you anyway after this long, marked "not reviewed in time" |
 
 ## Disclosure
 

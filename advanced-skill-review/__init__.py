@@ -29,7 +29,9 @@ log = logging.getLogger("advanced-skill-review")
 
 DEFAULTS = {"notify": "both", "telegram_target": "", "explain_wait_minutes": 10,
             "scan_interval_seconds": 60, "board": "default", "card_assignee": "",
-            "apply_script": "scripts/skill-proposal-act.sh"}
+            "apply_script": "scripts/skill-proposal-act.sh",
+            # Optional: a profile (e.g. "default") that reviews every proposal before the owner hears of it.
+            "review_first": "", "review_wait_hours": 24}
 MAX_TELEGRAM_TRIES = 5
 PAST = {"approve": "approved", "reject": "rejected"}
 KEEP_RESOLVED_DAYS = 30
@@ -96,15 +98,37 @@ def _explain(args: Any, **_: Any) -> str:
         recommendation = args.get("recommendation") or "approve"
         if recommendation.startswith("option_") and int(recommendation[-1]) > len(options):
             raise ValueError(f"recommendation {recommendation} names an option you did not give")
-        store.save_explanation(root, rec["_key"], {**text, "options": options, "recommendation": recommendation,
-                                                   "pending_id": rec["id"], "profile": rec["_profile"],
-                                                   "recorded_at": int(time.time())})
+        reviewer, caller = _reviewer(), _caller_profile()
+        exp = {**text, "options": options, "recommendation": recommendation, "pending_id": rec["id"],
+               "profile": rec["_profile"], "recorded_at": int(time.time())}
+        if reviewer and caller == reviewer:
+            exp["reviewed_by"] = reviewer
+        elif reviewer and (store.load_explanation(root, rec["_key"]) or {}).get("reviewed_by"):
+            raise ValueError(f"{reviewer} already reviewed this proposal; its review stands")
+        store.save_explanation(root, rec["_key"], exp)
         note = _supersede(root, rec, str(args.get("supersedes") or "").strip())
-        return json.dumps({"ok": True, "pending_id": rec["id"], "profile": rec["_profile"],
-                           "next": "Recorded. The owner is notified and decides with /skill-review. "
-                                   "Mention it in one line at most." + note})
+        if reviewer and caller != reviewer:
+            nxt = (f"Recorded. {reviewer} reviews it next and then the owner decides with /skill-review. Do not "
+                   f"open a review card or message {reviewer} about it; that happens by itself.")
+        elif reviewer:
+            nxt = ("Review recorded; the owner is notified now and decides with /skill-review. Never approve or "
+                   "reject it yourself; complete your review card.")
+        else:
+            nxt = "Recorded. The owner is notified and decides with /skill-review. Mention it in one line at most."
+        return json.dumps({"ok": True, "pending_id": rec["id"], "profile": rec["_profile"], "next": nxt + note})
     except Exception as exc:
         return json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+
+
+def _reviewer() -> str:
+    return str(_setting("review_first") or "").strip()
+
+
+def _caller_profile() -> str:
+    try:
+        return str(getattr(_ctx, "profile_name", "") or "default")
+    except Exception:
+        return "default"
 
 
 def _supersede(root: Path, rec: dict, old_id: str) -> str:
@@ -138,6 +162,9 @@ def _on_tool_result(tool_name: str = "", result: Any = None, **_: Any) -> Option
     if not (isinstance(data, dict) and data.get("staged") is True and data.get("pending_id")):
         return None
     data["next_step"] = NEXT_STEP.format(pid=data["pending_id"])
+    if _reviewer():
+        data["next_step"] += (f" {_reviewer()} reviews it automatically before the owner is asked; do not open a "
+                              f"review card or hand it to {_reviewer()} yourself.")
     return json.dumps(data, ensure_ascii=False)
 
 
@@ -149,14 +176,33 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
     now = now or time.time()
     channels, wait = _channels(), float(_setting("explain_wait_minutes")) * 60
     board, assignee = _setting("board") or "default", _setting("card_assignee") or None
+    reviewer, review_wait = _reviewer(), float(_setting("review_wait_hours")) * 3600
     with store.locked_state(root, wait=False) as state:
         entries = state["proposals"]
         for rec in store.pending(root):
             ent = entries.setdefault(rec["_key"], {"first_seen": int(now), "home": rec["_home"]})
             exp = store.load_explanation(root, rec["_key"])
-            if ent.get("resolved") or (exp is None and now - ent["first_seen"] < wait):
+            if ent.get("resolved"):
                 continue
-            text = store.describe(rec, exp)
+            started = bool(ent.get("card") or ent.get("telegram_tries"))  # announcing began: just finish it
+            if started:
+                pass
+            elif reviewer:
+                if not ent.get("review_card"):
+                    try:
+                        ent["review_card"] = actions.review_card(
+                            rec["_key"], reviewer, f"Review skill proposal: {rec['_profile']}/{store.skill_names(rec)}",
+                            _review_brief(rec, exp, reviewer), board=board)
+                        ent["review_board"] = board
+                    except Exception as exc:
+                        log.warning("review card for %s failed: %s", rec["_key"], exc)
+                    ent["review_requested"] = int(now)
+                reviewed = bool(exp and exp.get("reviewed_by") == reviewer)
+                if not reviewed and now - ent.get("review_requested", now) < review_wait:
+                    continue
+            elif exp is None and now - ent["first_seen"] < wait:
+                continue
+            text = store.describe(rec, exp, reviewer=reviewer)
             if "kanban" in channels and not ent.get("card"):
                 try:
                     ent["card"] = actions.open_card(
@@ -186,13 +232,23 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
                 store.explanation_path(root, key).unlink(missing_ok=True)
 
 
+def _review_brief(rec: dict, exp: Optional[dict], reviewer: str) -> str:
+    return (f"Review this staged skill proposal before the owner sees it.\n\n{store.describe(rec, exp)}\n\n"
+            f"Inspect it with `scripts/skill-proposal-act.sh {rec['_profile']} diff {rec['id']}` (or `/skills diff "
+            f"{rec['id']}` in that profile). Check correctness, safety, duplication, ownership and consistency with "
+            f"the standing rules. Then call skill_proposal_explain with pending_id {rec['id']}: why, what changes, "
+            f"what the owner must decide, up to 2 options and your recommendation. Do NOT approve or reject it: the "
+            f"owner decides with /skill-review. Then complete this card with your verdict in one line.")
+
+
 def _close(ent: dict, result: str, now: float) -> None:
     ent["resolved"] = int(now)
-    if ent.get("card"):
-        try:
-            actions.close_card(ent["card"], result, board=ent.get("board"))
-        except Exception as exc:
-            log.warning("could not close card %s: %s", ent["card"], exc)
+    for card, board in ((ent.get("card"), ent.get("board")), (ent.get("review_card"), ent.get("review_board"))):
+        if card:
+            try:
+                actions.close_card(card, result, board=board)
+            except Exception as exc:
+                log.warning("could not close card %s: %s", card, exc)
 
 
 def _on_tick(dry_run: bool = False, **_: Any) -> None:
