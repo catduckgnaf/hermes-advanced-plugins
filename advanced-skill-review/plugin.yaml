@@ -1,0 +1,23 @@
+name: advanced-skill-review
+label: Advanced Skill Review
+kind: standalone
+version: 1.0.0
+author: catduck
+homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-skill-review
+description: >
+  Every staged skill proposal reaches you with a reason and a choice. With
+  skills.write_approval on, the agent explains each proposal with
+  skill_proposal_explain (why, what changes, what you decide, up to two
+  options, a recommendation); the gateway sends one Telegram message and opens
+  one blocked Kanban card per proposal, and closes the card when it is
+  resolved; /skill-review asks one question per proposal and applies the
+  answer through the stock approve/reject path. No core patch.
+requires_hermes: ">=0.23.5"
+provides_tools:
+  - skill_proposal_explain
+hooks:
+  - transform_tool_result
+  - on_kanban_dispatch_tick
+provides_hooks:
+  - transform_tool_result
+  - on_kanban_dispatch_tick

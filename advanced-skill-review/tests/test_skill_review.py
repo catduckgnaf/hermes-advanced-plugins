@@ -1,0 +1,221 @@
+"""Behaviour tests against real Hermes core code (staging, /skills replay, kanban_db, plugin_choices)."""
+from __future__ import annotations
+
+import json
+import os
+import time
+
+import pytest
+
+SKILL = "---\nname: {n}\ndescription: Demo skill {n}\n---\n\n# {n}\n\nDo the thing.\n"
+
+
+def stage(monkeypatch, home, name):
+    """Stage a create through the real skill_manage gate, as the agent would, in *home*'s profile."""
+    from tools.skill_manager_tool import skill_manage
+    old = os.environ["HERMES_HOME"]
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    try:
+        result = skill_manage(action="create", name=name, content=SKILL.format(n=name))
+    finally:
+        monkeypatch.setenv("HERMES_HOME", old)
+    data = json.loads(result)
+    assert data.get("staged") is True, result
+    return data["pending_id"], result
+
+
+def explain(plugin, pid, **extra):
+    args = {"pending_id": pid, "why": "It keeps failing the same way.", "changes": "Checks the port first.",
+            "needed": "Is checking the port fine?", "recommendation": "approve", **extra}
+    return json.loads(plugin.ctx.tools["skill_proposal_explain"][2](args))
+
+
+def card(card_id):
+    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
+    conn = kbc.connect(board="default")
+    try:
+        return kb.get_task(conn, card_id)
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def sent(plugin, monkeypatch):
+    out = []
+    monkeypatch.setattr(plugin.actions, "send_telegram", lambda target, text: out.append((target, text)) or (True, ""))
+    return out
+
+
+def test_registers_tool_hooks_and_command(plugin):
+    assert plugin.ctx.tools["skill_proposal_explain"][0] == "skills"
+    assert set(plugin.ctx.hooks) == {"transform_tool_result", "on_kanban_dispatch_tick"}
+    assert "skill-review" in plugin.ctx.commands
+
+
+def test_root_home_from_a_profile(plugin, hermes, monkeypatch):
+    root, prof = hermes
+    monkeypatch.setenv("HERMES_HOME", str(prof))
+    assert plugin.store.root_home() == root
+    assert set(plugin.store.profile_homes(root)) == {"default", "coding"}
+
+
+def test_transform_adds_next_step_only_for_staged_skill_manage(plugin, hermes, monkeypatch):
+    pid, result = stage(monkeypatch, hermes[1], "demo-a")
+    hook = plugin.ctx.hooks["transform_tool_result"]
+    out = json.loads(hook(tool_name="skill_manage", args={}, result=result))
+    assert out["pending_id"] == pid and "skill_proposal_explain" in out["next_step"] and pid in out["next_step"]
+    assert hook(tool_name="skill_manage", result=json.dumps({"success": True})) is None
+    assert hook(tool_name="write_file", result=result) is None
+    assert hook(tool_name="skill_manage", result="not json \"staged\"") is None
+
+
+def test_explain_writes_outside_pending_and_validates(plugin, hermes, monkeypatch):
+    root, prof = hermes
+    pid, _ = stage(monkeypatch, prof, "demo-b")
+    assert explain(plugin, "nope")["ok"] is False
+    assert explain(plugin, pid, recommendation="option_2", options=["Only one"])["ok"] is False
+    res = explain(plugin, pid, options=["Approve without the reboot step"], recommendation="option_1")
+    assert res["ok"] and res["profile"] == "coding"
+    saved = root / "plugin-data" / "advanced-skill-review" / "explanations" / f"coding-{pid}.json"
+    assert json.loads(saved.read_text())["options"] == ["Approve without the reboot step"]
+    assert sorted(p.name for p in (prof / "pending" / "skills").iterdir()) == [f"{pid}.json"]
+
+
+def test_scan_announces_once_then_closes_card(plugin, hermes, monkeypatch, sent):
+    root, prof = hermes
+    pid, _ = stage(monkeypatch, prof, "demo-c")
+    plugin.scan(root)  # no explanation yet, inside the wait window: nothing
+    assert sent == []
+    explain(plugin, pid)
+    plugin.scan(root)
+    plugin.scan(root)  # never repeats
+    assert len(sent) == 1 and "Why: It keeps failing" in sent[0][1] and "/skill-review" in sent[0][1]
+    state = json.loads((root / "plugin-data/advanced-skill-review/state.json").read_text())
+    ent = state["proposals"][f"coding:{pid}"]
+    task = card(ent["card"])
+    assert task.status == "blocked" and task.assignee is None and "demo-c" in task.title
+    (prof / "pending" / "skills" / f"{pid}.json").unlink()  # e.g. /skills reject in a chat
+    plugin.scan(root)
+    assert card(ent["card"]).status == "done"
+
+
+def test_scan_notifies_without_reason_after_wait(plugin, hermes, monkeypatch, sent):
+    root, _ = hermes
+    stage(monkeypatch, root, "demo-d")
+    plugin.scan(root)
+    plugin.scan(root, now=time.time() + 11 * 60)
+    assert len(sent) == 1 and "no reason given" in sent[0][1] and "from default" in sent[0][1]
+
+
+def test_kanban_failure_does_not_stop_telegram(plugin, hermes, monkeypatch, sent):
+    root, prof = hermes
+    pid, _ = stage(monkeypatch, prof, "demo-e")
+    explain(plugin, pid)
+    monkeypatch.setattr(plugin.actions, "open_card", lambda *a, **k: (_ for _ in ()).throw(ImportError("gone")))
+    plugin.scan(root)
+    assert len(sent) == 1
+
+
+def test_scan_skips_when_another_process_holds_the_lock(plugin, hermes):
+    root, _ = hermes
+    with plugin.store.locked_state(root):
+        with pytest.raises(BlockingIOError):
+            plugin.scan(root)
+
+
+def run_review(plugin, monkeypatch, answers, arg=""):
+    from hermes_cli.plugin_choices import bind_asker
+    asked = []
+
+    def asker(question, labels):
+        asked.append((question, labels))
+        want = answers.pop(0) if answers else None
+        return next((l for l in labels if want and l.lower().startswith(want.lower())), None)
+
+    with bind_asker(asker):
+        return plugin.ctx.commands["skill-review"](arg), asked
+
+
+def test_review_approve_and_reject_through_core(plugin, hermes, monkeypatch, sent):
+    root, prof = hermes
+    a, _ = stage(monkeypatch, prof, "demo-f")
+    b, _ = stage(monkeypatch, root, "demo-g")
+    explain(plugin, a, options=["Approve without the reboot step"])
+    plugin.scan(root)
+    out, asked = run_review(plugin, monkeypatch, ["approve", "reject"])
+    assert f"{a}: approved." in out and f"{b}: rejected." in out
+    assert asked[0][1][0] == "Approve (recommended)" and "Approve without the reboot step" in asked[0][1]
+    assert any(p.parent.name == "demo-f" for p in (prof / "skills").rglob("SKILL.md"))
+    assert not list((prof / "pending" / "skills").glob("*.json")) and not list((root / "pending" / "skills").glob("*.json"))
+    state = json.loads((root / "plugin-data/advanced-skill-review/state.json").read_text())
+    assert card(state["proposals"][f"coding:{a}"]["card"]).status == "done"
+    log = (root / "plugin-data/advanced-skill-review/log.jsonl").read_text().splitlines()
+    assert [json.loads(l)["decision"] for l in log] == ["approve", "reject"]
+
+
+def test_review_no_answer_stops_and_skip_moves_on(plugin, hermes, monkeypatch):
+    root, prof = hermes
+    a, _ = stage(monkeypatch, prof, "demo-h")
+    b, _ = stage(monkeypatch, prof, "demo-i")
+    out, asked = run_review(plugin, monkeypatch, ["skip", None])
+    assert f"{a}: skipped." in out and "stopped" in out and len(asked) == 2
+    assert len(list((prof / "pending" / "skills").glob("*.json"))) == 2
+
+
+def test_review_option_requests_revision_and_supersede_rejects_original(plugin, hermes, monkeypatch):
+    root, prof = hermes
+    a, _ = stage(monkeypatch, prof, "demo-j")
+    explain(plugin, a, options=["Drop the reboot step"], recommendation="option_1")
+    out, asked = run_review(plugin, monkeypatch, ["Drop the reboot step"])
+    assert asked[0][1][0] == "Drop the reboot step (recommended)" and "revision requested" in out
+    state = json.loads((root / "plugin-data/advanced-skill-review/state.json").read_text())
+    task = card(state["proposals"][f"coding:{a}"]["revision"]["card"])
+    assert task.assignee == "coding" and "Drop the reboot step" in task.body
+    b, _ = stage(monkeypatch, prof, "demo-j2")
+    assert "Replaced" in explain(plugin, b, supersedes=a)["next"]
+    assert not (prof / "pending" / "skills" / f"{a}.json").exists()
+    c, _ = stage(monkeypatch, prof, "demo-k")  # supersedes without a requested revision is ignored
+    assert "stays pending" in explain(plugin, c, supersedes=b)["next"]
+    assert (prof / "pending" / "skills" / f"{b}.json").exists()
+
+
+def test_apply_script_is_used_when_present(plugin, hermes, monkeypatch, tmp_path):
+    root, prof = hermes
+    a, _ = stage(monkeypatch, prof, "demo-l")
+    script = root / "scripts" / "skill-proposal-act.sh"
+    script.parent.mkdir()
+    script.write_text(f'echo "$@" > {tmp_path}/args\n')
+    plugin.ctx.settings["apply_script"] = "scripts/skill-proposal-act.sh"
+    out, _ = run_review(plugin, monkeypatch, ["reject"])
+    assert (tmp_path / "args").read_text().split() == ["coding", "reject", a]
+    assert (prof / "pending" / "skills" / f"{a}.json").exists()  # the script owns the change
+
+
+def test_review_without_asker_and_list_are_read_only(plugin, hermes, monkeypatch):
+    root, prof = hermes
+    assert plugin.ctx.commands["skill-review"]("") == "No skill proposals are waiting for review."
+    a, _ = stage(monkeypatch, prof, "demo-m")
+    for arg in ("", "list"):
+        text = plugin.ctx.commands["skill-review"](arg)
+        assert "demo-m" in text and a in text
+    assert (prof / "pending" / "skills" / f"{a}.json").exists()
+
+
+def test_apply_failure_is_reported_not_raised(plugin, hermes, monkeypatch):
+    root, prof = hermes
+    stage(monkeypatch, prof, "demo-n")
+    monkeypatch.setattr(plugin.actions, "apply_decision", lambda *a, **k: (_ for _ in ()).throw(ImportError("moved")))
+    out, _ = run_review(plugin, monkeypatch, ["approve"])
+    assert "approve failed: ImportError: moved" in out
+
+
+def test_tick_is_rate_limited_and_skips_dry_run(plugin, monkeypatch):
+    calls = []
+    monkeypatch.setattr(plugin, "scan", lambda *a, **k: calls.append(1))
+    plugin._on_tick(dry_run=True)
+    plugin._on_tick(board="default")
+    for t in __import__("threading").enumerate():
+        if t.name == "advanced-skill-review":
+            t.join(5)
+    plugin._on_tick(board="default")
+    assert calls == [1]

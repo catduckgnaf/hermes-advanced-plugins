@@ -1,0 +1,90 @@
+# Advanced Clarify runbooks. Copy to <root hermes home>/plugin-data/advanced-clarify/runbooks.yaml.
+#
+# Scripts keep their own message text (`hermes clarify ask --key KEY "text"`). This file says, in one
+# auditable place, what each alert means and what the buttons do. Read on every gateway pass, so edits
+# apply without a restart.
+#
+# Keys are globs matched against the question key (fnmatch, case-sensitive); the first match in file
+# order wins, so put specific keys before broad ones. Every field is optional:
+#
+#   title        bold first line when the script gave no --title
+#   why          why it matters
+#   need         what is needed from the owner
+#   recommended  label of the option to star
+#   owner        profile that gets a Kanban card from a `does: kanban` option
+#   check        shell command run by the gateway user every 10 min (check_every); exit 0 = resolved.
+#                Only this file can hold commands; questions from tools and scripts never can.
+#   ttl          resolve by itself when not seen again for this long (90m, 12h, 3d, 1w)
+#   options      buttons, used when the question brings none:
+#                  label   button text (max 40 chars)
+#                  does    answer (default) | snooze | ack | kanban
+#                  for     snooze length (default 1d)
+#                  text    kanban: the card's instructions for the owner profile
+#
+# Every message also gets Snooze 1d and Ack. Ack keeps the item but stops the noise: repeats only edit
+# the message. A `hermes clarify clear --key KEY` from the script, a passing check or the ttl resolves it;
+# if it happens again after that it reopens with a new message.
+
+runbooks:
+  fleet-export:gitleaks:
+    title: Fleet export blocked
+    why: gitleaks found something that looks like a secret in fleet/. Nothing was pushed, so the fleet
+      repo on Gitea is stale until this is cleared.
+    need: Decide whether it is a real secret or a false positive.
+    owner: homelab
+    check: "cd ~/.hermes/fleet && gitleaks detect --no-git --source . -q"
+    recommended: Fix it
+    options:
+      - label: Fix it
+        does: kanban
+        text: Find the finding with `gitleaks detect --no-git --source ~/.hermes/fleet -v`, remove the secret
+          from fleet/, rotate it if it is real, then re-run the export. Comment what was rotated.
+      - label: False positive
+        does: kanban
+        text: Add a narrow allowlist entry for this finding to fleet/.gitleaks.toml (path + rule, no regex
+          wildcards) and re-run the export.
+      - label: Snooze a week
+        does: snooze
+        for: 7d
+
+  skills-pull:local-changes:
+    title: Skills repo daily pull failed
+    why: The skills clone has local changes, so the daily pull stopped instead of overwriting them.
+      Skills stay on the old version until this is sorted.
+    need: Keep the local changes (commit them) or throw them away.
+    owner: coding
+    check: "git -C ~/.hermes/skills diff --quiet && git -C ~/.hermes/skills diff --cached --quiet"
+    recommended: Commit them
+    options:
+      - label: Commit them
+        does: kanban
+        text: Review `git -C ~/.hermes/skills status` and diff, commit the intended changes with a clear
+          message, push, then confirm the next pull succeeds.
+      - label: Discard them
+        does: kanban
+        text: Save `git -C ~/.hermes/skills diff` to plugin-data, then `git reset --hard` the clone and pull.
+
+  shadow-health:*:
+    title: Weekly agy/Claude shadow health failed
+    why: The weekly shadow check compares agy and Claude Code on the same tasks; a FAIL means one of them
+      is broken or drifting and delegated work may be going to the weaker one.
+    owner: coding
+    ttl: 8d
+    options:
+      - label: Investigate
+        does: kanban
+        text: Read the latest shadow-health report, find which check failed and why, and fix or file it.
+      - label: Known issue
+        does: ack
+
+  runaway-watch:*:
+    title: Runaway watch on Dysprosium
+    why: A process was using far more CPU or memory than its baseline.
+    ttl: 1d
+    options:
+      - label: Seen
+        does: ack
+
+  "*":
+    # Fallback for every other key: no explanation yet, still dedupes and edits in place.
+    ttl: 14d

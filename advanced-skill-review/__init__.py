@@ -1,0 +1,308 @@
+"""advanced-skill-review: every staged skill proposal reaches its owner with a reason and a choice.
+
+With ``skills.write_approval: true`` Hermes stages each ``skill_manage`` write under
+``<profile home>/pending/skills/<id>.json`` and tells nobody. This plugin:
+
+* asks the agent, through a ``transform_tool_result`` note on the staged result, to call
+  ``skill_proposal_explain``: why, what changes, what the owner must decide, up to two options and a
+  recommendation (stored under the root home's ``plugin-data/advanced-skill-review/``);
+* on Kanban dispatcher ticks in the gateway, finds new proposals in every profile and sends ONE
+  Telegram message and opens ONE blocked Kanban card per proposal, and closes the card once the
+  proposal is gone (approved or rejected by any means);
+* adds ``/skill-review``: one clarify question per proposal (Approve, Reject, the agent's options,
+  recommended first) applied through the owner's apply script or core's ``/skills`` replay.
+
+Pending records are never edited; only the sanctioned approve/reject path removes them.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+from pathlib import Path
+from typing import Any, Optional
+
+from . import actions, store
+
+log = logging.getLogger("advanced-skill-review")
+
+DEFAULTS = {"notify": "both", "telegram_target": "", "explain_wait_minutes": 10,
+            "scan_interval_seconds": 60, "board": "default", "card_assignee": "",
+            "apply_script": "scripts/skill-proposal-act.sh"}
+MAX_TELEGRAM_TRIES = 5
+PAST = {"approve": "approved", "reject": "rejected"}
+KEEP_RESOLVED_DAYS = 30
+
+_ctx: Any = None
+_lock = threading.Lock()
+_busy = False
+_last_scan = 0.0
+
+
+def _setting(key: str) -> Any:
+    try:
+        value = _ctx.get_config(key, DEFAULTS[key]) if _ctx is not None else DEFAULTS[key]
+    except Exception:
+        value = DEFAULTS[key]
+    return DEFAULTS[key] if value is None else value
+
+
+def _channels() -> set[str]:
+    mode = str(_setting("notify")).lower()
+    return {"telegram", "kanban"} if mode == "both" else {mode} & {"telegram", "kanban"}
+
+
+# --------------------------------------------------------------------------- tool: skill_proposal_explain
+
+SCHEMA = {
+    "name": "skill_proposal_explain",
+    "description": (
+        "Explain a skill proposal you just staged with skill_manage (skills.write_approval is on), so its "
+        "owner can decide without reading the diff. Call it once per pending_id, right after staging. "
+        "Plain words, no jargon. The owner is then told on Telegram and on a Kanban card; do not ask for "
+        "approval in chat and never hand the owner a bare id."),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "pending_id": {"type": "string", "description": "pending_id from the skill_manage result"},
+            "why": {"type": "string", "description": "1-3 sentences: the problem or evidence behind it"},
+            "changes": {"type": "string", "description": "What the agent will do differently once applied"},
+            "needed": {"type": "string", "description": "What the owner must decide or check"},
+            "options": {"type": "array", "items": {"type": "string"}, "maxItems": 2,
+                        "description": "0-2 short alternatives to plain approve/reject, e.g. "
+                                       "'Approve without the reboot step'"},
+            "recommendation": {"type": "string", "enum": ["approve", "reject", "option_1", "option_2"]},
+            "supersedes": {"type": "string",
+                           "description": "Only when revising on request: the id of the proposal this replaces"},
+        },
+        "required": ["pending_id", "why", "changes", "needed", "recommendation"],
+        "additionalProperties": False,
+    },
+}
+
+
+def _explain(args: Any, **_: Any) -> str:
+    try:
+        args = args if isinstance(args, dict) else json.loads(args or "{}")
+        root = store.root_home()
+        rec = store.find(root, str(args.get("pending_id") or ""))
+        if rec is None:
+            raise ValueError(f"no pending skill proposal with id {args.get('pending_id')!r}")
+        text = {k: " ".join(str(args.get(k) or "").split())[:600] for k in ("why", "changes", "needed")}
+        if not all(text.values()):
+            raise ValueError("why, changes and needed are all required")
+        options = [" ".join(str(o).split())[:120] for o in (args.get("options") or []) if str(o).strip()][:2]
+        recommendation = args.get("recommendation") or "approve"
+        if recommendation.startswith("option_") and int(recommendation[-1]) > len(options):
+            raise ValueError(f"recommendation {recommendation} names an option you did not give")
+        store.save_explanation(root, rec["_key"], {**text, "options": options, "recommendation": recommendation,
+                                                   "pending_id": rec["id"], "profile": rec["_profile"],
+                                                   "recorded_at": int(time.time())})
+        note = _supersede(root, rec, str(args.get("supersedes") or "").strip())
+        return json.dumps({"ok": True, "pending_id": rec["id"], "profile": rec["_profile"],
+                           "next": "Recorded. The owner is notified and decides with /skill-review. "
+                                   "Mention it in one line at most." + note})
+    except Exception as exc:
+        return json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+
+
+def _supersede(root: Path, rec: dict, old_id: str) -> str:
+    """Reject the original only if its owner asked for this revision in /skill-review."""
+    if not old_id:
+        return ""
+    key = f"{rec['_profile']}:{old_id}"
+    with store.locked_state(root) as state:
+        wanted = (state["proposals"].get(key) or {}).get("revision")
+    old = store.find(root, key)
+    if not wanted or old is None:
+        return f" {old_id} was not waiting for a revision, so it stays pending."
+    ok, out = _decide(root, old, "reject", f"Replaced by revision {rec['id']}.")
+    return f" Replaced {old_id}." if ok else f" Could not reject {old_id}: {out[:200]}"
+
+
+# --------------------------------------------------------------------------- hook: transform_tool_result
+
+NEXT_STEP = ("Staged for review. Now call skill_proposal_explain with pending_id {pid}: why, what changes, "
+             "what the owner must decide, up to 2 options and your recommendation. Advanced Skill Review "
+             "notifies the owner; do not ask for approval in chat or tell them to run /skills.")
+
+
+def _on_tool_result(tool_name: str = "", result: Any = None, **_: Any) -> Optional[str]:
+    if tool_name != "skill_manage" or not isinstance(result, str) or '"staged"' not in result:
+        return None
+    try:
+        data = json.loads(result)
+    except ValueError:
+        return None
+    if not (isinstance(data, dict) and data.get("staged") is True and data.get("pending_id")):
+        return None
+    data["next_step"] = NEXT_STEP.format(pid=data["pending_id"])
+    return json.dumps(data, ensure_ascii=False)
+
+
+# --------------------------------------------------------------------------- discovery (gateway)
+
+def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
+    """Announce new proposals once and close cards of resolved ones. Safe from several processes."""
+    root = root or store.root_home()
+    now = now or time.time()
+    channels, wait = _channels(), float(_setting("explain_wait_minutes")) * 60
+    board, assignee = _setting("board") or "default", _setting("card_assignee") or None
+    with store.locked_state(root, wait=False) as state:
+        entries = state["proposals"]
+        for rec in store.pending(root):
+            ent = entries.setdefault(rec["_key"], {"first_seen": int(now), "home": rec["_home"]})
+            exp = store.load_explanation(root, rec["_key"])
+            if ent.get("resolved") or (exp is None and now - ent["first_seen"] < wait):
+                continue
+            text = store.describe(rec, exp)
+            if "kanban" in channels and not ent.get("card"):
+                try:
+                    ent["card"] = actions.open_card(
+                        rec["_key"], f"Skill review: {rec['_profile']}/{store.skill_names(rec)}",
+                        text + "\n\nDecide with /skill-review. This card closes by itself once the proposal "
+                               "is approved or rejected.", board=board, assignee=assignee)
+                    ent["board"] = board
+                except Exception as exc:
+                    log.warning("kanban card for %s failed: %s", rec["_key"], exc)
+            tries = ent.get("telegram_tries", 0)
+            if "telegram" in channels and not ent.get("telegram") and tries < MAX_TELEGRAM_TRIES:
+                ent["telegram_tries"] = tries + 1
+                try:
+                    ok, info = actions.send_telegram(actions.telegram_target(_setting("telegram_target")),
+                                                     text + "\n\nDecide with /skill-review")
+                    ent["telegram"] = ok or None
+                    if not ok:
+                        log.warning("telegram for %s failed: %s", rec["_key"], info)
+                except Exception as exc:
+                    log.warning("telegram for %s failed: %s", rec["_key"], exc)
+        for key, ent in list(entries.items()):
+            pid = key.split(":", 1)[1]
+            if not ent.get("resolved") and not store.pending_path(Path(ent.get("home", root)), pid).exists():
+                _close(ent, "Proposal no longer pending (approved or rejected).", now)
+            elif ent.get("resolved") and now - ent["resolved"] > KEEP_RESOLVED_DAYS * 86400:
+                del entries[key]
+                store.explanation_path(root, key).unlink(missing_ok=True)
+
+
+def _close(ent: dict, result: str, now: float) -> None:
+    ent["resolved"] = int(now)
+    if ent.get("card"):
+        try:
+            actions.close_card(ent["card"], result, board=ent.get("board"))
+        except Exception as exc:
+            log.warning("could not close card %s: %s", ent["card"], exc)
+
+
+def _on_tick(dry_run: bool = False, **_: Any) -> None:
+    """Rate-limited per process; the work runs off the dispatcher thread."""
+    global _busy, _last_scan
+    if dry_run or not _channels():
+        return
+    with _lock:
+        if _busy or time.monotonic() - _last_scan < float(_setting("scan_interval_seconds")):
+            return
+        _busy, _last_scan = True, time.monotonic()
+
+    def run() -> None:
+        global _busy
+        try:
+            scan()
+        except BlockingIOError:
+            pass  # another gateway is scanning right now
+        except Exception as exc:
+            log.warning("scan failed: %s", exc)
+        finally:
+            with _lock:
+                _busy = False
+
+    threading.Thread(target=run, name="advanced-skill-review", daemon=True).start()
+
+
+# --------------------------------------------------------------------------- /skill-review
+
+def _decide(root: Path, rec: dict, action: str, result_note: str = "") -> tuple[bool, str]:
+    try:
+        ok, out = actions.apply_decision(root, rec["_profile"], Path(rec["_home"]), action, rec["id"],
+                                         _setting("apply_script") or None)
+    except Exception as exc:
+        ok, out = False, f"{type(exc).__name__}: {exc}"
+    store.log_event(root, key=rec["_key"], decision=action, ok=ok, output=out[:500])
+    if ok:
+        with store.locked_state(root) as state:
+            ent = state["proposals"].setdefault(rec["_key"], {"first_seen": int(time.time()), "home": rec["_home"]})
+            _close(ent, f"{PAST[action].capitalize()} via /skill-review. {result_note}".strip(), time.time())
+    return ok, out
+
+
+def _request_revision(root: Path, rec: dict, option: str) -> str:
+    body = (f"The owner reviewed skill proposal {rec['id']} and chose: {option}\n\n"
+            f"{store.describe(rec, store.load_explanation(root, rec['_key']))}\n\n"
+            f"Stage a revised proposal with skill_manage that does exactly that, then call "
+            f"skill_proposal_explain for the new id with supersedes={rec['id']}; the original is then "
+            f"rejected automatically.")
+    card = actions.revision_card(rec["_key"], rec["_profile"], f"Revise skill proposal: {store.skill_names(rec)}",
+                                 body, board=_setting("board") or "default")
+    with store.locked_state(root) as state:
+        state["proposals"].setdefault(rec["_key"], {"first_seen": int(time.time()), "home": rec["_home"]})[
+            "revision"] = {"option": option, "card": card}
+    store.log_event(root, key=rec["_key"], decision="revise", option=option, card=card)
+    return f"{rec['id']}: revision requested ({card}); the original stays pending until it is replaced."
+
+
+def _choices(exp: Optional[dict]) -> list[dict]:
+    base = [{"value": "approve", "label": "Approve"}, {"value": "reject", "label": "Reject"}]
+    base += [{"value": f"option_{i}", "label": o} for i, o in enumerate((exp or {}).get("options") or [], 1)]
+    best = (exp or {}).get("recommendation")
+    base.sort(key=lambda c: c["value"] != best)
+    if best:
+        base[0]["label"] += " (recommended)"
+    return (base + [{"value": "skip", "label": "Skip for now"}])[:4]
+
+
+def _command(raw_args: str = "", **_: Any) -> str:
+    root = store.root_home()
+    arg = (raw_args or "").strip()
+    recs = store.pending(root)
+    if arg and arg != "list":
+        recs = [r for r in recs if arg in (r["id"], r["_key"])]
+    if not recs:
+        return "No skill proposals are waiting for review."
+    try:
+        from hermes_cli.plugin_choices import asker_bound
+        can_ask = asker_bound()
+    except Exception:
+        can_ask = False
+    if arg == "list" or not can_ask:
+        blocks = [store.describe(r, store.load_explanation(root, r["_key"])) for r in recs]
+        return "\n\n".join(blocks) + "\n\nDecide with /skill-review (one question per proposal)."
+    report = []
+    for n, rec in enumerate(recs, 1):
+        exp = store.load_explanation(root, rec["_key"])
+        pick = _ctx.ask_choice(f"Proposal {n} of {len(recs)}\n\n{store.describe(rec, exp)}", _choices(exp))
+        if pick is None:
+            report.append("No answer; stopped. The rest stay pending.")
+            break
+        if pick == "skip":
+            report.append(f"{rec['id']}: skipped.")
+        elif pick in ("approve", "reject"):
+            ok, out = _decide(root, rec, pick)
+            report.append(f"{rec['id']}: {PAST[pick]}." if ok else f"{rec['id']}: {pick} failed: {out[:400]}")
+        else:
+            option = (exp or {}).get("options", [])[int(pick[-1]) - 1]
+            try:
+                report.append(_request_revision(root, rec, option))
+            except Exception as exc:
+                report.append(f"{rec['id']}: could not request the revision: {exc}")
+    return "\n".join(report)
+
+
+def register(ctx: Any) -> None:
+    global _ctx
+    _ctx = ctx
+    ctx.register_tool(name="skill_proposal_explain", toolset="skills", schema=SCHEMA, handler=_explain)
+    ctx.register_hook("transform_tool_result", _on_tool_result)
+    ctx.register_hook("on_kanban_dispatch_tick", _on_tick)
+    ctx.register_command("skill-review", _command, description="Review pending skill proposals one at a time",
+                         args_hint="[list|<id>]")
