@@ -36,16 +36,19 @@ def _lease_holder() -> str:
 # --------------------------------------------------------------------------- paths and settings
 
 def data_dir() -> Path:
-    """The ROOT Hermes home's plugin-data, so every profile's questions land in one store."""
+    """Use the active profile's plugin data unless a shared inbox is explicitly enabled."""
     if os.environ.get("ADVANCED_CLARIFY_DIR"):
         return Path(os.environ["ADVANCED_CLARIFY_DIR"])
     try:
-        from hermes_constants import get_default_hermes_root
-        root = Path(get_default_hermes_root())
+        from hermes_constants import get_default_hermes_root, get_hermes_home
+        home = Path(get_hermes_home())
+        if _setting("shared_inbox", False):
+            return Path(get_default_hermes_root()) / "plugin-data" / PLUGIN
     except Exception:
         home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
-        root = home.parent.parent if home.parent.name == "profiles" else home
-    return root / "plugin-data" / PLUGIN
+        if _setting("shared_inbox", False) and home.parent.name == "profiles":
+            home = home.parent.parent
+    return home / "plugin-data" / PLUGIN
 
 
 def _setting(key: str, default: Any = None) -> Any:
