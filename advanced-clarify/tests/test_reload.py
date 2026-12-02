@@ -93,9 +93,13 @@ def install_telegram_stubs(monkeypatch):
             self.pattern = pattern
             self.filters = filters
 
+    class MessageFilter:
+        def __and__(self, other):
+            return self
+
     ext.CallbackQueryHandler = Handler
     ext.MessageHandler = Handler
-    ext.filters = types.SimpleNamespace(TEXT=object(), COMMAND=object())
+    ext.filters = types.SimpleNamespace(TEXT=MessageFilter(), REPLY=MessageFilter(), MessageFilter=MessageFilter)
     telegram = types.ModuleType("telegram")
     telegram.ext = ext
     monkeypatch.setitem(sys.modules, "telegram", telegram)
