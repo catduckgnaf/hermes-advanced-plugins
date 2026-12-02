@@ -313,3 +313,28 @@ def test_clarify_keys_are_accepted_by_advanced_clarify():
     ev = acl.clean_event({"op": "ask", "key": acr.clarify_key("p", "x_y"), "title": "t", "text": "x",
                           "options": ["Rerun", "Fix"], "recommended": "Fix"})
     assert [o["label"] for o in ev["options"]] == ["Rerun", "Fix"]
+
+
+def test_profile_allowlist_defaults_to_the_current_profile(plugin, hermes):
+    root, prof = hermes
+    prof.mkdir(parents=True, exist_ok=True)
+    (prof / 'cron').mkdir(exist_ok=True)
+    other = root / 'profiles' / 'other'
+    (other / 'cron').mkdir(parents=True)
+    plugin.ctx.profile_name = prof.name
+    assert plugin.profile_homes(root) == {prof.name: prof}
+    plugin.ctx.settings['profiles'] = ['other']
+    assert plugin.profile_homes(root) == {'other': other}
+
+
+def test_root_home_uses_canonical_hermes_constants(plugin, monkeypatch, tmp_path):
+    import sys
+    from types import ModuleType
+    profile = tmp_path / '.hermes' / 'profiles' / 'coding'
+    root = tmp_path / '.hermes'
+    constants = ModuleType('hermes_constants')
+    constants.get_hermes_home = lambda: profile
+    constants.get_default_hermes_root = lambda home=None: root
+    monkeypatch.setitem(sys.modules, 'hermes_constants', constants)
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path / 'wrong'))
+    assert plugin.core.root_home() == root

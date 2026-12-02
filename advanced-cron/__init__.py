@@ -36,7 +36,7 @@ log = logging.getLogger("advanced-cron")
 PLUGIN = "advanced-cron"
 DEFAULTS = {"notify": "auto", "telegram_target": "telegram", "bot_chat_output": "off",
             "redirect_to": "telegram", "poll_seconds": 60, "max_age_days": 14, "notify_recovered": True,
-            "halt_as_failure": True}
+            "halt_as_failure": True, "profiles": []}
 ANSWERS = {"Rerun": "rerun", "Fix": "fix"}
 CARD_ID = re.compile(r"\bt_[0-9a-f]{6,}\b")
 IDLE_CARD = ("todo", "triage", "ready", "blocked", "scheduled")
@@ -54,6 +54,15 @@ def _setting(key: str) -> Any:
     except Exception:
         value = DEFAULTS[key]
     return DEFAULTS[key] if value is None else value
+
+
+def profile_homes(root: Path) -> dict[str, Path]:
+    homes = core.profile_homes(root)
+    configured = _setting('profiles')
+    if isinstance(configured, str):
+        configured = [name.strip() for name in configured.split(',') if name.strip()]
+    selected = set(configured or [getattr(_S['ctx'], 'profile_name', '') or 'default'])
+    return {name: home for name, home in homes.items() if name in selected}
 
 
 def _hermes(*args: str, timeout: int = 120) -> tuple[bool, str]:
@@ -104,7 +113,7 @@ def clarify_rows() -> dict[str, dict]:
 # --------------------------------------------------------------------------- actions
 
 def find_incident(root: Path, profile: str, incident_id: str) -> Optional[tuple[Path, dict]]:
-    home = core.profile_homes(root).get(profile)
+    home = profile_homes(root).get(profile)
     inc = next((i for i in core.read_incidents(home) if i["id"] == incident_id), None) if home else None
     return (home, inc) if inc else None
 
@@ -248,7 +257,7 @@ def sync_answers(st: dict, root: Path, rows: dict) -> None:
 
 def scan_incidents(st: dict, root: Path, now: float, clarify: bool, rows: dict) -> None:
     max_age = float(_setting("max_age_days")) * core.DAY
-    for profile, home in core.profile_homes(root).items():
+    for profile, home in profile_homes(root).items():
         for inc in core.read_incidents(home):
             key = f"{profile}:{inc['id']}"
             ent = st["incidents"].get(key)
@@ -292,7 +301,7 @@ def bot_chat_pass(st: dict, root: Path, now: float) -> None:
     if mode not in ("copy", "redirect"):
         return
     redirected = []
-    for profile, home in core.profile_homes(root).items():
+    for profile, home in profile_homes(root).items():
         for job_id, job in core.read_jobs(home).items():
             key = f"{profile}:{job_id}"
             if mode == "copy" and core.has_bot_chat(job.get("deliver")):
@@ -346,7 +355,7 @@ def undo_redirects(root: Path, job: Optional[str] = None) -> list[str]:
     """Put every recorded redirect back (or just ``job``). Undone jobs are left alone from then on."""
     report = []
     with core.locked_state(root) as st:
-        homes = core.profile_homes(root)
+        homes = profile_homes(root)
         for key, rec in st["redirects"].items():
             if not rec.get("ok") or rec.get("undone") or (job and job not in (key, rec["job_id"])):
                 continue
@@ -388,9 +397,7 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
 
 
 def _is_root_process() -> bool:
-    home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes").expanduser()
-    return home.resolve() == core.root_home().resolve()
-
+    return core.active_home().resolve() == core.root_home().resolve()
 
 def _on_tick(dry_run: bool = False, **_: Any) -> None:
     """Kanban dispatcher tick in the gateway: rate-limited, root profile only, off the dispatcher thread."""
@@ -418,7 +425,7 @@ def _on_tick(dry_run: bool = False, **_: Any) -> None:
 # --------------------------------------------------------------------------- /cron-review
 
 def open_incidents(root: Path) -> list[tuple[str, Path, dict]]:
-    items = [(p, h, i) for p, h in core.profile_homes(root).items() for i in core.read_incidents(h)
+    items = [(p, h, i) for p, h in profile_homes(root).items() for i in core.read_incidents(h)
              if i["state"] in core.OPEN]
     return sorted(items, key=lambda x: core.age(x[2]["last_seen_at"]))
 

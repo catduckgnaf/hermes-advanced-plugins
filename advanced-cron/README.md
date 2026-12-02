@@ -58,6 +58,7 @@ All settings are optional. Put them in the root profile's `config.yaml` under `p
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `notify` | `auto` | `auto` (use Advanced Clarify when it is enabled, else plain text), `clarify`, `telegram` (always plain text) or `off` |
+| `profiles` | empty (this profile only) | Incident and Bot Chat profile allowlist. Set a YAML list such as `[default, coding]` to opt in to shared profile data; omitted or empty means only the profile running the gateway. |
 | `telegram_target` | `telegram` | `hermes send` target for plain notices and copies (`telegram` = home channel, or `telegram:<chat>`) |
 | `bot_chat_output` | `off` | See below |
 | `redirect_to` | `telegram` | What replaces a Bot Chat token on `redirect` (any `--deliver` value, for example `telegram:<chat>` or `local`) |
