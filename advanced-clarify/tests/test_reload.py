@@ -19,10 +19,13 @@ class Ctx:
     profile_name = "default"
 
     def __init__(self):
-        self.factories, self.spawned = [], []
+        self.factories, self.spawned, self.toolsets = [], [], []
 
     def register_telegram_handler(self, f):
         self.factories.append(f)
+
+    def register_tool(self, name, toolset, **kwargs):
+        self.toolsets.append((name, toolset))
 
     def spawn_task(self, coro, name=None):
         coro.close()
@@ -80,6 +83,7 @@ def test_registering_another_profile_does_not_take_over_the_first_profile_client
     c1 = Ctx()
     c1.profile_name = "profile-a"
     first.register(c1)
+    assert ("clarify_later", "advanced-clarify") in c1.toolsets
     native = Native()
     c1.factories[0](native, None)
 
