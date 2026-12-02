@@ -2,7 +2,7 @@
 
 ![Advanced Kanban](../assets/advanced-kanban.jpg)
 
-Part of [Hermes Advanced Plugins](../README.md).
+Part of [Advanced plugins by catduckgnaf](../README.md).
 
 Simple on purpose: one tool, one hook, and it does one thing well. Waits become dependencies, so no Kanban card ever parks or needs waking.
 

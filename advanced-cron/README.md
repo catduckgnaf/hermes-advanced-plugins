@@ -2,7 +2,7 @@
 
 ![Advanced Cron](../assets/advanced-cron.jpg)
 
-Part of [Hermes Advanced Plugins](../README.md).
+Part of [Advanced plugins by catduckgnaf](../README.md).
 
 Nothing a cron job does gets lost in a bot chat. Stock Hermes records every cron failure as an incident, but the only place it surfaces is a card in the Bots tab ("Shop needs you: Routine "Weekly report" didn't go through"). If you never open that tab, failed routines go unnoticed until someone asks where the report went. Jobs that deliver into a profile's Bot Chat have the same problem with their normal output. Advanced Cron sends both to Telegram.
 

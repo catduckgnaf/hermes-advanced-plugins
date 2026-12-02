@@ -1,4 +1,4 @@
-# Hermes Advanced Plugins
+# Advanced plugins by catduckgnaf
 
 A card finished its work but still needed CI. I'd come back later and find it waiting for me to wake it up. I had similar gaps when a worker needed an answer, a skill change needed my review, or a scheduled job failed while I was away from its bot chat.
 

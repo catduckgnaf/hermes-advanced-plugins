@@ -2,7 +2,7 @@
 
 ![Advanced Skill Review](../assets/advanced-skill-review.jpg)
 
-Part of [Hermes Advanced Plugins](../README.md).
+Part of [Advanced plugins by catduckgnaf](../README.md).
 
 Simple on purpose: one tool, two hooks, one command, and an optional publisher. With `skills.write_approval: true`, Hermes stages every skill change and tells nobody, and the staged record says only what changes, never why; this plugin makes each proposal reach you once, with the agent's reason, what you have to decide and a recommended answer.
 
