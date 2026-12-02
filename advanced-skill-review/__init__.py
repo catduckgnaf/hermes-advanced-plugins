@@ -236,7 +236,7 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
                 ent["telegram_tries"] = tries + 1
                 try:
                     ok, info = actions.send_telegram(actions.telegram_target(_setting("telegram_target"), Path(rec["_home"])),
-                                                     text + "\n\nDecide with /skill-review")
+                                                     text + "\n\nDecide with /skill-review", home=Path(rec["_home"]))
                     ent["telegram"] = ok or None
                     if not ok:
                         log.warning("telegram for %s failed: %s", rec["_key"], info)
@@ -325,7 +325,8 @@ def _publish_now(root: Optional[Path] = None) -> list[str]:
         store.log_event(root, publish=text)
         if "telegram" in _channels():
             try:
-                actions.send_telegram(actions.telegram_target(_setting("telegram_target")), text)
+                home = store.profile_homes(root)[_caller_profile()]
+                actions.send_telegram(actions.telegram_target(_setting("telegram_target"), home), text, home=home)
             except Exception as exc:
                 log.warning("publish notice failed: %s", exc)
     return messages

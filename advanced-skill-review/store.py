@@ -23,12 +23,9 @@ _STATE_DOC = ("Advanced Skill Review bookkeeping: which skill proposals were ann
 
 def root_home() -> Path:
     """Resolve the root from Hermes constants, never a potentially stale environment override."""
-    try:
-        from hermes_constants import get_default_hermes_root, get_hermes_home
-        home = Path(get_hermes_home()).expanduser()
-        return Path(get_default_hermes_root(home=home)).expanduser()
-    except Exception:
-        return Path.home() / ".hermes"
+    from hermes_constants import get_default_hermes_root, get_hermes_home
+    home = Path(get_hermes_home()).expanduser()
+    return Path(get_default_hermes_root(home=home)).expanduser()
 
 
 def profile_homes(root: Path) -> dict[str, Path]:

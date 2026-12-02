@@ -42,7 +42,7 @@ def card(card_id):
 @pytest.fixture
 def sent(plugin, monkeypatch):
     out = []
-    monkeypatch.setattr(plugin.actions, "send_telegram", lambda target, text: out.append((target, text)) or (True, ""))
+    monkeypatch.setattr(plugin.actions, "send_telegram", lambda target, text, *, home: out.append((target, text)) or (True, ""))
     return out
 
 
