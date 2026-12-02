@@ -597,4 +597,3 @@ def register(ctx: Any) -> None:
         _telegram_factory(native, adapter)
     factory.__qualname__ = f"_telegram_factory@{id(_S):x}"
     ctx.register_telegram_handler(factory)
-
