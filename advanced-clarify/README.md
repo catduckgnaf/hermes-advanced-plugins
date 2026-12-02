@@ -91,7 +91,7 @@ All optional, in the gateway profile's `config.yaml` under `plugins.entries.adva
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `chat_id` | Telegram home channel, else the single `allow_from` user | Where questions are sent |
+| `chat_id` | Telegram home channel, else the single `owner_ids` user | Where questions are sent |
 | `owner_ids` | empty | Telegram user ids allowed to answer; this is the sole ownership allowlist, and `allow_from` does not grant permission |
 | `poll_seconds` | `20` | Delivery loop interval |
 | `shared_inbox` | `false` | Share questions under the root Hermes home across profiles; every participating plugin profile must opt in |
@@ -105,7 +105,7 @@ If an earlier install relied on Telegram `allow_from` to authorize Clarify answe
 
 ## Disclosure
 
-- **Files written:** `<root>/plugin-data/advanced-clarify/spool/*.json` (one per ask/clear, deleted once ingested; unreadable ones move to `spool/bad/`), `clarify.db` (+ `-wal`/`-shm`). It reads `runbooks.yaml` there. Nothing else, and never SOUL.md, MEMORY.md, USER.md or core files.
+- **Files written:** `<profile-home>/plugin-data/advanced-clarify/spool/*.json` (or `<root>/...` when shared inbox is enabled) (one per ask/clear, deleted once ingested; unreadable ones move to `spool/bad/`), `clarify.db` (+ `-wal`/`-shm`). It reads `runbooks.yaml` there. Nothing else, and never SOUL.md, MEMORY.md, USER.md or core files.
 - **Commands run:** `hermes send -t telegram` (only when the spool is not writable); in the gateway, `hermes kanban comment`, `hermes kanban unblock` (answers to worker questions) and `hermes kanban create` (a `does: kanban` option); and the `check` commands you write in `runbooks.yaml`, through the shell as the gateway user, 30 s timeout. Questions from tools and scripts can never carry a command.
 - **Telegram:** `sendMessage` (questions and Revise prompts), `editMessageText` and `answerCallbackQuery` through the gateway's own bot, to the one target chat, plus a short `sendMessage` reply confirming a revision. Handlers: one `CallbackQueryHandler` (`^acl:`) and one text `MessageHandler` that only matches an owner's reply to a question or Revise prompt this profile sent. The plugin does not reorder core handlers or share a Telegram client between profiles. Plugin updates that change handlers require a gateway restart.
 - **No other network**, no model calls, no telemetry, no credentials read.

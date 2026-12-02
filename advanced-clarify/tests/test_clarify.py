@@ -29,7 +29,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("ADVANCED_CLARIFY_DIR", str(tmp_path))
     monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
     monkeypatch.delenv("TELEGRAM_ALLOWED_USERS", raising=False)
-    acl._S.update(ctx=None, profile="homelab", app=None,
+    acl._S.update(ctx=SimpleNamespace(get_config=lambda key, default=None: ["111"] if key == "owner_ids" else default), profile="homelab", app=None,
                   adapter=SimpleNamespace(config=SimpleNamespace(extra={"allow_from": ["111"]}, home_channel=None)))
     return tmp_path
 
@@ -364,6 +364,7 @@ def test_review_walks_open_items_recommended_first(env):
 
 
 def test_allow_from_alone_does_not_grant_clarify_ownership(env):
+    acl._S["ctx"] = SimpleNamespace(get_config=lambda key, default=None: default)
     assert acl.owners() == set()
 
 
@@ -376,3 +377,22 @@ def test_shared_inbox_uses_root_data_path(monkeypatch, tmp_path):
     acl._S['ctx'] = SimpleNamespace(get_config=lambda key, default=None: True if key == 'shared_inbox' else default)
     monkeypatch.delenv('ADVANCED_CLARIFY_DIR', raising=False)
     assert acl.data_dir() == root / 'plugin-data' / 'advanced-clarify'
+
+
+def test_manifest_documents_profile_storage_and_owner_boundary():
+    manifest = (Path(__file__).resolve().parents[1] / 'plugin.yaml').read_text()
+    assert 'shared_inbox: true' in manifest
+    assert 'Only explicit `owner_ids` may answer' in manifest
+    assert '`allow_from` alone does not grant ownership' in manifest
+
+
+def test_host_spool_shared_inbox_path_is_explicit(monkeypatch, tmp_path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('clarify_spool_test', Path(__file__).resolve().parents[1] / 'clarify_spool.py')
+    spool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(spool)
+    root = tmp_path / '.hermes'
+    monkeypatch.setenv('HERMES_HOME', str(root / 'profiles' / 'coding'))
+    monkeypatch.setenv('ADVANCED_CLARIFY_SHARED_INBOX', '1')
+    monkeypatch.delenv('ADVANCED_CLARIFY_DIR', raising=False)
+    assert spool.data_dir() == root / 'plugin-data' / 'advanced-clarify'
