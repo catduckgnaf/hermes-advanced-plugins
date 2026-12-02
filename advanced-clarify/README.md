@@ -8,13 +8,13 @@ Core `clarify` only works when the owner is live in the chat, so Kanban workers,
 
 ## How it works
 
-- **Ask (never needs the gateway).** The `clarify_later` tool (toolset `clarify`) and `hermes clarify ask|clear` each drop one JSON file into `<root>/plugin-data/advanced-clarify/spool/` (temp file + rename, so a half-written file is never read). `<root>` is the root Hermes home, not the profile home, so every profile's questions land in one store. If the spool is not writable, `ask` falls back to `hermes send -t telegram` so nothing is lost.
+- **Ask (never needs the gateway).** The `clarify_later` tool (toolset `advanced-clarify`) and `hermes clarify ask|clear` each drop one JSON file into the active profile's `<profile-home>/plugin-data/advanced-clarify/spool/` (temp file + rename, so a half-written file is never read). Profiles are isolated by default. `shared_inbox: true` opts plugin ingress into the root home's shared store; host scripts must separately set `ADVANCED_CLARIFY_SHARED_INBOX=1`. If the spool is not writable, `ask` falls back to `hermes send -t telegram` so nothing is lost.
 - **Store.** The gateway drains the spool into `clarify.db` (SQLite) next to it. Every question has a key; asking again with the same key bumps a counter and `last seen` instead of creating a new question. States: `open`, `answered`, `snoozed`, `acked`, `resolved`. A question that comes back after it was resolved reopens with a new message.
 - **Deliver (gateway only).** Through `ctx.register_telegram_handler` the plugin adds one `CallbackQueryHandler` scoped to `^acl:` (core's own button flows are untouched) and starts a small loop (every 20 s) that drains the spool, runs runbook checks and TTLs, and sends:
   - new question: one message with the title, the script's text, *Why*, *Needed*, one button per option (recommended starred), **Snooze 1d**, **Ack** and **Revise**;
   - repeat: the **same message is edited** ("Seen 5x, last 06:15"), never a new one;
   - answered, acked, snoozed or resolved: the message is edited to say so and the buttons go away; a snooze that runs out sends a fresh message (edits do not notify).
-- **Taps.** Callback data is `acl:<nonce>:<action>` (about 20 bytes). The nonce is per message and cleared on the first accepted tap, so a second tap, or a tap on an old message, is ignored. Only Telegram users in `platforms.telegram.extra.allow_from` (or `owner_ids`, or `TELEGRAM_ALLOWED_USERS`) may answer; an empty or `*` list refuses everyone.
+- **Taps.** Callback data is `acl:<nonce>:<action>` (about 20 bytes). The nonce is per message and cleared on the first accepted tap, so a second tap, or a tap on an old message, is ignored. Only Telegram users in `platforms.telegram.extra.allow_from` or `owner_ids` may answer; an empty or `*` list refuses everyone.
 - **Revise.** For when no button fits and you want to change or discuss the request instead of snoozing it. Tapping **Revise** posts a reply prompt under the question (Telegram force-reply); type what should change and send. Replying to the question message itself works too. Your text is stored as the answer with a marker, `revise: <your text>` (one line, up to 1000 characters), and the message is edited to show it. Only text replies from an owner to a question or prompt the plugin is watching are taken; every other message still goes to the agent as usual.
   - `hermes clarify answer --key KEY` prints `revise: <text>` and exits 0, so a script tells it apart from a button with `case "$choice" in revise:*) ...`.
   - A Kanban worker's question carries it to the card as the usual comment (`Owner answered ...: revise: <text>`) and unblocks it.
@@ -68,7 +68,7 @@ if choice=$($CLARIFY answer --key repo-pull:local-changes); then
 fi
 ```
 
-It also runs as `PYTHONPATH=<plugin dir> python3 -m clarify_spool ...`. It finds the data directory the way the plugin does: `ADVANCED_CLARIFY_DIR`, else `plugin-data/advanced-clarify` under the root of `HERMES_HOME` (a profile home resolves to its root), else `~/.hermes`. The question's profile comes from `HERMES_PROFILE` (default `default`). If the spool is not writable, an ask falls back to `hermes send -t telegram`, like the CLI.
+It also runs as `PYTHONPATH=<plugin dir> python3 -m clarify_spool ...`. It uses `ADVANCED_CLARIFY_DIR` when set, otherwise the active profile's `plugin-data/advanced-clarify` directory under `HERMES_HOME` (or `~/.hermes`). Host scripts can opt into the shared root inbox with `ADVANCED_CLARIFY_SHARED_INBOX=1`, in addition to setting `shared_inbox: true` for each plugin profile.
 
 ## Use
 
@@ -94,6 +94,7 @@ All optional, in the gateway profile's `config.yaml` under `plugins.entries.adva
 | `chat_id` | Telegram home channel, else the single `allow_from` user | Where questions are sent |
 | `owner_ids` | `allow_from` | Extra Telegram user ids allowed to tap |
 | `poll_seconds` | `20` | Delivery loop interval |
+| `shared_inbox` | `false` | Share questions under the root Hermes home across profiles; every participating plugin profile must opt in |
 | `check_every` | `10m` | How often each runbook check command runs |
 
 `ADVANCED_CLARIFY_DIR` overrides the data directory (tests use it).
@@ -102,7 +103,7 @@ All optional, in the gateway profile's `config.yaml` under `plugins.entries.adva
 
 - **Files written:** `<root>/plugin-data/advanced-clarify/spool/*.json` (one per ask/clear, deleted once ingested; unreadable ones move to `spool/bad/`), `clarify.db` (+ `-wal`/`-shm`). It reads `runbooks.yaml` there. Nothing else, and never SOUL.md, MEMORY.md, USER.md or core files.
 - **Commands run:** `hermes send -t telegram` (only when the spool is not writable); in the gateway, `hermes kanban comment`, `hermes kanban unblock` (answers to worker questions) and `hermes kanban create` (a `does: kanban` option); and the `check` commands you write in `runbooks.yaml`, through the shell as the gateway user, 30 s timeout. Questions from tools and scripts can never carry a command.
-- **Telegram:** `sendMessage` (questions and Revise prompts), `editMessageText` and `answerCallbackQuery` through the gateway's own bot, to the one target chat, plus a short `sendMessage` reply confirming a revision. Handlers: one `CallbackQueryHandler` (`^acl:`) and one text `MessageHandler` that only matches an owner's reply to a question or Revise prompt it sent; both sit first in group 0 so core's catch-alls do not shadow them, and neither stops other groups.
+- **Telegram:** `sendMessage` (questions and Revise prompts), `editMessageText` and `answerCallbackQuery` through the gateway's own bot, to the one target chat, plus a short `sendMessage` reply confirming a revision. Handlers: one `CallbackQueryHandler` (`^acl:`) and one text `MessageHandler` that only matches an owner's reply to a question or Revise prompt this profile sent. The plugin does not reorder core handlers or share a Telegram client between profiles. Plugin updates that change handlers require a gateway restart.
 - **No other network**, no model calls, no telemetry, no credentials read.
 
 **Design limits:** if two gateways share the root home, a lease in the DB lets only one deliver. Delivery is Telegram only; other surfaces still get `/clarify-review`.
