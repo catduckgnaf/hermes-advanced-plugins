@@ -27,11 +27,10 @@ from . import core
 
 log = logging.getLogger("advanced-clarify")
 PLUGIN = "advanced-clarify"
-_S: dict[str, Any] = {"ctx": None, "profile": "default", "app": None, "adapter": None, "task": None}
-# Survives a plugin update or reload (a new copy of this module): the live Telegram client, its adapter
-# and the gateway's event loop, so a new copy can take over delivery without waiting for a reconnect.
-_RT: dict[str, Any] = sys.modules.setdefault("_advanced_clarify_runtime", type(sys)("_advanced_clarify_runtime")).__dict__
-HOLDER = f"{socket.gethostname()}:{os.getpid()}"
+_S: dict[str, Any] = {"ctx": None, "profile": "default", "app": None, "adapter": None, "task": None,
+                      "loop": None}
+def _lease_holder() -> str:
+    return f"{socket.gethostname()}:{os.getpid()}:{_S['profile']}"
 
 
 # --------------------------------------------------------------------------- paths and settings
@@ -219,7 +218,7 @@ def revise(st: core.Store, row: dict, text: str) -> str:
 def owners() -> set:
     ids: set = set()
     extra = getattr(getattr(_S["adapter"], "config", None), "extra", None) or {}
-    for value in (_setting("owner_ids"), extra.get("allow_from"), os.environ.get("TELEGRAM_ALLOWED_USERS")):
+    for value in (_setting("owner_ids"), extra.get("allow_from")):
         if isinstance(value, (list, tuple, set)):
             ids |= {str(x).strip() for x in value}
         elif value not in (None, ""):
@@ -253,7 +252,7 @@ def handle_reply(chat: Any, reply_to: Any, text: str, user_id: Any) -> str:
 
 
 def _refresh_watched(st: core.Store) -> None:
-    _RT["watched"] = st.watched()
+    _S["watched"] = st.watched()
 
 
 def handle_tap(data: str, user_id: Any) -> str:
@@ -323,7 +322,7 @@ def _is_revise_reply(message: Any) -> bool:
     text = getattr(message, "text", None)
     if to is None or not text or text.startswith("/"):
         return False
-    if (str(message.chat_id), str(to.message_id)) not in (_RT.get("watched") or {}):
+    if (str(message.chat_id), str(to.message_id)) not in (_S.get("watched") or {}):
         return False
     return core.is_owner(getattr(getattr(message, "from_user", None), "id", None), owners())
 
@@ -418,7 +417,7 @@ async def _pass() -> None:
     async with _lock:
         st = await asyncio.to_thread(store)
         try:
-            if not st.lease(HOLDER):
+            if not st.lease(_lease_holder()):
                 return
             books = runbooks()
             await asyncio.to_thread(housekeeping, st, books)
@@ -451,51 +450,21 @@ def _reply_handler() -> Any:
     return MessageHandler(filters.TEXT & filters.REPLY & RevisePrompt(), _on_reply)
 
 
-def _hoist(native: Any, handlers: list) -> None:
-    """Put our (narrowly scoped) group-0 handlers first: PTB runs only the first match per group and
-    core's catch-alls would otherwise win when this runs after connect (a reload in a live gateway).
-    Never ApplicationHandlerStop: core expects every update to reach its group-99 observer."""
-    table = getattr(native, "handlers", None)
-    group = table.get(0) if isinstance(table, dict) else None
-    if isinstance(group, list):
-        ids = {id(h) for h in handlers}
-        group[:] = [h for h in group if id(h) in ids] + [h for h in group if id(h) not in ids]
-
-
 def _telegram_factory(native: Any, adapter: Any) -> None:
-    """Wire the button and reply handlers and start the delivery loop. A plugin update or reload loads
-    a new copy of this module; core re-runs the factory for it (each load has its own qualname, see
-    register), so first retire the previous copy's handlers and loop on this same native client."""
+    """Register this profile's handlers when the gateway connects.
+
+    Plugin updates do not rewire an already-running Telegram client; restart the gateway to apply them.
+    This avoids modifying core's handler order or sharing clients between profiles.
+    """
     from telegram.ext import CallbackQueryHandler
     _S["app"], _S["adapter"] = native, adapter
-    old = getattr(native, "_advanced_clarify", None)
-    if old:
-        for h in old.get("handlers") or [old.get("handler")]:  # 1.0.x kept a single "handler"
-            try:
-                native.remove_handler(h)
-            except Exception:
-                pass
-        if old.get("task") is not None and not old["task"].done():
-            old["task"].cancel()
-    handlers = [CallbackQueryHandler(_on_callback, pattern=r"^acl:"), _reply_handler()]
-    for handler in handlers:
-        native.add_handler(handler)
-    _hoist(native, handlers)
-    task = _S["task"]
-    if task is None or task.done():
-        try:
-            _S["task"] = _S["ctx"].spawn_task(_loop(), name=f"{PLUGIN}:loop")
-        except RuntimeError:  # no running loop: the first tap or the next connect starts it
-            log.warning("no running event loop at connect; delivery loop not started")
+    native.add_handler(CallbackQueryHandler(_on_callback, pattern=r"^acl:"))
+    native.add_handler(_reply_handler())
     try:
-        native._advanced_clarify = {"handlers": handlers, "handler": handlers[0], "task": _S["task"]}
-    except Exception:
-        pass
-    _RT["native"], _RT["adapter"] = native, adapter
-    try:
-        _RT["loop"] = asyncio.get_running_loop()
+        _S["loop"] = asyncio.get_running_loop()
+        _S["task"] = _S["ctx"].spawn_task(_loop(), name=f"{PLUGIN}:loop")
     except RuntimeError:
-        pass
+        log.warning("no running event loop at connect; delivery loop not started")
 
 
 # --------------------------------------------------------------------------- /clarify-review
@@ -544,7 +513,7 @@ def review(raw_args: str = "", **_: Any) -> str:
 
 def _prompt_from_thread(row: dict) -> None:
     """From the sync review handler: have the gateway loop send the Telegram Revise prompt."""
-    loop, native = _RT.get("loop"), _S["app"] or _RT.get("native")
+    loop, native = _S.get("loop"), _S.get("app")
     if loop is None or native is None or not row.get("nonce") or not getattr(loop, "is_running", lambda: False)():
         return
     try:
@@ -618,21 +587,12 @@ def _cli(args: Any) -> None:
 
 def register(ctx: Any) -> None:
     _S["ctx"], _S["profile"] = ctx, getattr(ctx, "profile_name", "default") or "default"
-    ctx.register_tool(name="clarify_later", toolset="clarify", schema=SCHEMA, handler=_tool)
+    ctx.register_tool(name="clarify_later", toolset="advanced-clarify", schema=SCHEMA, handler=_tool)
     ctx.register_cli_command(name="clarify", help="Questions for the owner from scripts, cron and Kanban",
                              setup_fn=_cli_setup, handler_fn=_cli)
     ctx.register_command("clarify-review", review, description="Walk open Advanced Clarify questions")
-    # Core wires each (plugin, factory qualname) once per Telegram client, so give every load of this
-    # module its own qualname: after an update or reload the new copy is wired (and retires the old).
     def factory(native: Any, adapter: Any) -> None:
         _telegram_factory(native, adapter)
     factory.__qualname__ = f"_telegram_factory@{id(_S):x}"
     ctx.register_telegram_handler(factory)
-    # Reloaded inside a running gateway: take over from the previous copy now (core does not re-run
-    # Telegram factories on `hermes plugins update`), on the gateway's own event loop.
-    loop, native = _RT.get("loop"), _RT.get("native")
-    if loop is not None and native is not None and getattr(loop, "is_running", lambda: False)():
-        try:
-            loop.call_soon_threadsafe(_telegram_factory, native, _RT.get("adapter"))
-        except Exception as exc:
-            log.warning("could not take over delivery after reload: %s", exc)
+

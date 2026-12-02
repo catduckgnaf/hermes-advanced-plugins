@@ -31,7 +31,7 @@ def env(tmp_path, monkeypatch):
     acl._S.update(ctx=None, profile="homelab", app=None,
                   adapter=SimpleNamespace(config=SimpleNamespace(extra={"allow_from": ["111"]}, home_channel=None)))
     yield tmp_path
-    acl._RT.pop("watched", None)
+    acl._S.pop("watched", None)
 
 
 def ask(st, key="k1", text="Disk full?", **kw):
@@ -161,13 +161,13 @@ def test_revise_prompt_sent_under_the_question(env):
     assert sent[0]["chat_id"] == "42" and sent[0]["reply_to_message_id"] == 7
     assert sent[0]["text"].startswith("Revise: Backup failed")
     assert st.get("k1")["revise_msg"] == "8" and st.get("k1")["dirty"] == 1
-    assert acl._RT["watched"][("42", "8")] == "k1"
+    assert acl._S["watched"][("42", "8")] == "k1"
     text, _b = core.render(st.get("k1"), core.view(st.get("k1"), {}))
     assert "reply to the prompt below" in text
 
 
 def test_reply_filter_takes_only_owner_replies_to_watched_messages(env):
-    acl._RT["watched"] = {("42", "8"): "k1"}
+    acl._S["watched"] = {("42", "8"): "k1"}
 
     def msg(to=8, text="do X", user=111, chat=42):
         return SimpleNamespace(chat_id=chat, text=text, from_user=SimpleNamespace(id=user),
@@ -189,30 +189,6 @@ def test_store_from_1_0_gets_the_revise_column(tmp_path):
     st = core.Store(tmp_path / "db")
     assert st.get("old")["revise_msg"] is None
     st.set_fields("old", revise_msg="1")
-
-
-def test_handlers_hoisted_ahead_of_core_in_group_0():
-    pytest.importorskip("telegram")
-    core_text, core_cb = object(), object()
-
-    class Native:
-        def __init__(self):
-            self.handlers = {0: [core_text, core_cb], 99: [object()]}
-
-        def add_handler(self, h, group=0):
-            self.handlers.setdefault(group, []).append(h)
-
-        def remove_handler(self, h, group=0):
-            self.handlers[group].remove(h)
-
-    native = Native()
-    acl._S["ctx"] = SimpleNamespace(spawn_task=lambda coro, name=None: (coro.close(), SimpleNamespace(
-        done=lambda: False, cancel=lambda: None))[1])
-    acl._telegram_factory(native, None)
-    ours = native._advanced_clarify["handlers"]
-    assert native.handlers[0] == [*ours, core_text, core_cb] and len(native.handlers[99]) == 1
-    acl._telegram_factory(native, None)                    # a reload retires the old pair
-    assert native.handlers[0][2:] == [core_text, core_cb] and len(native.handlers[0]) == 4
 
 
 # ------------------------------------------------------------------ clarify_spool fast path
