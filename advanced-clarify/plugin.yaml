@@ -5,7 +5,9 @@ version: 1.1.0
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-clarify
 description: >
-  Clarify for places with no live chat. Kanban workers, cron runs and host scripts ask with the
+  Clarify for places with no live chat. Profiles use isolated inboxes by default; `shared_inbox: true`
+  opts participating profiles into the root shared inbox. Only explicit `owner_ids` may answer; Telegram
+  `allow_from` alone does not grant ownership. Kanban workers, cron runs and host scripts ask with the
   clarify_later tool or `hermes clarify ask`; the owner gets one Telegram message with buttons, repeats
   edit that message instead of sending new ones, and answers flow back (Kanban cards are commented and
   unblocked). Revise takes a typed reply when no button fits, and clarify_spool.py asks without Hermes

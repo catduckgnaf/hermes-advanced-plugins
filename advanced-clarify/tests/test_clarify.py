@@ -361,3 +361,18 @@ def test_review_walks_open_items_recommended_first(env):
     assert st.get("a")["answer"] == "Fix"
     acl._S["ctx"] = SimpleNamespace(ask_choice=lambda q, c: None)
     assert "cannot ask" in acl.review("")
+
+
+def test_allow_from_alone_does_not_grant_clarify_ownership(env):
+    assert acl.owners() == set()
+
+
+def test_shared_inbox_uses_root_data_path(monkeypatch, tmp_path):
+    root = tmp_path / '.hermes'
+    profile = root / 'profiles' / 'coding'
+    constants = SimpleNamespace(get_hermes_home=lambda: profile,
+                                get_default_hermes_root=lambda: root)
+    monkeypatch.setitem(sys.modules, 'hermes_constants', constants)
+    acl._S['ctx'] = SimpleNamespace(get_config=lambda key, default=None: True if key == 'shared_inbox' else default)
+    monkeypatch.delenv('ADVANCED_CLARIFY_DIR', raising=False)
+    assert acl.data_dir() == root / 'plugin-data' / 'advanced-clarify'

@@ -14,7 +14,7 @@ Core `clarify` only works when the owner is live in the chat, so Kanban workers,
   - new question: one message with the title, the script's text, *Why*, *Needed*, one button per option (recommended starred), **Snooze 1d**, **Ack** and **Revise**;
   - repeat: the **same message is edited** ("Seen 5x, last 06:15"), never a new one;
   - answered, acked, snoozed or resolved: the message is edited to say so and the buttons go away; a snooze that runs out sends a fresh message (edits do not notify).
-- **Taps.** Callback data is `acl:<nonce>:<action>` (about 20 bytes). The nonce is per message and cleared on the first accepted tap, so a second tap, or a tap on an old message, is ignored. Only Telegram users in `platforms.telegram.extra.allow_from` or `owner_ids` may answer; an empty or `*` list refuses everyone.
+- **Taps.** Callback data is `acl:<nonce>:<action>` (about 20 bytes). The nonce is per message and cleared on the first accepted tap, so a second tap, or a tap on an old message, is ignored. Only Telegram users listed in the gateway profile plugin setting `owner_ids` may answer; `allow_from` alone never grants Clarify ownership; an empty or `*` list refuses everyone.
 - **Revise.** For when no button fits and you want to change or discuss the request instead of snoozing it. Tapping **Revise** posts a reply prompt under the question (Telegram force-reply); type what should change and send. Replying to the question message itself works too. Your text is stored as the answer with a marker, `revise: <your text>` (one line, up to 1000 characters), and the message is edited to show it. Only text replies from an owner to a question or prompt the plugin is watching are taken; every other message still goes to the agent as usual.
   - `hermes clarify answer --key KEY` prints `revise: <text>` and exits 0, so a script tells it apart from a button with `case "$choice" in revise:*) ...`.
   - A Kanban worker's question carries it to the card as the usual comment (`Owner answered ...: revise: <text>`) and unblocks it.
@@ -92,12 +92,16 @@ All optional, in the gateway profile's `config.yaml` under `plugins.entries.adva
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `chat_id` | Telegram home channel, else the single `allow_from` user | Where questions are sent |
-| `owner_ids` | `allow_from` | Extra Telegram user ids allowed to tap |
+| `owner_ids` | empty | Telegram user ids allowed to answer; this is the sole ownership allowlist, and `allow_from` does not grant permission |
 | `poll_seconds` | `20` | Delivery loop interval |
 | `shared_inbox` | `false` | Share questions under the root Hermes home across profiles; every participating plugin profile must opt in |
 | `check_every` | `10m` | How often each runbook check command runs |
 
 `ADVANCED_CLARIFY_DIR` overrides the data directory (tests use it).
+
+### Migration
+
+If an earlier install relied on Telegram `allow_from` to authorize Clarify answers, copy the intended owner ids into `owner_ids` in the gateway profile settings. Existing questions stored in the root shared directory remain available by setting `shared_inbox: true` in every participating profile; otherwise each profile uses its own `plugin-data/advanced-clarify` directory. Host scripts that used the shared spool must also set `ADVANCED_CLARIFY_SHARED_INBOX=1`.
 
 ## Disclosure
 

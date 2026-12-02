@@ -257,3 +257,38 @@ def test_review_first_times_out_to_owner(plugin, hermes, monkeypatch, sent):
     assert not sent
     plugin.scan(now=time.time() + 2 * 3600)
     assert len(sent) == 1 and "Not reviewed by default in time" in sent[0][1]
+
+
+def test_pending_and_command_are_scoped_to_the_active_profile(plugin, hermes):
+    root, prof = hermes
+    for home, pid, name in ((prof, 'own123', 'own-profile-skill'), (root, 'other123', 'other-profile-skill')):
+        path = home / 'pending' / 'skills' / f'{pid}.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'id': pid, 'created_at': 1, 'payload': {'name': name}}))
+    plugin.ctx.profile_name = 'coding'
+    text = plugin.ctx.commands['skill-review']('list')
+    assert 'own-profile-skill' in text
+    assert 'other-profile-skill' not in text
+    assert plugin.store.find(root, 'other123', profile='coding') is None
+    assert {r['_profile'] for r in plugin.store.pending(root, profile='coding')} == {'coding'}
+    assert {r['_profile'] for r in plugin.store.pending(root, profile='coding', all_profiles=True)} == {'default', 'coding'}
+    assert not json.loads(plugin.ctx.tools['skill_proposal_explain'][2]({'pending_id': 'other123'}))['ok']
+    plugin.ctx.settings['all_profiles'] = True
+    assert 'other-profile-skill' in plugin.ctx.commands['skill-review']('list')
+
+
+def test_apply_script_default_is_empty(plugin):
+    assert plugin.DEFAULTS['apply_script'] == ''
+
+
+def test_profile_root_ignores_hermes_home_environment_fallback(plugin, monkeypatch, tmp_path):
+    import sys
+    from types import ModuleType
+    root = tmp_path / '.hermes'
+    profile = root / 'profiles' / 'coding'
+    constants = ModuleType('hermes_constants')
+    constants.get_hermes_home = lambda: profile
+    constants.get_default_hermes_root = lambda home=None: root
+    monkeypatch.setitem(sys.modules, 'hermes_constants', constants)
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path / 'wrong'))
+    assert plugin.store.root_home() == root

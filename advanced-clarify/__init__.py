@@ -220,8 +220,7 @@ def revise(st: core.Store, row: dict, text: str) -> str:
 
 def owners() -> set:
     ids: set = set()
-    extra = getattr(getattr(_S["adapter"], "config", None), "extra", None) or {}
-    for value in (_setting("owner_ids"), extra.get("allow_from")):
+    for value in (_setting("owner_ids"),):
         if isinstance(value, (list, tuple, set)):
             ids |= {str(x).strip() for x in value}
         elif value not in (None, ""):
