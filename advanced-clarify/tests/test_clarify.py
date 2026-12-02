@@ -305,11 +305,13 @@ def test_cli_ask_answer_clear(env, capsys):
     assert _cli(["ask", "--key", "bad key", "x"]) == 2
 
 
-def test_data_dir_uses_root_not_profile(monkeypatch, tmp_path):
+def test_data_dir_uses_active_profile_home_by_default(monkeypatch, tmp_path):
     monkeypatch.delenv("ADVANCED_CLARIFY_DIR", raising=False)
-    monkeypatch.setitem(sys.modules, "hermes_constants", None)  # force the fallback path
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes" / "profiles" / "coding"))
-    assert acl.data_dir() == tmp_path / ".hermes" / "plugin-data" / "advanced-clarify"
+    constants = SimpleNamespace(get_hermes_home=lambda: tmp_path / ".hermes" / "profiles" / "coding",
+                                get_default_hermes_root=lambda: tmp_path / ".hermes")
+    monkeypatch.setitem(sys.modules, "hermes_constants", constants)
+    acl._S["ctx"] = SimpleNamespace(get_config=lambda key, default=None: default)
+    assert acl.data_dir() == tmp_path / ".hermes" / "profiles" / "coding" / "plugin-data" / "advanced-clarify"
 
 
 def test_lease_single_deliverer(tmp_path):
