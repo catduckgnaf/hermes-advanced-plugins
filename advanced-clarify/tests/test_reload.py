@@ -82,16 +82,21 @@ class RunningLoop:
         fn(*args)
 
 
-def test_update_inside_running_gateway_takes_over_without_core_rewire():
+def test_registering_another_profile_does_not_take_over_the_first_profile_client():
     first = load("acl_update_first")
     c1 = Ctx()
+    c1.profile_name = "profile-a"
     first.register(c1)
     native = Native()
-    c1.factories[0](native, None)          # gateway connect wired the first copy
-    first._RT["loop"] = RunningLoop()      # (a real connect records the running loop itself)
+    c1.factories[0](native, None)
+    first._RT["loop"] = RunningLoop()
+
     second = load("acl_update_second")
     c2 = Ctx()
-    second.register(c2)                    # `hermes plugins update` reloads; core does not rewire
-    assert second._S["app"] is native and len(native.handlers) == 2
-    assert c1.spawned[0].cancelled and len(c2.spawned) == 1
-    first._RT.clear()
+    c2.profile_name = "profile-b"
+    second.register(c2)
+
+    assert second._S["app"] is None
+    assert len(native.handlers) == 2
+    assert len(c2.spawned) == 0
+
