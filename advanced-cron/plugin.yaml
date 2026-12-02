@@ -5,8 +5,7 @@ version: 1.2.0
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-cron
 description: >
-  Nothing a cron job does gets lost in a bot chat. The root gateway reads cron failure incidents
-  for every profile and sends one Telegram notice per new or re-opened incident (profile, job, failure
+  Nothing a cron job does gets lost in a bot chat. The gateway profile reads its own cron failure incidents by default; an explicit `profiles` allowlist opts into shared incidents. It sends one Telegram notice per new or re-opened incident (profile, job, failure
   type, error, last good run, next run) with Rerun, Fix, Snooze 1d and Ack; repeats edit the same
   message and recovery marks it resolved (through Advanced Clarify when enabled, plain hermes send
   with the exact commands otherwise). bot_chat_output copies or redirects Bot Chat deliveries to

@@ -22,19 +22,13 @@ _STATE_DOC = ("Advanced Skill Review bookkeeping: which skill proposals were ann
 
 
 def root_home() -> Path:
-    """The root Hermes home (the one holding ``profiles/``), whichever profile this process runs as."""
-    home: Optional[Path] = None
+    """Resolve the root from Hermes constants, never a potentially stale environment override."""
     try:
         from hermes_constants import get_default_hermes_root, get_hermes_home
-        home = Path(get_hermes_home())
-        root = Path(get_default_hermes_root(home=home))
+        home = Path(get_hermes_home()).expanduser()
+        return Path(get_default_hermes_root(home=home)).expanduser()
     except Exception:
-        root = home or Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
-    root = root.expanduser()
-    # A profile home is <root>/profiles/<name>; never anchor plugin data inside one.
-    if root.parent.name == "profiles" and any((root.parent.parent / m).exists() for m in _PROFILE_MARKERS):
-        root = root.parent.parent
-    return root
+        return Path.home() / ".hermes"
 
 
 def profile_homes(root: Path) -> dict[str, Path]:
@@ -53,11 +47,15 @@ def pending_path(home: Path, pid: str) -> Path:
     return home / "pending" / "skills" / f"{pid}.json"
 
 
-def pending(root: Path) -> list[dict[str, Any]]:
-    """Every pending skill proposal in every profile, oldest first. Each record gains ``_profile``,
-    ``_home`` and ``_key`` (``profile:id``); the files themselves are only read."""
+def pending(root: Path, *, profile: Optional[str] = None, all_profiles: bool = False) -> list[dict[str, Any]]:
+    """Read proposals from the current profile unless the caller explicitly enables shared review."""
     out = []
-    for profile, home in profile_homes(root).items():
+    homes = profile_homes(root)
+    if profile is None:
+        all_profiles = True  # Explicit plugin entry points always pass their active profile.
+    if not all_profiles:
+        homes = {profile: homes[profile]} if profile in homes else {}
+    for owner, home in homes.items():
         d = home / "pending" / "skills"
         for f in (d.glob("*.json") if d.is_dir() else ()):
             try:
@@ -65,14 +63,15 @@ def pending(root: Path) -> list[dict[str, Any]]:
             except (OSError, ValueError):
                 continue
             if isinstance(rec, dict) and rec.get("id") == f.stem:
-                out.append({**rec, "_profile": profile, "_home": str(home), "_key": f"{profile}:{f.stem}"})
+                out.append({**rec, "_profile": owner, "_home": str(home), "_key": f"{owner}:{f.stem}"})
     out.sort(key=lambda r: r.get("created_at") or 0)
     return out
 
 
-def find(root: Path, pid: str) -> Optional[dict[str, Any]]:
+def find(root: Path, pid: str, *, profile: Optional[str] = None, all_profiles: bool = False) -> Optional[dict[str, Any]]:
     pid = (pid or "").strip()
-    matches = [r for r in pending(root) if pid and (r["id"] == pid or r["_key"] == pid)]
+    matches = [r for r in pending(root, profile=profile, all_profiles=all_profiles)
+               if pid and (r["id"] == pid or r["_key"] == pid)]
     return matches[0] if len(matches) == 1 else None
 
 

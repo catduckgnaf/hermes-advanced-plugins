@@ -2,13 +2,13 @@
 
 ![Advanced Cron](../assets/advanced-cron.jpg)
 
-Part of [Hermes Advanced Plugins](../README.md).
+Part of [Advanced plugins by catduckgnaf](../README.md).
 
 Nothing a cron job does gets lost in a bot chat. Stock Hermes records every cron failure as an incident, but the only place it surfaces is a card in the Bots tab ("Shop needs you: Routine "Weekly report" didn't go through"). If you never open that tab, failed routines go unnoticed until someone asks where the report went. Jobs that deliver into a profile's Bot Chat have the same problem with their normal output. Advanced Cron sends both to Telegram.
 
 ## How it works
 
-- **Failures reach you.** On Kanban dispatcher ticks in the root gateway (at most once a minute), the plugin reads core's cron incidents for every profile home (root and `profiles/*`). For each new or re-opened incident you get **one** Telegram notice with the profile, job name, failure type, a short error, the last good run and the next run.
+- **Failures reach you.** On Kanban dispatcher ticks in the root gateway (at most once a minute), the plugin reads incidents from the gateway profile by default; an explicit `profiles` list opts into other homes. For each new or re-opened incident you get **one** Telegram notice with the profile, job name, failure type, a short error, the last good run and the next run.
   - **With [Advanced Clarify](../advanced-clarify/) enabled** (the preferred path), each incident becomes one clarify question with the key `cron:<profile>:<incident_id>` and the buttons **Rerun**, **Fix**, **Snooze 1d** and **Ack**. A repeat of the same failure edits that message ("Seen 3x"). When core resolves the incident after a clean run, the plugin runs `hermes clarify clear` and the message is edited to say it was resolved. On each pass Advanced Cron reads your answers with `hermes clarify list --all --json` and carries them out itself:
     - **Rerun** runs `hermes -p <profile> cron run <job>`.
     - **Fix** runs `hermes kanban create` to open a card for the owning profile with the error, the incident and the job id. Kanban workers cannot run cron jobs, so the card tells the worker to fix the cause and complete the card; when it is done, Advanced Cron reruns the job once itself. If the job recovers while the card is still idle (todo, ready or blocked), Advanced Cron completes the card with that note, so no stale Fix card stays on the board.
@@ -18,8 +18,8 @@ Nothing a cron job does gets lost in a bot chat. Stock Hermes records every cron
     If the job fails again after you picked Rerun or Fix, a fresh question (`...:r1`) arrives with live buttons.
   - **Without Advanced Clarify**, the notice is plain text through `hermes send`, with the exact commands to run (Rerun, Ack, `hermes advanced-cron fix`, `hermes advanced-cron snooze`). Plain messages cannot be edited, so repeats stay quiet. Recovery sends one short "Recovered" line, and a re-opened incident sends a new notice.
 - **Bot Chat deliveries** (`bot_chat_output`, off by default). A job delivers into a Bot Chat when its `deliver` contains `bot-chat` (its own profile) or `bot-chat:<profile>`. That output becomes an inbound turn in that profile's Bot Chat on the same machine. `copy` also sends each new non-silent output to Telegram. `redirect` changes the job's delivery to Telegram with `hermes cron edit`, records the old value, and can be undone with one command. Jobs with `local` delivery are intentional and are never touched.
-- **Give-ups count as failures** (`halt_as_failure`, on by default). When Hermes' tool-loop guardrail stops a run ("I stopped retrying because I kept running <tool> 9 times without making progress"), core still marks the turn completed, so the cron scheduler saves `last_status: ok`, opens no incident and nobody hears about it, although the job produced nothing. A `transform_llm_output` hook puts `[CRON_FAILURE]` on the first line of that reply, on cron runs only. That is core's own agent-declared failure marker, so the scheduler records the run as failed, opens an incident, and the notice above goes out. The match is built from core's own reply text, with the 0.23.5 wording as fallback. Every other turn is untouched. This hook runs in the profile that owns the job, so enable the plugin in every profile that has cron jobs; the incident scan still runs only in the root gateway.
-- **Review in chat.** `/cron-review` walks open incidents in every profile, one question each: Rerun, Ack, Fix, Skip, with the recommended choice first. `/cron-review list` shows them without asking.
+- **Give-ups count as failures** (`halt_as_failure`, on by default). When Hermes' tool-loop guardrail stops a run ("I stopped retrying because I kept running <tool> 9 times without making progress"), core still marks the turn completed, so the cron scheduler saves `last_status: ok`, opens no incident and nobody hears about it, although the job produced nothing. A `transform_llm_output` hook puts `[CRON_FAILURE]` on the first line of that reply, on cron runs only. That is core's own agent-declared failure marker, so the scheduler records the run as failed, opens an incident, and the notice above goes out. The match uses the fixed 0.23.5 wording and will not detect a reworded reply. Core fix [#160090](https://github.com/NousResearch/hermes-agent/pull/160090) makes this workaround unnecessary. Every other turn is untouched. This hook runs in the profile that owns the job, so enable the plugin in every profile that has cron jobs; the incident scan still runs only in the root gateway.
+- **Review in chat.** `/cron-review` walks open incidents in the configured profile allowlist, one question each: Rerun, Ack, Fix, Skip, with the recommended choice first. `/cron-review list` shows them without asking.
 
 ### Why the answer is carried out here, not by a runbook
 
@@ -37,7 +37,7 @@ Like Advanced Skill Review, discovery uses the documented `on_kanban_dispatch_ti
 hermes plugins install catduckgnaf/hermes-advanced-plugins#advanced-cron --enable
 ```
 
-Enable it in the root profile, the one that runs the Telegram gateway; that covers every profile's failure notices. Also enable it in each profile that has cron jobs (`hermes -p <profile> plugins enable advanced-cron`) so `halt_as_failure` can mark that profile's give-ups. In those profiles it only runs the hook. Restart the gateway once. For buttons, install and enable [Advanced Clarify](../advanced-clarify/) in the same profile.
+Enable it in the root profile, the one that runs the Telegram gateway; that covers only its own failure notices by default; set `profiles` to an explicit allowlist to include others. Also enable it in each profile that has cron jobs (`hermes -p <profile> plugins enable advanced-cron`) so `halt_as_failure` can mark that profile's give-ups. In those profiles it only runs the hook. Restart the gateway once. For buttons, install and enable [Advanced Clarify](../advanced-clarify/) in the same profile.
 
 ## Use
 
@@ -45,7 +45,7 @@ Enable it in the root profile, the one that runs the Telegram gateway; that cove
 | --- | --- |
 | `/cron-review` | Walk open incidents: Rerun, Ack, Fix, Skip |
 | `/cron-review list` | List open incidents without asking |
-| `hermes advanced-cron list` | Open incidents in every profile, plus recorded redirects |
+| `hermes advanced-cron list` | Open incidents in the configured profile allowlist, plus recorded redirects |
 | `hermes advanced-cron scan` | Run one pass now (same as a gateway tick) |
 | `hermes advanced-cron fix PROFILE:INCIDENT` | Open the Kanban fix card for the owning profile |
 | `hermes advanced-cron snooze PROFILE:INCIDENT` | No plain-text reminder for 1 day |
@@ -58,6 +58,7 @@ All settings are optional. Put them in the root profile's `config.yaml` under `p
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `notify` | `auto` | `auto` (use Advanced Clarify when it is enabled, else plain text), `clarify`, `telegram` (always plain text) or `off` |
+| `profiles` | empty (this profile only) | Incident and Bot Chat profile allowlist. Set a YAML list such as `[default, coding]` to opt in to shared profile data; omitted or empty means only the profile running the gateway. |
 | `telegram_target` | `telegram` | `hermes send` target for plain notices and copies (`telegram` = home channel, or `telegram:<chat>`) |
 | `bot_chat_output` | `off` | See below |
 | `redirect_to` | `telegram` | What replaces a Bot Chat token on `redirect` (any `--deliver` value, for example `telegram:<chat>` or `local`) |
@@ -78,7 +79,7 @@ Jobs with `deliver: local` (and `failure_deliver: local`) are never changed or c
 
 ## Disclosure
 
-- **Reads (read-only):** `<home>/cron/executions.db` for the root home and each `profiles/<name>/`, opened with SQLite `mode=ro`. That covers the `cron_incidents` rows and the newest `completed` row of `executions` for "last good run". Also `<home>/cron/jobs.json` (name, next run, delivery) and, in `copy` mode, `<home>/cron/output/<job>/*.md`. These are core's on-disk formats, not a published API. The Hermes CLI has no machine-readable incident listing and cuts the error short. Every read is wrapped: if a future core changes the schema, that home reads as "no incidents" and nothing is written. The only Hermes import is `halt_as_failure` building its match pattern from core's own halt reply (`agent.tool_guardrails`, `run_agent`), once, inside the agent process; if that fails it uses the fixed 0.23.5 wording.
+- **Reads (read-only):** `<home>/cron/executions.db` for the active profile and any explicitly allowed `profiles/<name>/`, opened with SQLite `mode=ro`. That covers the `cron_incidents` rows and the newest `completed` row of `executions` for "last good run". Also `<home>/cron/jobs.json` (name, next run, delivery) and, in `copy` mode, `<home>/cron/output/<job>/*.md`. These are core's on-disk formats, not a published API. The Hermes CLI has no machine-readable incident listing and cuts the error short. Every read is wrapped: if a future core changes the schema, that home reads as "no incidents" and nothing is written. The `halt_as_failure` matcher uses the fixed 0.23.5 wording without importing core's private guardrail internals.
 - **Writes** only under `<root>/plugin-data/advanced-cron/`: `state.json` and `state.lock`. `state.json` holds announced incidents, the clarify key, the last answer handled, the Fix card id and its state, copy positions and redirect records. Finished incidents are dropped after 30 days. It never writes `jobs.json`, `executions.db`, core files, SOUL.md, MEMORY.md or USER.md.
 - **Commands run** (as the gateway user, through `hermes`):
   - `clarify --help` (detection), `clarify ask|clear|list --all --json`

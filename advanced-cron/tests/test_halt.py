@@ -26,8 +26,8 @@ DEC1 = ("I stopped retrying because I kept running delegate_task 9 times without
 
 # --- unit -------------------------------------------------------------------------------------
 
-def test_core_pattern_is_derived_from_core(chf):
-    assert chf._core_pattern() is not None
+def test_known_reply_matches_fixed_pattern(chf):
+    assert chf.is_halt_reply(DEC1)
 
 
 def test_dec1_reply_is_marked_on_cron(chf):

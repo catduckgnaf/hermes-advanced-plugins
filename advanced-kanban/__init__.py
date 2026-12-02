@@ -140,7 +140,8 @@ def _build_spec(args: dict) -> dict:
     spec: dict[str, Any] = {"v": 1, "kind": kind, "created": _now()}
     if kind != "time":
         repo = (args.get("repo") or "").strip()
-        if not REPO_RE.match(repo):
+        parts = repo.split(chr(47))
+        if not REPO_RE.fullmatch(repo) or len(parts) != 2 or any(part in (chr(46), chr(46) * 2) for part in parts):
             raise ValueError("repo must be owner/repo")
         spec["repo"] = repo
     if kind in ("review", "merged") and not args.get("pr"):

@@ -25,10 +25,21 @@ ERROR_CHARS = 300
 
 # --------------------------------------------------------------------------- homes
 
+def active_home() -> Path:
+    try:
+        from hermes_constants import get_hermes_home
+        return Path(get_hermes_home()).expanduser()
+    except Exception:
+        return Path(os.environ.get('HERMES_HOME') or Path.home() / '.hermes').expanduser()
+
+
 def root_home() -> Path:
-    """The root Hermes home, also when this process runs as a profile (``.../profiles/<name>``)."""
-    home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes").expanduser()
-    return home.parent.parent if home.parent.name == "profiles" else home
+    home = active_home()
+    try:
+        from hermes_constants import get_default_hermes_root
+        return Path(get_default_hermes_root(home=home)).expanduser()
+    except Exception:
+        return home.parent.parent if home.parent.name == 'profiles' else home
 
 
 def profile_homes(root: Path) -> dict[str, Path]:

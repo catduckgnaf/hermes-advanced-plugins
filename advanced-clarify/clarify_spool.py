@@ -12,9 +12,9 @@ output and exit codes as the CLI:
 or ``PYTHONPATH=~/.hermes/plugins/advanced-clarify python3 -m clarify_spool ...``. From Python,
 load this file and call ``spool({"op": "ask", "key": ..., "text": ...})``.
 
-Data directory: ``ADVANCED_CLARIFY_DIR``, else ``<root>/plugin-data/advanced-clarify`` where root is
-``HERMES_HOME`` (its root when it points at a profile) or ``~/.hermes``. If the spool is not writable
-an ask falls back to ``hermes send -t telegram`` (slow, but nothing is lost).
+Data directory: ``ADVANCED_CLARIFY_DIR`` overrides everything. Otherwise it uses ``HERMES_HOME`` (the active
+profile home) or ``~/.hermes``. Set ``ADVANCED_CLARIFY_SHARED_INBOX=1`` to opt a host script into the root
+home's shared inbox, matching the plugin's ``shared_inbox`` setting.
 """
 from __future__ import annotations
 
@@ -42,12 +42,14 @@ def _core():
 
 
 def data_dir() -> Path:
-    """Same answer as the plugin's ``data_dir`` without Hermes: the ROOT home, never a profile's."""
+    """Use the active profile home by default; shared host-script access is explicit."""
     if os.environ.get("ADVANCED_CLARIFY_DIR"):
         return Path(os.environ["ADVANCED_CLARIFY_DIR"])
     home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
-    root = home.parent.parent if home.parent.name == "profiles" else home
-    return root / "plugin-data" / PLUGIN
+    if os.environ.get("ADVANCED_CLARIFY_SHARED_INBOX", "").lower() in {"1", "true", "yes", "on"}:
+        if home.parent.name == "profiles":
+            home = home.parent.parent
+    return home / "plugin-data" / PLUGIN
 
 
 def spool(event: dict) -> str:

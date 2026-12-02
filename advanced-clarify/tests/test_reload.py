@@ -1,7 +1,7 @@
-"""A plugin update or reload must re-wire the Telegram handler and restart delivery (core wires each
-(plugin, factory qualname) once per client, so each load needs its own qualname)."""
+"""Clarify handlers stay within their registered profile and do not modify core handler order."""
 import importlib.util
 import sys
+import types
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,10 +19,13 @@ class Ctx:
     profile_name = "default"
 
     def __init__(self):
-        self.factories, self.spawned = [], []
+        self.factories, self.spawned, self.toolsets = [], [], []
 
     def register_telegram_handler(self, f):
         self.factories.append(f)
+
+    def register_tool(self, name, toolset, **kwargs):
+        self.toolsets.append((name, toolset))
 
     def spawn_task(self, coro, name=None):
         coro.close()
@@ -30,19 +33,16 @@ class Ctx:
         self.spawned.append(task)
         return task
 
-    def __getattr__(self, name):  # every other register_* is a no-op here
+    def __getattr__(self, name):
         return lambda *a, **k: None
 
 
 class Task:
-    def __init__(self):
-        self.cancelled = False
-
     def done(self):
-        return self.cancelled
+        return False
 
     def cancel(self):
-        self.cancelled = True
+        pass
 
 
 class Native:
@@ -52,46 +52,47 @@ class Native:
     def add_handler(self, h, group=0):
         self.handlers.append(h)
 
-    def remove_handler(self, h, group=0):
-        self.handlers.remove(h)
+
+def install_telegram_stubs(monkeypatch):
+    ext = types.ModuleType("telegram.ext")
+
+    class Handler:
+        def __init__(self, callback, pattern=None, filters=None):
+            self.callback = callback
+            self.pattern = pattern
+            self.filters = filters
+
+    class MessageFilter:
+        def __and__(self, other):
+            return self
+
+    setattr(ext, "CallbackQueryHandler", Handler)
+    setattr(ext, "MessageHandler", Handler)
+    setattr(ext, "filters", types.SimpleNamespace(TEXT=MessageFilter(), REPLY=MessageFilter(),
+                                                   MessageFilter=MessageFilter))
+    telegram = types.ModuleType("telegram")
+    setattr(telegram, "ext", ext)
+    monkeypatch.setitem(sys.modules, "telegram", telegram)
+    monkeypatch.setitem(sys.modules, "telegram.ext", ext)
 
 
-def test_reload_rewires_and_retires_the_old_copy():
-    old, new = load("acl_reload_old"), load("acl_reload_new")
-    c1, c2 = Ctx(), Ctx()
-    old.register(c1)
-    new.register(c2)
-    f1, f2 = c1.factories[0], c2.factories[0]
-    assert f1.__qualname__ != f2.__qualname__  # core keys wiring by qualname: the new copy gets wired
-    native = Native()
-    f1(native, None)
-    assert len(native.handlers) == 2 and len(c1.spawned) == 1
-    f2(native, None)  # what core's rewire does after the update
-    assert native.handlers == native._advanced_clarify["handlers"]
-    assert c1.spawned[0].cancelled and len(c2.spawned) == 1 and not c2.spawned[0].cancelled
-    assert new._S["app"] is native
-
-
-class RunningLoop:
-    """Stands in for the gateway's event loop: runs scheduled callbacks at once."""
-
-    def is_running(self):
-        return True
-
-    def call_soon_threadsafe(self, fn, *args):
-        fn(*args)
-
-
-def test_update_inside_running_gateway_takes_over_without_core_rewire():
+def test_registering_another_profile_does_not_take_over_the_first_profile_client(monkeypatch):
+    install_telegram_stubs(monkeypatch)
     first = load("acl_update_first")
+
     c1 = Ctx()
+    c1.profile_name = "profile-a"
     first.register(c1)
+    assert ("clarify_later", "advanced-clarify") in c1.toolsets
     native = Native()
-    c1.factories[0](native, None)          # gateway connect wired the first copy
-    first._RT["loop"] = RunningLoop()      # (a real connect records the running loop itself)
+    c1.factories[0](native, None)
+
     second = load("acl_update_second")
     c2 = Ctx()
-    second.register(c2)                    # `hermes plugins update` reloads; core does not rewire
-    assert second._S["app"] is native and len(native.handlers) == 2
-    assert c1.spawned[0].cancelled and len(c2.spawned) == 1
-    first._RT.clear()
+    c2.profile_name = "profile-b"
+    second.register(c2)
+
+    assert second._S["app"] is None
+    assert len(native.handlers) == 2
+    assert not hasattr(native, "_advanced_clarify")
+    assert len(c2.spawned) == 0

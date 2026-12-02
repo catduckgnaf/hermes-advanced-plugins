@@ -31,7 +31,7 @@ log = logging.getLogger("advanced-skill-review")
 
 DEFAULTS = {"notify": "both", "telegram_target": "", "explain_wait_minutes": 10,
             "scan_interval_seconds": 60, "board": "default", "card_assignee": "",
-            "apply_script": "scripts/skill-proposal-act.sh",
+            "apply_script": "", "all_profiles": False,
             # Optional: a profile (e.g. "default") that reviews every proposal before the owner hears of it.
             "review_first": "", "review_wait_hours": 24}
 MAX_TELEGRAM_TRIES = 5
@@ -101,7 +101,7 @@ def _explain(args: Any, **_: Any) -> str:
     try:
         args = args if isinstance(args, dict) else json.loads(args or "{}")
         root = store.root_home()
-        rec = store.find(root, str(args.get("pending_id") or ""))
+        rec = store.find(root, str(args.get("pending_id") or ""), profile=_caller_profile(), all_profiles=bool(_setting("all_profiles")))
         if rec is None:
             raise ValueError(f"no pending skill proposal with id {args.get('pending_id')!r}")
         text = {k: " ".join(str(args.get(k) or "").split())[:600] for k in ("why", "changes", "needed")}
@@ -144,6 +144,10 @@ def _caller_profile() -> str:
         return "default"
 
 
+def _proposals(root: Path) -> list[dict]:
+    return store.pending(root, profile=_caller_profile(), all_profiles=bool(_setting("all_profiles")))
+
+
 def _supersede(root: Path, rec: dict, old_id: str) -> str:
     """Reject the original only if its owner asked for this revision in /skill-review."""
     if not old_id:
@@ -151,7 +155,7 @@ def _supersede(root: Path, rec: dict, old_id: str) -> str:
     key = f"{rec['_profile']}:{old_id}"
     with store.locked_state(root) as state:
         wanted = (state["proposals"].get(key) or {}).get("revision")
-    old = store.find(root, key)
+    old = store.find(root, key, profile=rec["_profile"])
     if not wanted or old is None:
         return f" {old_id} was not waiting for a revision, so it stays pending."
     ok, out = _decide(root, old, "reject", f"Replaced by revision {rec['id']}.")
@@ -192,7 +196,7 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
     reviewer, review_wait = _reviewer(), float(_setting("review_wait_hours")) * 3600
     with store.locked_state(root, wait=False) as state:
         entries = state["proposals"]
-        for rec in store.pending(root):
+        for rec in _proposals(root):
             ent = entries.setdefault(rec["_key"], {"first_seen": int(now), "home": rec["_home"]})
             ent.setdefault("names", publish.skill_names(rec))
             ent.setdefault("summary", str(rec.get("summary") or "")[:200])
@@ -231,7 +235,7 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
             if "telegram" in channels and not ent.get("telegram") and tries < MAX_TELEGRAM_TRIES:
                 ent["telegram_tries"] = tries + 1
                 try:
-                    ok, info = actions.send_telegram(actions.telegram_target(_setting("telegram_target")),
+                    ok, info = actions.send_telegram(actions.telegram_target(_setting("telegram_target"), Path(rec["_home"])),
                                                      text + "\n\nDecide with /skill-review")
                     ent["telegram"] = ok or None
                     if not ok:
@@ -377,7 +381,7 @@ def _choices(exp: Optional[dict]) -> list[dict]:
 def _command(raw_args: str = "", **_: Any) -> str:
     root = store.root_home()
     arg = (raw_args or "").strip()
-    recs = store.pending(root)
+    recs = _proposals(root)
     if arg and arg != "list":
         recs = [r for r in recs if arg in (r["id"], r["_key"])]
     if not recs:

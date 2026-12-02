@@ -121,6 +121,7 @@ def plugin(hermes, monkeypatch):
     sys.modules[name] = mod
     spec.loader.exec_module(mod)
     ctx = FakeCtx({})
+    ctx.profile_name = "shop"
     mod.register(ctx)
     mod.ctx, mod.runner = ctx, Runner()
     monkeypatch.setattr(mod, "run", mod.runner)

@@ -29,7 +29,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("ADVANCED_CLARIFY_DIR", str(tmp_path))
     monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
     monkeypatch.delenv("TELEGRAM_ALLOWED_USERS", raising=False)
-    acl._S.update(ctx=None, profile="homelab", app=None,
+    acl._S.update(ctx=SimpleNamespace(get_config=lambda key, default=None: ["111"] if key == "owner_ids" else default), profile="homelab", app=None,
                   adapter=SimpleNamespace(config=SimpleNamespace(extra={"allow_from": ["111"]}, home_channel=None)))
     return tmp_path
 
@@ -305,11 +305,13 @@ def test_cli_ask_answer_clear(env, capsys):
     assert _cli(["ask", "--key", "bad key", "x"]) == 2
 
 
-def test_data_dir_uses_root_not_profile(monkeypatch, tmp_path):
+def test_data_dir_uses_active_profile_home_by_default(monkeypatch, tmp_path):
     monkeypatch.delenv("ADVANCED_CLARIFY_DIR", raising=False)
-    monkeypatch.setitem(sys.modules, "hermes_constants", None)  # force the fallback path
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes" / "profiles" / "coding"))
-    assert acl.data_dir() == tmp_path / ".hermes" / "plugin-data" / "advanced-clarify"
+    constants = SimpleNamespace(get_hermes_home=lambda: tmp_path / ".hermes" / "profiles" / "coding",
+                                get_default_hermes_root=lambda: tmp_path / ".hermes")
+    monkeypatch.setitem(sys.modules, "hermes_constants", constants)
+    acl._S["ctx"] = SimpleNamespace(get_config=lambda key, default=None: default)
+    assert acl.data_dir() == tmp_path / ".hermes" / "profiles" / "coding" / "plugin-data" / "advanced-clarify"
 
 
 def test_lease_single_deliverer(tmp_path):
@@ -359,3 +361,38 @@ def test_review_walks_open_items_recommended_first(env):
     assert st.get("a")["answer"] == "Fix"
     acl._S["ctx"] = SimpleNamespace(ask_choice=lambda q, c: None)
     assert "cannot ask" in acl.review("")
+
+
+def test_allow_from_alone_does_not_grant_clarify_ownership(env):
+    acl._S["ctx"] = SimpleNamespace(get_config=lambda key, default=None: default)
+    assert acl.owners() == set()
+
+
+def test_shared_inbox_uses_root_data_path(monkeypatch, tmp_path):
+    root = tmp_path / '.hermes'
+    profile = root / 'profiles' / 'coding'
+    constants = SimpleNamespace(get_hermes_home=lambda: profile,
+                                get_default_hermes_root=lambda: root)
+    monkeypatch.setitem(sys.modules, 'hermes_constants', constants)
+    acl._S['ctx'] = SimpleNamespace(get_config=lambda key, default=None: True if key == 'shared_inbox' else default)
+    monkeypatch.delenv('ADVANCED_CLARIFY_DIR', raising=False)
+    assert acl.data_dir() == root / 'plugin-data' / 'advanced-clarify'
+
+
+def test_manifest_documents_profile_storage_and_owner_boundary():
+    manifest = (Path(__file__).resolve().parents[1] / 'plugin.yaml').read_text()
+    assert 'shared_inbox: true' in manifest
+    assert 'Only explicit `owner_ids` may answer' in manifest
+    assert '`allow_from` alone does not grant ownership' in manifest
+
+
+def test_host_spool_shared_inbox_path_is_explicit(monkeypatch, tmp_path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('clarify_spool_test', Path(__file__).resolve().parents[1] / 'clarify_spool.py')
+    spool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(spool)
+    root = tmp_path / '.hermes'
+    monkeypatch.setenv('HERMES_HOME', str(root / 'profiles' / 'coding'))
+    monkeypatch.setenv('ADVANCED_CLARIFY_SHARED_INBOX', '1')
+    monkeypatch.delenv('ADVANCED_CLARIFY_DIR', raising=False)
+    assert spool.data_dir() == root / 'plugin-data' / 'advanced-clarify'

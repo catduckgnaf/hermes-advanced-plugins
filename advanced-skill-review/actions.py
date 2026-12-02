@@ -13,15 +13,14 @@ CREATED_BY = "advanced-skill-review"
 
 # --------------------------------------------------------------------------- Telegram
 
-def telegram_target(configured: Optional[str]) -> str:
-    """Explicit setting, else the single user in ``platforms.telegram.extra.allow_from``, else the
-    Telegram home channel (core resolves a bare ``telegram``)."""
+def telegram_target(configured: Optional[str], home: Optional[Path] = None) -> str:
+    """Use an explicit target, else the owning profile's single Telegram owner, else its home channel."""
     if configured:
         return configured if ":" in str(configured) else f"telegram:{configured}"
     try:
-        from hermes_cli.config import load_config
-        allow = ((((load_config() or {}).get("platforms") or {}).get("telegram") or {})
-                 .get("extra") or {}).get("allow_from") or []
+        import yaml
+        cfg = yaml.safe_load((Path(home) / "config.yaml").read_text(encoding="utf-8")) if home else {}
+        allow = (((cfg or {}).get("platforms") or {}).get("telegram") or {}).get("extra", {}).get("allow_from") or []
         if isinstance(allow, list) and len(allow) == 1 and str(allow[0]).strip():
             return f"telegram:{str(allow[0]).strip()}"
     except Exception:
