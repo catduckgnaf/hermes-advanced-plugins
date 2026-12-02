@@ -28,9 +28,11 @@ def telegram_target(configured: Optional[str], home: Optional[Path] = None) -> s
     return "telegram"
 
 
-def send_telegram(target: str, text: str) -> tuple[bool, str]:
+def send_telegram(target: str, text: str, *, home: Path) -> tuple[bool, str]:
+    from agent.runtime_scope import bind_profile_scope
     from gateway.outbound.send import send_message_tool
-    out = json.loads(send_message_tool({"action": "send", "target": target, "message": text}) or "{}")
+    with bind_profile_scope(home):
+        out = json.loads(send_message_tool({"action": "send", "target": target, "message": text}) or "{}")
     return bool(out.get("success")), str(out.get("error") or out.get("note") or "")
 
 
