@@ -82,8 +82,30 @@ class RunningLoop:
         fn(*args)
 
 
-def test_registering_another_profile_does_not_take_over_the_first_profile_client():
+def install_telegram_stubs(monkeypatch):
+    import types
+
+    ext = types.ModuleType("telegram.ext")
+
+    class Handler:
+        def __init__(self, callback, pattern=None, filters=None):
+            self.callback = callback
+            self.pattern = pattern
+            self.filters = filters
+
+    ext.CallbackQueryHandler = Handler
+    ext.MessageHandler = Handler
+    ext.filters = types.SimpleNamespace(TEXT=object(), COMMAND=object())
+    telegram = types.ModuleType("telegram")
+    telegram.ext = ext
+    monkeypatch.setitem(sys.modules, "telegram", telegram)
+    monkeypatch.setitem(sys.modules, "telegram.ext", ext)
+
+
+def test_registering_another_profile_does_not_take_over_the_first_profile_client(monkeypatch):
+    install_telegram_stubs(monkeypatch)
     first = load("acl_update_first")
+
     c1 = Ctx()
     c1.profile_name = "profile-a"
     first.register(c1)
