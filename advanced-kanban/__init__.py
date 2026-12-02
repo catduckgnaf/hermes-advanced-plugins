@@ -199,7 +199,8 @@ def _wait_then(args: Any, **_: Any) -> str:
                          f"start the follow-up now.\n\n{MARKER} {json.dumps(spec, sort_keys=True)}\n")
             gate = kb.create_task(conn, title=(TITLE_PREFIX + desc)[:200], body=gate_body, assignee=None,
                                   created_by=origin, tenant=orig.tenant if orig else None,
-                                  idempotency_key=f"advanced-kanban:gate:{key}", workspace_kind="scratch")
+                                  idempotency_key=f"advanced-kanban:gate:{key}", workspace_kind="scratch",
+                                  initial_status="blocked")
             title = (args.get("title") or (f"Continue: {orig.title}" if orig else f"After {desc}")).strip()
             body = then + (f"\n\nContinues {task_id} ({orig.title}) after {gate} ({desc}). The wait's outcome "
                            f"is under Parent task results; re-check live state before acting."
@@ -295,7 +296,7 @@ def _process_board(board: Optional[str]) -> None:
     conn = kbc.connect(board=board)
     try:
         rows = conn.execute(
-            "SELECT id, body FROM tasks WHERE status = 'ready' AND (assignee IS NULL OR assignee = '') "
+            "SELECT id, body FROM tasks WHERE status IN ('ready', 'blocked') AND (assignee IS NULL OR assignee = '') "
             "AND title LIKE ?", (TITLE_PREFIX + "%",)).fetchall()
         for row in rows:
             gid = row["id"]

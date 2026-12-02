@@ -1,0 +1,38 @@
+name: Focused plugin tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  focused-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: hermes-advanced-plugins
+      - uses: actions/checkout@v4
+        with:
+          repository: NousResearch/hermes-agent
+          ref: v0.23.5
+          path: hermes-agent
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v5
+      - name: Install Hermes test runtime
+        working-directory: hermes-agent
+        run: |
+          uv sync --frozen --no-install-project
+          uv pip install --python .venv/bin/python pytest
+      - name: Run focused regressions
+        working-directory: hermes-advanced-plugins
+        env:
+          HERMES_AGENT_REPO: ${{ github.workspace }}/hermes-agent
+          PYTHONPATH: ${{ github.workspace }}/hermes-agent
+        run: |
+          ../hermes-agent/.venv/bin/python -m pytest -q \
+            advanced-kanban/tests/test_gate_board.py \
+            advanced-skill-review/tests/test_profile_delivery.py \
+            -p no:cacheprovider
