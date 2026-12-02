@@ -77,6 +77,7 @@ def plugin(hermes):
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
     ctx = FakeCtx({"apply_script": "", "explain_wait_minutes": 10})
+    ctx.profile_name = "coding"
     mod.register(ctx)
     mod.ctx = ctx
     yield mod

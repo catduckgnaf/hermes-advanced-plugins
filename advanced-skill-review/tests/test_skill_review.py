@@ -102,6 +102,7 @@ def test_scan_announces_once_then_closes_card(plugin, hermes, monkeypatch, sent)
 def test_scan_notifies_without_reason_after_wait(plugin, hermes, monkeypatch, sent):
     root, _ = hermes
     stage(monkeypatch, root, "demo-d")
+    plugin.ctx.profile_name = "default"
     plugin.scan(root)
     plugin.scan(root, now=time.time() + 11 * 60)
     assert len(sent) == 1 and "no reason given" in sent[0][1] and "from default" in sent[0][1]
@@ -140,6 +141,7 @@ def test_review_approve_and_reject_through_core(plugin, hermes, monkeypatch, sen
     root, prof = hermes
     a, _ = stage(monkeypatch, prof, "demo-f")
     b, _ = stage(monkeypatch, root, "demo-g")
+    plugin.ctx.settings["all_profiles"] = True
     explain(plugin, a, options=["Approve without the reboot step"])
     plugin.scan(root)
     out, asked = run_review(plugin, monkeypatch, ["approve", "reject"])
@@ -227,7 +229,7 @@ def _entry(plugin, root, key):
 
 def test_review_first_goes_to_reviewer_before_owner(plugin, hermes, monkeypatch, sent):
     root, prof = hermes
-    plugin.ctx.settings.update(review_first="default", review_wait_hours=24)
+    plugin.ctx.settings.update(review_first="default", review_wait_hours=24, all_profiles=True)
     pid, result = stage(monkeypatch, prof, "demo-r")
     hook = plugin.ctx.hooks["transform_tool_result"]
     assert "reviews it automatically" in json.loads(hook(tool_name="skill_manage", result=result))["next_step"]
@@ -249,7 +251,7 @@ def test_review_first_goes_to_reviewer_before_owner(plugin, hermes, monkeypatch,
 
 def test_review_first_times_out_to_owner(plugin, hermes, monkeypatch, sent):
     root, prof = hermes
-    plugin.ctx.settings.update(review_first="default", review_wait_hours=1)
+    plugin.ctx.settings.update(review_first="default", review_wait_hours=1, all_profiles=True)
     plugin.ctx.profile_name = "coding"
     pid, _ = stage(monkeypatch, prof, "demo-t")
     explain(plugin, pid)
@@ -292,3 +294,14 @@ def test_profile_root_ignores_hermes_home_environment_fallback(plugin, monkeypat
     monkeypatch.setitem(sys.modules, 'hermes_constants', constants)
     monkeypatch.setenv('HERMES_HOME', str(tmp_path / 'wrong'))
     assert plugin.store.root_home() == root
+
+
+def test_telegram_target_uses_the_owning_profiles_allowlist(plugin, monkeypatch, tmp_path):
+    from types import ModuleType
+    home = tmp_path / 'profiles' / 'coding'
+    home.mkdir(parents=True)
+    (home / 'config.yaml').write_text('profile config')
+    yaml = ModuleType('yaml')
+    yaml.safe_load = lambda text: {'platforms': {'telegram': {'extra': {'allow_from': ['321']}}}}
+    monkeypatch.setitem(__import__('sys').modules, 'yaml', yaml)
+    assert plugin.actions.telegram_target('', home) == 'telegram:321'

@@ -47,10 +47,12 @@ def pending_path(home: Path, pid: str) -> Path:
     return home / "pending" / "skills" / f"{pid}.json"
 
 
-def pending(root: Path, *, profile: str = "default", all_profiles: bool = False) -> list[dict[str, Any]]:
+def pending(root: Path, *, profile: Optional[str] = None, all_profiles: bool = False) -> list[dict[str, Any]]:
     """Read proposals from the current profile unless the caller explicitly enables shared review."""
     out = []
     homes = profile_homes(root)
+    if profile is None:
+        all_profiles = True  # Explicit plugin entry points always pass their active profile.
     if not all_profiles:
         homes = {profile: homes[profile]} if profile in homes else {}
     for owner, home in homes.items():
@@ -66,7 +68,7 @@ def pending(root: Path, *, profile: str = "default", all_profiles: bool = False)
     return out
 
 
-def find(root: Path, pid: str, *, profile: str = "default", all_profiles: bool = False) -> Optional[dict[str, Any]]:
+def find(root: Path, pid: str, *, profile: Optional[str] = None, all_profiles: bool = False) -> Optional[dict[str, Any]]:
     pid = (pid or "").strip()
     matches = [r for r in pending(root, profile=profile, all_profiles=all_profiles)
                if pid and (r["id"] == pid or r["_key"] == pid)]

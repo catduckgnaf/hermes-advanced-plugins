@@ -44,6 +44,8 @@ Enable it in every profile whose agents or Kanban workers stage skills and in th
 
 All optional, under `plugins.entries.advanced-skill-review.settings` in the gateway profile's `config.yaml` (for example `hermes config set plugins.entries.advanced-skill-review.settings.notify kanban`):
 
+Existing installs that relied on `scripts/skill-proposal-act.sh` must set `apply_script` to that path explicitly; the default is now empty and uses Hermes' own approve/reject handler.
+
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `notify` | `both` | `both`, `telegram`, `kanban` or `none` (none turns discovery off) |

@@ -28,7 +28,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("ADVANCED_CLARIFY_DIR", str(tmp_path))
     monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
     monkeypatch.delenv("TELEGRAM_ALLOWED_USERS", raising=False)
-    acl._S.update(ctx=None, profile="homelab", app=None,
+    acl._S.update(ctx=SimpleNamespace(get_config=lambda key, default=None: ["111"] if key == "owner_ids" else default), profile="homelab", app=None,
                   adapter=SimpleNamespace(config=SimpleNamespace(extra={"allow_from": ["111"]}, home_channel=None)))
     yield tmp_path
     acl._S.pop("watched", None)
