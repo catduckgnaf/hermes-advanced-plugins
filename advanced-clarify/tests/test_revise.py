@@ -246,4 +246,6 @@ def test_fast_path_answer_and_data_dir(env, monkeypatch, tmp_path):
     assert fast.answer("k1") == (0, "revise: add a disk", "answered")
     monkeypatch.delenv("ADVANCED_CLARIFY_DIR")
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes" / "profiles" / "coding"))
+    assert fast.data_dir() == tmp_path / ".hermes" / "profiles" / "coding" / "plugin-data" / "advanced-clarify"
+    monkeypatch.setenv("ADVANCED_CLARIFY_SHARED_INBOX", "1")
     assert fast.data_dir() == tmp_path / ".hermes" / "plugin-data" / "advanced-clarify"
