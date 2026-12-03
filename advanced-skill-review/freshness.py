@@ -70,8 +70,10 @@ def _one(home: Path, op: dict) -> tuple[str, str]:
             return STALE, f"{name}/{rel} no longer exists"
         if old and old in text:
             return CURRENT, ""
-        if len(new.strip()) >= 20 and new in text:  # short replacements prove nothing
-            return APPLIED, f"{name}/{rel} already contains the new text"
+        if new.strip() and new in text:
+            # The new text being somewhere in the file does not prove this patch put it there,
+            # so never retire on it: send it back and let the owner check and retire it.
+            return STALE, f"{name}/{rel} no longer has the text this patch replaces but already contains its new text; check and retire it if it is done"
         return STALE, f"{name}/{rel} no longer contains the text it changes: {' '.join(old.split())[:90]!r}"
     return CURRENT, ""  # unknown operation: leave it to normal review
 

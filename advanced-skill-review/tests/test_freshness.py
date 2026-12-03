@@ -51,7 +51,8 @@ def test_check_reports_current_applied_and_stale(plugin, hermes, monkeypatch):
     rec = rec_for(plugin, root, pid)
     assert plugin.freshness.check(rec)[0] == "current"
     skill.write_text(LIVE.replace(OLD, NEW))
-    assert plugin.freshness.check(rec)[0] == "applied"
+    status, why = plugin.freshness.check(rec)
+    assert status == "stale" and "already contains its new text" in why  # never auto-retired
     skill.write_text(LIVE.replace(OLD, "Something else entirely now."))
     status, why = plugin.freshness.check(rec)
     assert status == "stale" and "demo-s/SKILL.md" in why
@@ -64,15 +65,14 @@ def test_short_replacement_is_not_taken_as_applied(plugin):
     assert plugin.freshness.check(rec)[0] == "stale"
 
 
-def test_applied_proposal_is_retired_without_asking(plugin, hermes, monkeypatch, sent):
+def test_patch_whose_text_is_already_there_goes_back_not_retired(plugin, hermes, monkeypatch, sent):
     root, prof = hermes
     live_skill(prof)  # stage against the old text, then the skill moves on to the same change
     pid = stage_patch(monkeypatch, prof)
     live_skill(prof, LIVE.replace(OLD, NEW))
     plugin.scan(root)
-    assert not (prof / "pending/skills" / f"{pid}.json").exists() and not sent
-    log = [json.loads(l) for l in (root / "plugin-data/advanced-skill-review/log.jsonl").read_text().splitlines()]
-    assert log[-1]["decision"] == "reject" and log[-1]["ok"]
+    assert (prof / "pending/skills" / f"{pid}.json").exists() and not sent
+    assert state(root)["proposals"][f"coding:{pid}"]["revision"]["stale"]
 
 
 def test_stale_proposal_goes_back_for_revision_then_retires(plugin, hermes, monkeypatch, sent):
