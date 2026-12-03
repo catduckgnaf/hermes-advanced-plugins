@@ -29,7 +29,7 @@ from . import actions, publish, store
 
 log = logging.getLogger("advanced-skill-review")
 
-DEFAULTS = {"notify": "both", "telegram_target": "", "explain_wait_minutes": 10,
+DEFAULTS = {"kanban_card": True, "telegram_message": True, "telegram_target": "", "explain_wait_minutes": 10,
             "scan_interval_seconds": 60, "board": "default", "card_assignee": "",
             "apply_script": "", "all_profiles": False,
             # Optional: a profile (e.g. "default") that reviews every proposal before the owner hears of it.
@@ -63,9 +63,21 @@ def _publish_cfg() -> dict:
     return publish.settings(get)
 
 
+def _flag(value: Any) -> bool:
+    return value if isinstance(value, bool) else str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
 def _channels() -> set[str]:
-    mode = str(_setting("notify")).lower()
-    return {"telegram", "kanban"} if mode == "both" else {mode} & {"telegram", "kanban"}
+    """How a proposal waiting on the owner is announced: a blocked Kanban card, a Telegram message, or
+    both. With neither, discovery is off. The pre-1.3 `notify` setting (both|telegram|kanban|none) is
+    still honoured when neither new key is set."""
+    raw = {k: (_ctx.get_config(k, None) if _ctx is not None else None)
+           for k in ("kanban_card", "telegram_message", "notify")}
+    if raw["kanban_card"] is None and raw["telegram_message"] is None and raw["notify"] is not None:
+        mode = str(raw["notify"]).lower()
+        return {"telegram", "kanban"} if mode == "both" else {mode} & {"telegram", "kanban"}
+    return ({"kanban"} if _flag(_setting("kanban_card")) else set()) | \
+           ({"telegram"} if _flag(_setting("telegram_message")) else set())
 
 
 # --------------------------------------------------------------------------- tool: skill_proposal_explain

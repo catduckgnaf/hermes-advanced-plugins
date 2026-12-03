@@ -108,6 +108,16 @@ def test_scan_notifies_without_reason_after_wait(plugin, hermes, monkeypatch, se
     assert len(sent) == 1 and "no reason given" in sent[0][1] and "from default" in sent[0][1]
 
 
+def test_kanban_card_off_sends_telegram_without_a_card(plugin, hermes, monkeypatch, sent):
+    root, prof = hermes
+    plugin.ctx.settings["kanban_card"] = False
+    pid, _ = stage(monkeypatch, prof, "demo-k")
+    explain(plugin, pid)
+    plugin.scan(root)
+    state = json.loads((root / "plugin-data/advanced-skill-review/state.json").read_text())
+    assert len(sent) == 1 and not state["proposals"][f"coding:{pid}"].get("card")
+
+
 def test_kanban_failure_does_not_stop_telegram(plugin, hermes, monkeypatch, sent):
     root, prof = hermes
     pid, _ = stage(monkeypatch, prof, "demo-e")
