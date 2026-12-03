@@ -45,15 +45,15 @@ def clarify(plugin, monkeypatch):
 def test_one_short_ask_with_buttons_instead_of_text(plugin, hermes, monkeypatch, sent, clarify):
     root, prof = hermes
     pid = stage(monkeypatch, prof, "demo-t")
-    explain(plugin, pid, options=["Approve without the reboot step"], recommendation="option_1")
+    explain(plugin, pid, options=["Drop the reboot step"], recommendation="option_1")
     plugin.ctx.settings["kanban_card"] = False
     plugin.scan(root)
     plugin.scan(root)
     assert not sent and len(clarify["asks"]) == 1
     key, kw = clarify["asks"][0]
     assert key == f"skill-review:coding:{pid}" and kw["title"] == "Skill change: demo-t (coding)"
-    assert kw["options"] == ["Approve", "Reject", "Revise: Approve without the reboot step"]
-    assert kw["recommended"] == "Revise: Approve without the reboot step"
+    assert kw["options"] == ["Approve", "Reject", "Revise: Drop the reboot step"]
+    assert kw["recommended"] == "Revise: Drop the reboot step"
     assert len(kw["why"]) <= 200 and kw["text"] == "Checks the port first."
 
 

@@ -126,12 +126,17 @@ SCHEMA = {
         "type": "object",
         "properties": {
             "pending_id": {"type": "string", "description": "pending_id from the skill_manage result"},
-            "why": {"type": "string", "description": "1-3 sentences: the problem or evidence behind it"},
-            "changes": {"type": "string", "description": "What the agent will do differently once applied"},
-            "needed": {"type": "string", "description": "What the owner must decide or check"},
-            "options": {"type": "array", "items": {"type": "string"}, "maxItems": 2,
-                        "description": "0-2 short alternatives to plain approve/reject, e.g. "
-                                       "'Approve without the reboot step'"},
+            "why": {"type": "string", "description": "1-2 short sentences: the problem or evidence behind it"},
+            "changes": {"type": "string",
+                        "description": "1-2 short sentences in plain words: what behaves differently once applied"},
+            "needed": {"type": "string",
+                       "description": "One sentence: the one thing the owner should check before approving, "
+                                      "or 'Nothing special.'"},
+            "options": {"type": "array", "items": {"type": "string", "maxLength": 70}, "maxItems": 2,
+                        "description": "0-2 revisions the owner could ask for instead of approving as is. Each "
+                                       "is a change you would make and restage, under 70 characters, starting "
+                                       "with a verb, e.g. 'Drop the reboot step'. Never start with Approve or "
+                                       "Reject; those are already buttons."},
             "recommendation": {"type": "string", "enum": ["approve", "reject", "option_1", "option_2"]},
             "supersedes": {"type": "string",
                            "description": "Only when revising on request: the id of the proposal this replaces"},
@@ -152,7 +157,14 @@ def _explain(args: Any, **_: Any) -> str:
         text = {k: " ".join(str(args.get(k) or "").split())[:600] for k in ("why", "changes", "needed")}
         if not all(text.values()):
             raise ValueError("why, changes and needed are all required")
-        options = [" ".join(str(o).split())[:120] for o in (args.get("options") or []) if str(o).strip()][:2]
+        options = [" ".join(str(o).split()) for o in (args.get("options") or []) if str(o).strip()][:2]
+        for o in options:
+            if o.lower().split(" ", 1)[0].strip(",:;.") in ("approve", "reject", "revise"):
+                raise ValueError(f"option {o!r}: an option is a change you would make before it is applied, "
+                                 "starting with a verb such as 'Drop the reboot step'. Approve and Reject are "
+                                 "already buttons.")
+            if len(o) > 70:
+                raise ValueError(f"option {o!r} is {len(o)} characters; keep each option under 70")
         recommendation = args.get("recommendation") or "approve"
         if recommendation.startswith("option_") and int(recommendation[-1]) > len(options):
             raise ValueError(f"recommendation {recommendation} names an option you did not give")
@@ -288,7 +300,7 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
             ent.setdefault("names", publish.skill_names(rec))
             ent.setdefault("summary", str(rec.get("summary") or "")[:200])
             exp = store.load_explanation(root, rec["_key"])
-            if ent.get("resolved"):
+            if ent.get("resolved") or now - (ent.get("applying") or 0) < APPLYING_TTL:
                 continue
             status, why = freshness.check(rec)
             if status == freshness.CURRENT:
@@ -428,7 +440,9 @@ def _apply_answer(root: Path, rec: dict, picked: str, options: dict, exp: Option
         _request_revision(root, rec, picked[len("revise:"):].strip() or SEND_BACK)
         return
     choice = options.get(picked, picked.lower())
-    if choice in ("approve", "reject"):
+    if choice == "approve":
+        _approve_in_background(root, rec)
+    elif choice == "reject":
         ok, out = _decide(root, rec, choice)
         if not ok and choice == "approve" and freshness.is_stale_failure(out):
             _request_revision(root, rec, " ".join(out.split())[:200], stale=True)
@@ -520,6 +534,60 @@ def _publish_now(root: Optional[Path] = None) -> list[str]:
 
 # --------------------------------------------------------------------------- /skill-review
 
+APPLYING_TTL = 1800  # an apply flagged longer than this is assumed dead (gateway restarted mid-apply)
+_apply_lock = threading.Lock()  # one apply at a time per process: git worktrees, pushes and syncs serialize
+_spawn_apply = lambda fn: threading.Thread(target=fn, name="advanced-skill-review-apply", daemon=True).start()  # noqa: E731
+
+
+def _applying(root: Path) -> set[str]:
+    """Keys whose approval is being applied in the background right now."""
+    now = time.time()
+    with store.locked_state(root) as state:
+        return {k for k, e in state["proposals"].items()
+                if not e.get("resolved") and now - (e.get("applying") or 0) < APPLYING_TTL}
+
+
+def _approve_failed(root: Path, rec: dict, out: str) -> None:
+    """Tell the owner a background approval did not land; send a stale one back for revision."""
+    if freshness.is_stale_failure(out):
+        try:
+            _request_revision(root, rec, " ".join(out.split())[:200], stale=True)
+            return
+        except Exception as exc:
+            out = f"{out}\nCould not send it back for revision: {exc}"
+    ok, info = asker.ask(root, f"{asker.KEY_PREFIX}failed:{rec['_key']}",
+                         title=f"Approve failed: {store.skill_names(rec)}", text=asker.short(out, 300),
+                         profile=rec["_profile"])
+    if not ok:
+        log.warning("approve of %s failed (%s) and the owner could not be told: %s", rec["_key"], out[:200], info)
+
+
+def _approve_in_background(root: Path, rec: dict) -> str:
+    """Approve without making the owner wait for the commit, push and fleet sync. The proposal is
+    flagged so /skill-review and the scan leave it alone until the apply finishes."""
+    with store.locked_state(root) as state:
+        ent = state["proposals"].setdefault(rec["_key"], {"first_seen": int(time.time()), "home": rec["_home"]})
+        ent["applying"] = int(time.time())
+
+    def run() -> None:
+        with _apply_lock:
+            try:
+                ok, out = _decide(root, rec, "approve")
+            except Exception as exc:
+                ok, out = False, f"{type(exc).__name__}: {exc}"
+            try:
+                if not ok:
+                    _approve_failed(root, rec, out)
+            except Exception as exc:
+                log.warning("could not report failed approve of %s: %s", rec["_key"], exc)
+            finally:
+                with store.locked_state(root) as state:
+                    (state["proposals"].get(rec["_key"]) or {}).pop("applying", None)
+
+    _spawn_apply(run)
+    return f"{rec['id']}: approved. Applying in the background; you hear back only if it fails."
+
+
 def _decide(root: Path, rec: dict, action: str, result_note: str = "") -> tuple[bool, str]:
     try:
         ok, out = actions.apply_decision(root, rec["_profile"], Path(rec["_home"]), action, rec["id"],
@@ -607,6 +675,10 @@ def _command(raw_args: str = "", **_: Any) -> str:
     waiting = [r["id"] for r in recs if r["_key"] in held]
     recs = [r for r in recs if r["_key"] not in held]
     later = f" Sent back for revision: {', '.join(waiting)}." if waiting else ""
+    busy = _applying(root)
+    if busy:
+        later += f" Still applying: {', '.join(r['id'] for r in recs if r['_key'] in busy)}."
+        recs = [r for r in recs if r["_key"] not in busy]
     if not recs:
         return "No skill proposals are waiting for review." + later
     try:
@@ -620,13 +692,15 @@ def _command(raw_args: str = "", **_: Any) -> str:
     report = []
     for n, rec in enumerate(recs, 1):
         exp = store.load_explanation(root, rec["_key"])
-        pick = _ctx.ask_choice(f"Proposal {n} of {len(recs)}\n\n{store.describe(rec, exp)}", _choices(exp))
+        pick = _ctx.ask_choice(f"Proposal {n} of {len(recs)}\n\n{store.card(rec, exp)}", _choices(exp))
         if pick is None:
             report.append("No answer; stopped. The rest stay pending.")
             break
         if pick == "skip":
             report.append(f"{rec['id']}: skipped.")
-        elif pick in ("approve", "reject"):
+        elif pick == "approve":
+            report.append(_approve_in_background(root, rec))
+        elif pick == "reject":
             ok, out = _decide(root, rec, pick)
             if not ok and pick == "approve" and freshness.is_stale_failure(out):
                 try:

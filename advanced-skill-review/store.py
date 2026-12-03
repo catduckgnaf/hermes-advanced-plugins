@@ -161,6 +161,38 @@ def describe(rec: dict, exp: Optional[dict], reviewer: str = "") -> str:
     return "\n".join(lines)
 
 
+def _brief(text: Any, limit: int) -> str:
+    """One line of at most ``limit`` characters, cut at a sentence end when one is near."""
+    text = " ".join(str(text or "").split())
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    end = max(cut.rfind(". "), cut.rfind("; "))
+    return (cut[:end + 1] if end > limit // 2 else cut.rsplit(" ", 1)[0]) + " …"
+
+
+def card(rec: dict, exp: Optional[dict], reviewer: str = "") -> str:
+    """The owner's view for a quick decision: a few short lines, no option list (the buttons are the
+    options). ``describe`` keeps the full text for agents and ``/skill-review list``."""
+    lines = [f"{skill_names(rec)} (from {rec['_profile']})"]
+    if exp:
+        lines.append(_brief(exp.get("changes"), 240))
+        lines.append("Why: " + _brief(exp.get("why"), 180))
+        needed = _brief(exp.get("needed"), 180)
+        if needed and needed.lower().rstrip(".") not in ("nothing special", "none", "nothing"):
+            lines.append("Check: " + needed)
+    else:
+        lines.append(_brief(rec.get("summary"), 180) or "(no summary)")
+        lines.append("No reason given by the agent. Check the diff before approving.")
+    if reviewer:
+        lines.append(f"Reviewed by {reviewer}." if (exp or {}).get("reviewed_by") == reviewer
+                     else f"Not reviewed by {reviewer} in time.")
+    if (exp or {}).get("options"):
+        lines.append("Revise = send it back to the agent with that change; nothing is applied yet.")
+    lines.append(f"id {rec['id']}, staged {_age(rec.get('created_at'))} ago")
+    return "\n".join(lines)
+
+
 def recommended_label(exp: dict) -> str:
     rec = exp.get("recommendation") or "approve"
     if rec.startswith("option_"):
