@@ -82,7 +82,7 @@ def check(rec: dict) -> tuple[str, str]:
     results = [_one(home, op) for op in _ops(rec)]
     if not results:
         return CURRENT, ""
-    stale = [why for status, why in results if status == STALE]
+    stale = list(dict.fromkeys(why for status, why in results if status == STALE))
     if stale:
         return STALE, "; ".join(stale[:2]) + (f" (+{len(stale) - 2} more)" if len(stale) > 2 else "")
     if all(status == APPLIED for status, _ in results):
