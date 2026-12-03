@@ -13,7 +13,7 @@ def test_scan_delivers_with_each_proposal_owners_profile(plugin, hermes, monkeyp
         path.write_text(json.dumps({'id': pid, 'created_at': 1}))
         (home / 'config.yaml').write_text(
             f'platforms:\n  telegram:\n    extra:\n      allow_from: ["{owner}"]\n')
-    plugin.ctx.settings.update(all_profiles=True, notify='telegram', explain_wait_minutes=0)
+    plugin.ctx.settings.update(all_profiles=True, kanban_card=False, explain_wait_minutes=0)
     # The adapter receives targets selected from each synthetic profile's owner allowlist.
     yaml = ModuleType('yaml')
     yaml.safe_load = lambda text: {'platforms': {'telegram': {'extra': {

@@ -108,6 +108,16 @@ def test_scan_notifies_without_reason_after_wait(plugin, hermes, monkeypatch, se
     assert len(sent) == 1 and "no reason given" in sent[0][1] and "from default" in sent[0][1]
 
 
+def test_kanban_card_off_sends_telegram_without_a_card(plugin, hermes, monkeypatch, sent):
+    root, prof = hermes
+    plugin.ctx.settings["kanban_card"] = False
+    pid, _ = stage(monkeypatch, prof, "demo-k")
+    explain(plugin, pid)
+    plugin.scan(root)
+    state = json.loads((root / "plugin-data/advanced-skill-review/state.json").read_text())
+    assert len(sent) == 1 and not state["proposals"][f"coding:{pid}"].get("card")
+
+
 def test_kanban_failure_does_not_stop_telegram(plugin, hermes, monkeypatch, sent):
     root, prof = hermes
     pid, _ = stage(monkeypatch, prof, "demo-e")
@@ -247,6 +257,17 @@ def test_review_first_goes_to_reviewer_before_owner(plugin, hermes, monkeypatch,
     plugin.scan()
     assert len(sent) == 1 and "Reviewed by default." in sent[0][1] and "Reviewed: safe" in sent[0][1]
     assert _entry(plugin, root, f"coding:{pid}").get("card")
+
+
+def test_review_first_runs_with_both_announcements_off(plugin, hermes, monkeypatch, sent):
+    root, prof = hermes
+    plugin.ctx.settings.update(review_first="default", review_wait_hours=24, all_profiles=True,
+                               kanban_card=False, telegram_message=False)
+    pid, _ = stage(monkeypatch, prof, "demo-q")
+    explain(plugin, pid)
+    plugin.scan()
+    ent = _entry(plugin, root, f"coding:{pid}")
+    assert ent.get("review_card") and not ent.get("card") and not sent
 
 
 def test_review_first_times_out_to_owner(plugin, hermes, monkeypatch, sent):

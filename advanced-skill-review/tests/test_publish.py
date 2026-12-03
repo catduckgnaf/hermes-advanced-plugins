@@ -56,7 +56,7 @@ def fleet(hermes, plugin, monkeypatch, tmp_path):
     monkeypatch.setattr(plugin, "_spawn", lambda fn: None)
     sent = []
     monkeypatch.setattr(plugin.actions, "send_telegram", lambda t, text: sent.append(text) or (True, ""))
-    plugin.ctx.settings.update(notify="telegram")
+    plugin.ctx.settings.update(kanban_card=False)
     return {"root": root, "prof": prof, "repo": repo, "origin": origin, "gh": gh, "sent": sent}
 
 
