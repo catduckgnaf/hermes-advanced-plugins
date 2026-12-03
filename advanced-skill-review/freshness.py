@@ -1,0 +1,96 @@
+"""Does a pending skill proposal still fit the live skill it changes?
+
+``check(rec)`` compares each staged operation with the owner profile's live skill files, read only:
+
+- ``current``: every operation still applies; review it normally.
+- ``applied``: the live skill already says what the proposal would write; nothing is left to approve.
+- ``stale``: the skill changed after staging (a patch anchor or the skill itself is gone), so approving
+  would fail or act on text that no longer exists. It needs a revision against the live skill, or retiring.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Optional
+
+CURRENT, APPLIED, STALE = "current", "applied", "stale"
+
+
+def _ops(rec: dict) -> list[dict]:
+    payload = rec.get("payload") or {}
+    if not isinstance(payload, dict):
+        return []
+    if payload.get("action") == "batch":
+        ops = [o for o in payload.get("operations") or [] if isinstance(o, dict)]
+    else:
+        ops = [payload]
+    return [o for o in ops if o.get("action") and o.get("name")]  # nothing to compare: leave it to review
+
+
+def skill_dir(home: Path, name: str) -> Optional[Path]:
+    """The live skill folder called ``name`` under ``home/skills`` (any category depth), or None."""
+    base = Path(home) / "skills"
+    if not name or not base.is_dir():
+        return None
+    for depth in ("*", "*/*", "*/*/*"):
+        for d in sorted(base.glob(depth)):
+            if d.name == name and (d / "SKILL.md").is_file():
+                return d
+    return None
+
+
+def _read(path: Path) -> Optional[str]:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _one(home: Path, op: dict) -> tuple[str, str]:
+    action, name = str(op.get("action") or ""), str(op.get("name") or "")
+    d = skill_dir(home, name)
+    if action == "delete":
+        return (APPLIED, f"{name} is already gone") if d is None else (CURRENT, "")
+    if action == "create":
+        if d is None:
+            return CURRENT, ""
+        same = _read(d / "SKILL.md") == op.get("content")
+        return (APPLIED, f"{name} already exists with this text") if same else (STALE, f"{name} already exists")
+    if d is None:
+        return STALE, f"skill {name!r} no longer exists"
+    rel = str(op.get("file_path") or "SKILL.md")
+    text = _read(d / rel)
+    if action == "edit":
+        return (APPLIED, f"{name} already has this text") if text == op.get("content") else (CURRENT, "")
+    if action == "write_file":
+        same = text is not None and text == op.get("file_content")
+        return (APPLIED, f"{name}/{rel} already has this text") if same else (CURRENT, "")
+    if action == "patch":
+        old, new = str(op.get("old_string") or ""), str(op.get("new_string") or "")
+        if text is None:
+            return STALE, f"{name}/{rel} no longer exists"
+        if old and old in text:
+            return CURRENT, ""
+        if len(new.strip()) >= 20 and new in text:  # short replacements prove nothing
+            return APPLIED, f"{name}/{rel} already contains the new text"
+        return STALE, f"{name}/{rel} no longer contains the text it changes: {' '.join(old.split())[:90]!r}"
+    return CURRENT, ""  # unknown operation: leave it to normal review
+
+
+def check(rec: dict) -> tuple[str, str]:
+    """(status, one-line reason). Any stale operation makes the whole proposal stale."""
+    home = Path(rec.get("_home") or ".")
+    results = [_one(home, op) for op in _ops(rec)]
+    if not results:
+        return CURRENT, ""
+    stale = [why for status, why in results if status == STALE]
+    if stale:
+        return STALE, "; ".join(stale[:2]) + (f" (+{len(stale) - 2} more)" if len(stale) > 2 else "")
+    if all(status == APPLIED for status, _ in results):
+        return APPLIED, "; ".join(why for _, why in results[:2])
+    return CURRENT, ""
+
+
+def is_stale_failure(output: str) -> bool:
+    """An approve that failed because the live skill moved on (core's patch/lookup errors)."""
+    low = (output or "").lower()
+    return any(s in low for s in ("could not find a match", "no longer exists", "skill not found", "not found:"))

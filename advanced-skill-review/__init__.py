@@ -14,10 +14,14 @@ With ``skills.write_approval: true`` Hermes stages each ``skill_manage`` write u
 * publishes an approved change to a profile's managed skill copy to the skills repo as a PR, waits for
   the repo's automerge, then syncs so every profile holding the skill takes it (``publish.py``).
 
+Before reviewing or announcing a proposal it is checked against the live skill (``freshness.py``): one the
+skill already contains is retired, and one whose text is gone goes back to its profile for revision.
+
 Pending records are never edited; only the sanctioned approve/reject path removes them.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import threading
@@ -25,7 +29,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from . import actions, publish, store
+from . import actions, asker, freshness, publish, store
 
 log = logging.getLogger("advanced-skill-review")
 
@@ -33,7 +37,13 @@ DEFAULTS = {"kanban_card": True, "telegram_message": True, "telegram_target": ""
             "scan_interval_seconds": 60, "board": "default", "card_assignee": "",
             "apply_script": "", "all_profiles": False,
             # Optional: a profile (e.g. "default") that reviews every proposal before the owner hears of it.
-            "review_first": "", "review_wait_hours": 24}
+            "review_first": "", "review_wait_hours": 24,
+            # A proposal the live skill already contains is retired; one whose text is gone goes back for
+            # revision instead of to the owner.
+            "retire_applied": True, "revise_stale": True,
+            # "clarify": Telegram asks go through Advanced Clarify (buttons) when it is installed; "send": plain text.
+            "telegram_via": "clarify"}
+REVISION_HOLD_DAYS = 7  # a proposal sent back for revision stays out of /skill-review this long
 MAX_TELEGRAM_TRIES = 5
 PAST = {"approve": "approved", "reject": "rejected"}
 KEEP_RESOLVED_DAYS = 30
@@ -168,6 +178,47 @@ def _explain(args: Any, **_: Any) -> str:
         return json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
 
 
+RETIRE_SCHEMA = {
+    "name": "skill_proposal_retire",
+    "description": (
+        "Retire a pending skill proposal that was sent back to you for revision (by the owner or because it no "
+        "longer fits the live skill) when the live skill already covers it or it is no longer worth doing. It is "
+        "rejected through the normal path with your reason. Only proposals sent back for revision can be retired."),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "pending_id": {"type": "string", "description": "id of the proposal named on your revision card"},
+            "reason": {"type": "string", "description": "one line: why nothing more is needed"},
+        },
+        "required": ["pending_id", "reason"],
+        "additionalProperties": False,
+    },
+}
+
+
+def _retire(args: Any, **_: Any) -> str:
+    try:
+        args = args if isinstance(args, dict) else json.loads(args or "{}")
+        root = store.root_home()
+        pid, reason = str(args.get("pending_id") or "").strip(), " ".join(str(args.get("reason") or "").split())
+        rec = store.find(root, pid)
+        if rec is None:
+            raise ValueError(f"no pending skill proposal with id {pid!r}")
+        if not reason:
+            raise ValueError("reason is required")
+        with store.locked_state(root) as state:
+            sent_back = (state["proposals"].get(rec["_key"]) or {}).get("revision")
+        if not sent_back:
+            raise ValueError(f"{pid} was not sent back for revision; the owner decides it with /skill-review")
+        caller = _caller_profile()
+        if caller not in (rec["_profile"], _reviewer()):
+            raise ValueError(f"{rec['_key']} belongs to {rec['_profile']}; only it or the reviewer can retire it")
+        ok, out = _decide(root, rec, "reject", f"Retired by {caller}: {reason[:300]}")
+        return json.dumps({"ok": ok, "pending_id": pid, "output": out[:400]})
+    except Exception as exc:
+        return json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+
+
 def _reviewer() -> str:
     return str(_setting("review_first") or "").strip()
 
@@ -229,6 +280,7 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
     channels, wait = _channels(), float(_setting("explain_wait_minutes")) * 60
     board, assignee = _setting("board") or "default", _setting("card_assignee") or None
     reviewer, review_wait = _reviewer(), float(_setting("review_wait_hours")) * 3600
+    retire, revise, answered = [], [], []
     with store.locked_state(root, wait=False) as state:
         entries = state["proposals"]
         for rec in _proposals(root):
@@ -238,6 +290,28 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
             exp = store.load_explanation(root, rec["_key"])
             if ent.get("resolved"):
                 continue
+            status, why = freshness.check(rec)
+            if status == freshness.CURRENT:
+                ent.pop("fresh", None)
+            else:
+                ent["fresh"] = {"status": status, "why": why, "checked": int(now)}
+                if status == freshness.APPLIED and _flag(_setting("retire_applied")):
+                    retire.append((rec, why))
+                    continue
+                if status == freshness.STALE and _flag(_setting("revise_stale")):
+                    if not ent.get("revision"):
+                        revise.append((rec, why))
+                    if ent.get("card"):  # the owner was asked about text that is gone: take it back
+                        _close_card(ent["card"], ent.get("board"),
+                                    f"No longer fits the live skill ({why}); sent back for revision.")
+                        ent["card"] = None
+                    continue
+            if ent.get("ask_key") and not ent.get("ask_done"):
+                picked = asker.answer(root, ent["ask_key"])
+                if picked:
+                    ent["ask_done"] = picked
+                    answered.append((rec, picked, dict(ent.get("ask_options") or {}), exp))
+                    continue
             started = bool(ent.get("card") or ent.get("telegram_tries"))  # announcing began: just finish it
             if started:
                 pass
@@ -266,6 +340,13 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
                     ent["board"] = board
                 except Exception as exc:
                     log.warning("kanban card for %s failed: %s", rec["_key"], exc)
+            if "telegram" in channels and not ent.get("telegram") and _ask_via_clarify(root):
+                ent["telegram_tries"] = ent.get("telegram_tries", 0) + 1
+                ok, info = _ask_owner(root, rec, exp, ent)
+                ent["telegram"] = ok or None
+                if not ok:
+                    log.warning("clarify ask for %s failed: %s", rec["_key"], info)
+                continue
             tries = ent.get("telegram_tries", 0)
             if "telegram" in channels and not ent.get("telegram") and tries < MAX_TELEGRAM_TRIES:
                 ent["telegram_tries"] = tries + 1
@@ -288,6 +369,18 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
             elif ent.get("resolved") and now - ent["resolved"] > KEEP_RESOLVED_DAYS * 86400:
                 del entries[key]
                 store.explanation_path(root, key).unlink(missing_ok=True)
+    for rec, picked, options, exp in answered:  # outside the state lock
+        try:
+            _apply_answer(root, rec, picked, options, exp)
+        except Exception as exc:
+            log.warning("answer %r for %s failed: %s", picked, rec["_key"], exc)
+    for rec, why in retire:  # outside the state lock: _decide takes it again
+        _decide(root, rec, "reject", f"Retired automatically: the live skill already contains it ({why}).")
+    for rec, why in revise:
+        try:
+            _request_revision(root, rec, why, stale=True)
+        except Exception as exc:
+            log.warning("revision card for stale %s failed: %s", rec["_key"], exc)
 
 
 def _review_brief(rec: dict, exp: Optional[dict], reviewer: str) -> str:
@@ -299,8 +392,60 @@ def _review_brief(rec: dict, exp: Optional[dict], reviewer: str) -> str:
             f"owner decides with /skill-review. Then complete this card with your verdict in one line.")
 
 
+def _close_card(card: str, board: Optional[str], result: str) -> None:
+    try:
+        actions.close_card(card, result, board=board)
+    except Exception as exc:
+        log.warning("could not close card %s: %s", card, exc)
+
+
+def _ask_via_clarify(root: Path) -> bool:
+    return str(_setting("telegram_via") or "clarify") == "clarify" and asker.script(root) is not None
+
+
+def _ask_owner(root: Path, rec: dict, exp: Optional[dict], ent: dict) -> tuple[bool, str]:
+    """One short Telegram question with buttons: Approve, Reject, the reviewer's options as Revise: ...,
+    plus Advanced Clarify's own Snooze, Ack and Revise (typed)."""
+    exp = exp or {}
+    options = {"Approve": "approve", "Reject": "reject"}
+    for i, o in enumerate(exp.get("options") or [], 1):
+        options[asker.short(o if o.lower().startswith("revise") else f"Revise: {o}", 48)] = f"option_{i}"
+    best = exp.get("recommendation") or ""
+    key = asker.KEY_PREFIX + rec["_key"]
+    ok, out = asker.ask(root, key, title=f"Skill change: {store.skill_names(rec)} ({rec['_profile']})",
+                        text=asker.short(exp.get("changes") or rec.get("summary") or "", 260),
+                        why=asker.short(exp.get("why") or "", 200), options=list(options),
+                        recommended=next((label for label, v in options.items() if v == best), ""),
+                        profile=rec["_profile"])
+    if ok:
+        ent["ask_key"], ent["ask_options"] = key, options
+    return ok, out
+
+
+def _apply_answer(root: Path, rec: dict, picked: str, options: dict, exp: Optional[dict]) -> None:
+    """Act on a Telegram answer exactly as /skill-review would."""
+    if picked.startswith("revise:"):
+        _request_revision(root, rec, picked[len("revise:"):].strip() or SEND_BACK)
+        return
+    choice = options.get(picked, picked.lower())
+    if choice in ("approve", "reject"):
+        ok, out = _decide(root, rec, choice)
+        if not ok and choice == "approve" and freshness.is_stale_failure(out):
+            _request_revision(root, rec, " ".join(out.split())[:200], stale=True)
+        elif not ok:
+            asker.ask(root, f"{asker.KEY_PREFIX}failed:{rec['_key']}", title=f"{choice.capitalize()} failed: "
+                      f"{store.skill_names(rec)}", text=asker.short(out, 300), profile=rec["_profile"])
+    elif choice.startswith("option_"):
+        _request_revision(root, rec, ((exp or {}).get("options") or [])[int(choice[-1]) - 1])
+
+
 def _close(ent: dict, result: str, now: float) -> None:
     ent["resolved"] = int(now)
+    if ent.get("ask_key"):  # take the buttons off the Telegram question
+        try:
+            asker.clear(store.root_home(), ent["ask_key"])
+        except Exception as exc:
+            log.warning("could not clear %s: %s", ent["ask_key"], exc)
     for card, board in ((ent.get("card"), ent.get("board")), (ent.get("review_card"), ent.get("review_board"))):
         if card:
             try:
@@ -358,6 +503,12 @@ def _publish_now(root: Optional[Path] = None) -> list[str]:
         return []
     for text in messages:
         store.log_event(root, publish=text)
+        if _publish_notices() and _ask_via_clarify(root):
+            key = f"{asker.KEY_PREFIX}published:{hashlib.sha1(text.encode()).hexdigest()[:12]}"
+            ok, info = asker.ask(root, key, title=asker.short(text, 120), text=text)
+            if ok:
+                continue
+            log.warning("publish notice via clarify failed: %s", info)
         if _publish_notices():
             try:
                 home = store.profile_homes(root)[_caller_profile()]
@@ -389,29 +540,61 @@ def _decide(root: Path, rec: dict, action: str, result_note: str = "") -> tuple[
     return ok, out
 
 
-def _request_revision(root: Path, rec: dict, option: str) -> str:
-    body = (f"The owner reviewed skill proposal {rec['id']} and chose: {option}\n\n"
-            f"{store.describe(rec, store.load_explanation(root, rec['_key']))}\n\n"
-            f"Stage a revised proposal with skill_manage that does exactly that, then call "
-            f"skill_proposal_explain for the new id with supersedes={rec['id']}; the original is then "
-            f"rejected automatically.")
-    card = actions.revision_card(rec["_key"], rec["_profile"], f"Revise skill proposal: {store.skill_names(rec)}",
-                                 body, board=_setting("board") or "default")
+SEND_BACK = "Send back to improve"
+RETIRE_HOW = ("If the live skill already covers it, or it is no longer worth doing, call skill_proposal_retire with "
+              "pending_id {pid} and a one-line reason instead.")
+
+
+def _request_revision(root: Path, rec: dict, option: str, stale: bool = False) -> str:
+    """Send a proposal back to its owning profile. ``option`` is the owner's choice, or for ``stale`` the
+    reason it no longer fits the live skill. It stays out of /skill-review until replaced or retired."""
+    pid, desc = rec["id"], store.describe(rec, store.load_explanation(root, rec["_key"]))
+    if stale:
+        body = (f"Skill proposal {pid} no longer fits the live skill: {option}. The skill changed after it was "
+                f"staged, so approving it would fail or change text that is gone.\n\n{desc}\n\nCompare what it "
+                f"wanted with the live skill now. If any of it is still worth doing, stage a fresh proposal against "
+                f"the current text with skill_manage, improving it while you are there, then call "
+                f"skill_proposal_explain for the new id with supersedes={pid}; {pid} is then rejected automatically. "
+                + RETIRE_HOW.format(pid=pid))
+        title = f"Update stale skill proposal: {store.skill_names(rec)}"
+    else:
+        ask = ("bring it up to date with the live skill and improve it, using the review notes"
+               if option == SEND_BACK else option)
+        body = (f"The owner reviewed skill proposal {pid} and chose: {ask}\n\n{desc}\n\n"
+                f"Stage a revised proposal with skill_manage that does exactly that, then call "
+                f"skill_proposal_explain for the new id with supersedes={pid}; the original is then "
+                f"rejected automatically. " + RETIRE_HOW.format(pid=pid))
+        title = f"Revise skill proposal: {store.skill_names(rec)}"
+    card = actions.revision_card(rec["_key"], rec["_profile"], title, body, board=_setting("board") or "default")
     with store.locked_state(root) as state:
         state["proposals"].setdefault(rec["_key"], {"first_seen": int(time.time()), "home": rec["_home"]})[
-            "revision"] = {"option": option, "card": card}
-    store.log_event(root, key=rec["_key"], decision="revise", option=option, card=card)
-    return f"{rec['id']}: revision requested ({card}); the original stays pending until it is replaced."
+            "revision"] = {"option": option, "card": card, "stale": stale, "at": int(time.time())}
+    store.log_event(root, key=rec["_key"], decision="revise", option=option, card=card, stale=stale)
+    return f"{pid}: sent back for revision ({card}); it stays out of /skill-review until replaced or retired."
+
+
+def _held(root: Path) -> set[str]:
+    """Keys sent back for revision recently enough that /skill-review should not ask about them."""
+    now = time.time()
+    with store.locked_state(root) as state:
+        return {k for k, e in state["proposals"].items()
+                if not e.get("resolved") and e.get("revision")
+                and now - (e["revision"].get("at") or now) < REVISION_HOLD_DAYS * 86400}
 
 
 def _choices(exp: Optional[dict]) -> list[dict]:
     base = [{"value": "approve", "label": "Approve"}, {"value": "reject", "label": "Reject"}]
-    base += [{"value": f"option_{i}", "label": o} for i, o in enumerate((exp or {}).get("options") or [], 1)]
+    # Options are revision requests; a label that starts "Approve ..." read like approval, so say so.
+    base += [{"value": f"option_{i}", "label": o if o.lower().startswith("revise") else f"Revise: {o}"}
+             for i, o in enumerate((exp or {}).get("options") or [], 1)]
     best = (exp or {}).get("recommendation")
     base.sort(key=lambda c: c["value"] != best)
     if best:
         base[0]["label"] += " (recommended)"
-    return (base + [{"value": "skip", "label": "Skip for now"}])[:4]
+    out = base + [{"value": "revise", "label": SEND_BACK}, {"value": "skip", "label": "Skip for now"}]
+    while len(out) > 4:  # clarify shows four at most: drop Send back first, then Skip
+        out.pop(-2 if out[-2]["value"] == "revise" else -1)
+    return out
 
 
 def _command(raw_args: str = "", **_: Any) -> str:
@@ -420,8 +603,12 @@ def _command(raw_args: str = "", **_: Any) -> str:
     recs = _proposals(root)
     if arg and arg != "list":
         recs = [r for r in recs if arg in (r["id"], r["_key"])]
+    held = _held(root)
+    waiting = [r["id"] for r in recs if r["_key"] in held]
+    recs = [r for r in recs if r["_key"] not in held]
+    later = f" Sent back for revision: {', '.join(waiting)}." if waiting else ""
     if not recs:
-        return "No skill proposals are waiting for review."
+        return "No skill proposals are waiting for review." + later
     try:
         from hermes_cli.plugin_choices import asker_bound
         can_ask = asker_bound()
@@ -441,21 +628,29 @@ def _command(raw_args: str = "", **_: Any) -> str:
             report.append(f"{rec['id']}: skipped.")
         elif pick in ("approve", "reject"):
             ok, out = _decide(root, rec, pick)
+            if not ok and pick == "approve" and freshness.is_stale_failure(out):
+                try:
+                    report.append(f"{rec['id']}: no longer fits the live skill, so nothing changed. "
+                                  + _request_revision(root, rec, " ".join(out.split())[:200], stale=True))
+                except Exception as exc:
+                    report.append(f"{rec['id']}: approve failed and could not be sent back: {exc}")
+                continue
             note = " Publishing it to the skills repo as a PR." if ok and "Publishing to the skills repo" in out else ""
             report.append(f"{rec['id']}: {PAST[pick]}.{note}" if ok else f"{rec['id']}: {pick} failed: {out[:400]}")
         else:
-            option = (exp or {}).get("options", [])[int(pick[-1]) - 1]
+            option = SEND_BACK if pick == "revise" else (exp or {}).get("options", [])[int(pick[-1]) - 1]
             try:
                 report.append(_request_revision(root, rec, option))
             except Exception as exc:
                 report.append(f"{rec['id']}: could not request the revision: {exc}")
-    return "\n".join(report)
+    return "\n".join(report) + later
 
 
 def register(ctx: Any) -> None:
     global _ctx
     _ctx = ctx
     ctx.register_tool(name="skill_proposal_explain", toolset="skills", schema=SCHEMA, handler=_explain)
+    ctx.register_tool(name="skill_proposal_retire", toolset="skills", schema=RETIRE_SCHEMA, handler=_retire)
     ctx.register_hook("transform_tool_result", _on_tool_result)
     ctx.register_hook("on_kanban_dispatch_tick", _on_tick)
     ctx.register_command("skill-review", _command, description="Review pending skill proposals one at a time",
