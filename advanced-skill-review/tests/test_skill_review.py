@@ -141,7 +141,7 @@ def run_review(plugin, monkeypatch, answers, arg=""):
     def asker(question, labels):
         asked.append((question, labels))
         want = answers.pop(0) if answers else None
-        return next((l for l in labels if want and l.lower().startswith(want.lower())), None)
+        return next((l for l in labels if want and (l.lower().startswith(want.lower()) or l.lower().startswith("revise: " + want.lower()))), None)
 
     with bind_asker(asker):
         return plugin.ctx.commands["skill-review"](arg), asked
@@ -156,7 +156,7 @@ def test_review_approve_and_reject_through_core(plugin, hermes, monkeypatch, sen
     plugin.scan(root)
     out, asked = run_review(plugin, monkeypatch, ["approve", "reject"])
     assert f"{a}: approved." in out and f"{b}: rejected." in out
-    assert asked[0][1][0] == "Approve (recommended)" and "Approve without the reboot step" in asked[0][1]
+    assert asked[0][1][0] == "Approve (recommended)" and "Revise: Approve without the reboot step" in asked[0][1]
     assert any(p.parent.name == "demo-f" for p in (prof / "skills").rglob("SKILL.md"))
     assert not list((prof / "pending" / "skills").glob("*.json")) and not list((root / "pending" / "skills").glob("*.json"))
     state = json.loads((root / "plugin-data/advanced-skill-review/state.json").read_text())
@@ -179,7 +179,7 @@ def test_review_option_requests_revision_and_supersede_rejects_original(plugin, 
     a, _ = stage(monkeypatch, prof, "demo-j")
     explain(plugin, a, options=["Drop the reboot step"], recommendation="option_1")
     out, asked = run_review(plugin, monkeypatch, ["Drop the reboot step"])
-    assert asked[0][1][0] == "Drop the reboot step (recommended)" and "revision requested" in out
+    assert asked[0][1][0] == "Revise: Drop the reboot step (recommended)" and "sent back for revision" in out
     state = json.loads((root / "plugin-data/advanced-skill-review/state.json").read_text())
     task = card(state["proposals"][f"coding:{a}"]["revision"]["card"])
     assert task.assignee == "coding" and "Drop the reboot step" in task.body
