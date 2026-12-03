@@ -49,7 +49,7 @@ Existing installs that relied on `scripts/skill-proposal-act.sh` must set `apply
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `kanban_card` | `true` | open one blocked `Skill review: ...` card on the board for each proposal waiting on you (closed once it is decided). Review-first and revision cards are worker cards and are not affected. |
-| `telegram_message` | `true` | send one Telegram message for each proposal waiting on you. With both `kanban_card` and `telegram_message` false, discovery is off. The older `notify` (`both`, `telegram`, `kanban`, `none`) still works when neither key is set. |
+| `telegram_message` | `true` | send one Telegram message for each proposal waiting on you. Publish notices are separate (`publish_notify`). With both keys false you are not announced anything, but proposals are still found, reviewed first and listed in `/skill-review`. The older `notify` (`both`, `telegram`, `kanban`, `none`) still works when neither key is set, with its old meaning: `none` turns discovery off, and without `telegram` there are no publish notices. |
 | `telegram_target` | empty | chat id or `telegram:<chat>[:<thread>]`; empty = the single Telegram owner in the proposal's owning profile, else that profile's Telegram home channel |
 | `all_profiles` | `false` | Scan, list and decide proposals only in the active profile. Set `true` in the gateway profile to explicitly enable shared cross-profile review. |
 | `explain_wait_minutes` | `10` | how long to wait for the agent's explanation before notifying without one |

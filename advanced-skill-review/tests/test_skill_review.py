@@ -259,6 +259,17 @@ def test_review_first_goes_to_reviewer_before_owner(plugin, hermes, monkeypatch,
     assert _entry(plugin, root, f"coding:{pid}").get("card")
 
 
+def test_review_first_runs_with_both_announcements_off(plugin, hermes, monkeypatch, sent):
+    root, prof = hermes
+    plugin.ctx.settings.update(review_first="default", review_wait_hours=24, all_profiles=True,
+                               kanban_card=False, telegram_message=False)
+    pid, _ = stage(monkeypatch, prof, "demo-q")
+    explain(plugin, pid)
+    plugin.scan()
+    ent = _entry(plugin, root, f"coding:{pid}")
+    assert ent.get("review_card") and not ent.get("card") and not sent
+
+
 def test_review_first_times_out_to_owner(plugin, hermes, monkeypatch, sent):
     root, prof = hermes
     plugin.ctx.settings.update(review_first="default", review_wait_hours=1, all_profiles=True)

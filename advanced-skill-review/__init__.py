@@ -67,17 +67,40 @@ def _flag(value: Any) -> bool:
     return value if isinstance(value, bool) else str(value).strip().lower() in ("1", "true", "yes", "on")
 
 
-def _channels() -> set[str]:
-    """How a proposal waiting on the owner is announced: a blocked Kanban card, a Telegram message, or
-    both. With neither, discovery is off. The pre-1.3 `notify` setting (both|telegram|kanban|none) is
-    still honoured when neither new key is set."""
+def _legacy_notify() -> Optional[set[str]]:
+    """The channels named by the pre-1.3 `notify` setting (both|telegram|kanban|none), but only when it is
+    set and neither new key is; otherwise None. Under it, as before 1.3, no channel means discovery is
+    off and publish notices follow its Telegram choice."""
     raw = {k: (_ctx.get_config(k, None) if _ctx is not None else None)
            for k in ("kanban_card", "telegram_message", "notify")}
-    if raw["kanban_card"] is None and raw["telegram_message"] is None and raw["notify"] is not None:
-        mode = str(raw["notify"]).lower()
-        return {"telegram", "kanban"} if mode == "both" else {mode} & {"telegram", "kanban"}
+    if raw["kanban_card"] is not None or raw["telegram_message"] is not None or raw["notify"] is None:
+        return None
+    mode = str(raw["notify"]).lower()
+    return {"telegram", "kanban"} if mode == "both" else {mode} & {"telegram", "kanban"}
+
+
+def _channels() -> set[str]:
+    """How a proposal waiting on the owner is announced: a blocked Kanban card, a Telegram message, both
+    or neither. Only that: discovery, review-first cards and publish notices do not depend on it."""
+    legacy = _legacy_notify()
+    if legacy is not None:
+        return legacy
     return ({"kanban"} if _flag(_setting("kanban_card")) else set()) | \
            ({"telegram"} if _flag(_setting("telegram_message")) else set())
+
+
+def _discovery_on() -> bool:
+    """Scanning for proposals (review-first cards, announcements, closing cards). Always on, except under
+    a legacy `notify: none`."""
+    legacy = _legacy_notify()
+    return legacy is None or bool(legacy)
+
+
+def _publish_notices() -> bool:
+    """Telegram notices about published skill changes; `publish_notify` sets how many. Independent of
+    `telegram_message`; a legacy `notify` without Telegram still silences them, as before 1.3."""
+    legacy = _legacy_notify()
+    return legacy is None or "telegram" in legacy
 
 
 # --------------------------------------------------------------------------- tool: skill_proposal_explain
@@ -289,7 +312,7 @@ def _close(ent: dict, result: str, now: float) -> None:
 def _on_tick(dry_run: bool = False, **_: Any) -> None:
     """Rate-limited per process; the work runs off the dispatcher thread."""
     global _busy, _last_scan
-    if dry_run or not (_channels() or publish.enabled(store.root_home(), _publish_cfg())):
+    if dry_run or not (_discovery_on() or publish.enabled(store.root_home(), _publish_cfg())):
         return
     with _lock:
         if _busy or time.monotonic() - _last_scan < float(_setting("scan_interval_seconds")):
@@ -299,7 +322,7 @@ def _on_tick(dry_run: bool = False, **_: Any) -> None:
     def run() -> None:
         global _busy
         try:
-            if _channels():
+            if _discovery_on():
                 scan()
         except BlockingIOError:
             pass  # another gateway is scanning right now
@@ -335,7 +358,7 @@ def _publish_now(root: Optional[Path] = None) -> list[str]:
         return []
     for text in messages:
         store.log_event(root, publish=text)
-        if "telegram" in _channels():
+        if _publish_notices():
             try:
                 home = store.profile_homes(root)[_caller_profile()]
                 actions.send_telegram(actions.telegram_target(_setting("telegram_target"), home), text, home=home)
