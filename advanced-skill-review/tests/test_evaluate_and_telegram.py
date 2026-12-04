@@ -96,10 +96,10 @@ def test_switching_telegram_off_clears_asks_already_sent(plugin, hermes, monkeyp
 
 # --------------------------------------------------------------------------- evaluate
 
-def _review_as(plugin, pid, monkeypatch):
+def _review_as(plugin, pid, monkeypatch, **extra):
     monkeypatch.setattr(plugin.ctx, "profile_name", "default", raising=False)
     try:
-        return explain(plugin, pid)
+        return explain(plugin, pid, **extra)
     finally:
         plugin.ctx.profile_name = "coding"
 
@@ -118,7 +118,11 @@ def test_evaluate_sends_unreviewed_and_overlapping_back(plugin, hermes, monkeypa
     assert "Nothing is ready to decide yet" in out
     review_out, asked = run_review(plugin, monkeypatch, ["approve"])
     assert not asked and "Waiting on a revision or fresh review" in review_out  # held until reviewed
-    assert _review_as(plugin, a, monkeypatch)["ok"] is True
+    assert _review_as(plugin, a, monkeypatch)["ok"] is True  # an answer to an older card: no round
+    still, asked = run_review(plugin, monkeypatch, ["approve"])
+    assert not asked and "Waiting on a revision or fresh review" in still  # does not count for round 1
+    assert "review_round=1" in cards[0][1]
+    assert _review_as(plugin, a, monkeypatch, review_round=1)["ok"] is True
     again = plugin.ctx.commands["skill-review"]("evaluate")
     assert "Every pending proposal is current" in again and len(cards) == 1  # settled: no second card
 

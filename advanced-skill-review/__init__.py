@@ -150,6 +150,9 @@ SCHEMA = {
             "recommendation": {"type": "string", "enum": ["approve", "reject", "option_1", "option_2"]},
             "supersedes": {"type": "string",
                            "description": "Only when revising on request: the id of the proposal this replaces"},
+            "review_round": {"type": "integer",
+                             "description": "Only when a 'Re-evaluate skill proposal' card names a review round: "
+                                            "copy that number here"},
         },
         "required": ["pending_id", "why", "changes", "needed", "recommendation"],
         "additionalProperties": False,
@@ -185,8 +188,12 @@ def _explain(args: Any, **_: Any) -> str:
             exp["reviewed_by"] = reviewer
             with store.locked_state(root) as state:
                 rnd = ((state["proposals"].get(rec["_key"]) or {}).get("evaluate") or {}).get("round")
-            if rnd:
-                exp["review_round"] = rnd  # answers that /skill-review evaluate round
+            try:
+                claimed = int(args.get("review_round") or 0)
+            except (TypeError, ValueError):
+                claimed = 0
+            if rnd and claimed == rnd:  # only the card for the active round can answer it
+                exp["review_round"] = rnd
         elif reviewer and (store.load_explanation(root, rec["_key"]) or {}).get("reviewed_by"):
             raise ValueError(f"{reviewer} already reviewed this proposal; its review stands")
         store.save_explanation(root, rec["_key"], exp)
@@ -754,13 +761,14 @@ def _needs_evaluation(root: Path, rec: dict, recs: list[dict], now: float,
     return why
 
 
-def _evaluate_brief(rec: dict, reasons: list[str], peers: list[dict], reviewer: str) -> str:
+def _evaluate_brief(rec: dict, reasons: list[str], peers: list[dict], reviewer: str, rnd: int = 1) -> str:
     peer_lines = "\n".join(f"- {p['_key']}: {p.get('summary') or ''}" for p in peers) or "- none"
     return (f"Re-evaluate this pending skill proposal from scratch before the owner is asked about it. "
             f"Reasons: {'; '.join(reasons)}.\n\n{store.describe(rec, None)}\n\nOther pending proposals for the "
             f"same skill files:\n{peer_lines}\n\nInspect it with `scripts/skill-proposal-act.sh {rec['_profile']} "
             f"diff {rec['id']}` and compare it with the live skill as it is now. Then do exactly one:\n"
-            f"1. Still right as staged: call skill_proposal_explain for {rec['_key']} with a fresh review.\n"
+            f"1. Still right as staged: call skill_proposal_explain for {rec['_key']} with a fresh review and review_round={rnd} (this is "
+            f"review round {rnd}; a review without it does not count).\n"
             f"2. Worth doing but out of date, or overlapping the proposals above: stage ONE new proposal against "
             f"the live skill that does what is still needed (merging the overlapping ones) and explain it. If it is "
             f"staged in {rec['_profile']}, pass supersedes={rec['id']}; otherwise retire {rec['_key']} (and each "
@@ -800,7 +808,7 @@ def _evaluate(root: Path, recs: list[dict]) -> list[str]:
         try:
             card = actions.review_card(rec["_key"], reviewer,
                                        f"Re-evaluate skill proposal: {rec['_profile']}/{store.skill_names(rec)}",
-                                       _evaluate_brief(rec, reasons, peers, reviewer), board=board, round_=rnd)
+                                       _evaluate_brief(rec, reasons, peers, reviewer, rnd), board=board, round_=rnd)
         except Exception as exc:
             report.append(f"{rec['id']}: could not open the re-evaluation card: {exc}")
             continue
