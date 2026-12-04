@@ -183,7 +183,8 @@ def _explain(args: Any, **_: Any) -> str:
             raise ValueError(f"recommendation {recommendation} names an option you did not give")
         reviewer, caller = _reviewer(), _caller_profile()
         exp = {**text, "options": options, "recommendation": recommendation, "pending_id": rec["id"],
-               "profile": rec["_profile"], "recorded_at": int(time.time())}
+               "profile": rec["_profile"], "recorded_at": int(time.time()),
+               "recorded_at_ns": time.time_ns()}
         if reviewer and caller == reviewer:
             exp["reviewed_by"] = reviewer
             with store.locked_state(root) as state:
@@ -724,15 +725,17 @@ def _targets(rec: dict) -> set[tuple[str, str]]:
     return out
 
 
-def _skill_changed_after(rec: dict, when: float) -> bool:
-    """True when a skill this proposal touches changed on disk after ``when``."""
+def _skill_changed_after(rec: dict, when: float, when_ns: Optional[int] = None) -> bool:
+    """True when a skill this proposal touches changed on disk after ``when`` (``when_ns`` when known:
+    nanoseconds, so an edit later in the same second still counts)."""
+    when_ns = when_ns if when_ns is not None else int(when) * 1_000_000_000 + 999_999_999
     home = Path(rec["_home"])
     for name in {n for n, _ in _targets(rec)}:
         d = freshness.skill_dir(home, name)
         if d is None:
             continue
         for f in d.rglob("*"):
-            if f.is_file() and "__pycache__" not in f.parts and int(f.stat().st_mtime) > when:
+            if f.is_file() and "__pycache__" not in f.parts and f.stat().st_mtime_ns > when_ns:
                 return True
     return False
 
@@ -743,8 +746,9 @@ def _needs_evaluation(root: Path, rec: dict, recs: list[dict], now: float,
     A proposal the reviewer re-checked after the last evaluate stays settled until its skill changes."""
     exp = store.load_explanation(root, rec["_key"]) or {}
     reviewed_at = exp.get("recorded_at") or rec.get("created_at") or 0
+    reviewed_ns = exp.get("recorded_at_ns") if exp.get("recorded_at") else None
     if last_eval and _reviewed_since(root, rec["_key"], last_eval):
-        return ["the skill changed after it was reviewed"] if _skill_changed_after(rec, reviewed_at) else []
+        return ["the skill changed after it was reviewed"] if _skill_changed_after(rec, reviewed_at, reviewed_ns) else []
     why = []
     if not exp:
         why.append("never explained")
@@ -752,7 +756,7 @@ def _needs_evaluation(root: Path, rec: dict, recs: list[dict], now: float,
         why.append(f"not reviewed by {_reviewer()}")
     if now - reviewed_at > float(_setting("evaluate_after_hours")) * 3600:
         why.append(f"staged {store._age(rec.get('created_at') or now)} ago")
-    if _skill_changed_after(rec, reviewed_at):
+    if _skill_changed_after(rec, reviewed_at, reviewed_ns):
         why.append("the skill changed after it was reviewed")
     mine = _targets(rec)
     others = [o["id"] for o in recs if o is not rec and _targets(o) & mine]

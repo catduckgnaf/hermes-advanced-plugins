@@ -187,3 +187,18 @@ def test_evaluate_first_covers_a_single_id(plugin, hermes, monkeypatch):
     assert not asked and f"{a}: re-evaluating" in out  # /skill-review <id> is not a way around evaluate
     assert b not in out  # only the named proposal (and anything overlapping it) is evaluated
     assert "evaluate" not in _state(root)["proposals"].get(f"coding:{b}", {})
+
+
+def test_same_second_edit_after_review_counts(plugin, hermes, monkeypatch):
+    root, prof = hermes
+    d = prof / "skills" / "demo-ns"
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text("x")
+    rec = {"_home": str(prof), "payload": {"action": "patch", "name": "demo-ns"}}
+    reviewed_ns = time.time_ns()
+    edit = reviewed_ns + 1_000  # one microsecond later, same second
+    os.utime(d / "SKILL.md", ns=(edit, edit))
+    assert plugin._skill_changed_after(rec, reviewed_ns // 1_000_000_000, reviewed_ns) is True
+    before = reviewed_ns - 1_000
+    os.utime(d / "SKILL.md", ns=(before, before))
+    assert plugin._skill_changed_after(rec, reviewed_ns // 1_000_000_000, reviewed_ns) is False
