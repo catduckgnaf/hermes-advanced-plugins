@@ -41,6 +41,7 @@ Enable it in every profile whose agents or Kanban workers stage skills and in th
 - `/skill-review`: walk all open proposals, one question each.
 - `/skill-review <id>`: just that one (`<id>` or `<profile>:<id>`).
 - `/skill-review list`: read-only list with the explanations. Surfaces that cannot ask a question get this list.
+- `/skill-review evaluate`: re-check every pending proposal before deciding anything. One the live skill already contains is retired; one whose text is gone goes back for revision; one that is unexplained, not reviewed by `review_first`, older than `evaluate_after_hours`, overlaps another pending proposal for the same file, or whose skill changed after it was reviewed gets a fresh `review_first` card. The reviewer confirms it, replaces it with one current proposal (merging overlaps) or retires it. Those proposals stay out of `/skill-review` until the review comes back (or `review_wait_hours` passes), so you only decide current, reviewed proposals.
 
 ## Configure
 
@@ -64,6 +65,9 @@ Existing installs that relied on `scripts/skill-proposal-act.sh` must set `apply
 | `apply_script` | empty | Optional approve/reject script, relative to the root home; used only if the file exists. Empty uses Hermes' own handler. |
 | `review_first` | empty (off) | a profile that reviews every proposal before you hear about it, e.g. `default`. It gets a normal review card, checks the diff, and records its review with `skill_proposal_explain`; it never approves or rejects. You are notified once it has reviewed, with its review as the explanation. |
 | `review_wait_hours` | `24` | with `review_first`: notify you anyway after this long, marked "not reviewed in time" |
+| `telegram` | `true` | master switch. `false` sends nothing to Telegram from this plugin: no proposal asks, no failure notices, no publish notices. Asks already sent lose their buttons on the next scan, so none are left stale there; decide in `/skill-review` (and the Kanban card, if `kanban_card` is on). Failures still go to the plugin log. |
+| `evaluate_first` | `false` | run `/skill-review evaluate` automatically at the start of every `/skill-review` (for `/skill-review <id>`, that proposal and any overlapping it), so you are only asked about proposals that are current and reviewed. Needs `review_first`. |
+| `evaluate_after_hours` | `24` | `evaluate` re-reviews a proposal whose last review is older than this |
 | `publish` | `auto` | `auto` = publish approved managed-copy changes when `<root>/state/skills-sync.json` and a git `publish_repo` exist; `off` = never |
 | `publish_repo` | `skills-repo` | the skills checkout, relative to the root home or absolute |
 | `publish_github` | empty | `owner/name` for `gh`; empty = taken from the checkout's `origin` remote |

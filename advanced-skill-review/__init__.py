@@ -42,7 +42,12 @@ DEFAULTS = {"kanban_card": True, "telegram_message": True, "telegram_target": ""
             # revision instead of to the owner.
             "retire_applied": True, "revise_stale": True,
             # "clarify": Telegram asks go through Advanced Clarify (buttons) when it is installed; "send": plain text.
-            "telegram_via": "clarify"}
+            "telegram_via": "clarify",
+            # Master switch: false sends nothing to Telegram (asks, failure notices, publish notices) and
+            # takes the buttons off asks already sent, so none are left stale there.
+            "telegram": True,
+            # Re-evaluate old, stale or overlapping proposals before /skill-review asks about them.
+            "evaluate_first": False, "evaluate_after_hours": 24}
 REVISION_HOLD_DAYS = 7  # a proposal sent back for revision stays out of /skill-review this long
 MAX_TELEGRAM_TRIES = 5
 PAST = {"approve": "approved", "reject": "rejected"}
@@ -89,14 +94,19 @@ def _legacy_notify() -> Optional[set[str]]:
     return {"telegram", "kanban"} if mode == "both" else {mode} & {"telegram", "kanban"}
 
 
+def _telegram_on() -> bool:
+    """The `telegram` master switch. Off: nothing at all goes to Telegram from this plugin."""
+    return _flag(_setting("telegram"))
+
+
 def _channels() -> set[str]:
     """How a proposal waiting on the owner is announced: a blocked Kanban card, a Telegram message, both
     or neither. Only that: discovery, review-first cards and publish notices do not depend on it."""
     legacy = _legacy_notify()
-    if legacy is not None:
-        return legacy
-    return ({"kanban"} if _flag(_setting("kanban_card")) else set()) | \
-           ({"telegram"} if _flag(_setting("telegram_message")) else set())
+    chans = legacy if legacy is not None else (
+        ({"kanban"} if _flag(_setting("kanban_card")) else set())
+        | ({"telegram"} if _flag(_setting("telegram_message")) else set()))
+    return chans if _telegram_on() else chans - {"telegram"}
 
 
 def _discovery_on() -> bool:
@@ -110,7 +120,7 @@ def _publish_notices() -> bool:
     """Telegram notices about published skill changes; `publish_notify` sets how many. Independent of
     `telegram_message`; a legacy `notify` without Telegram still silences them, as before 1.3."""
     legacy = _legacy_notify()
-    return legacy is None or "telegram" in legacy
+    return _telegram_on() and (legacy is None or "telegram" in legacy)
 
 
 # --------------------------------------------------------------------------- tool: skill_proposal_explain
@@ -140,6 +150,9 @@ SCHEMA = {
             "recommendation": {"type": "string", "enum": ["approve", "reject", "option_1", "option_2"]},
             "supersedes": {"type": "string",
                            "description": "Only when revising on request: the id of the proposal this replaces"},
+            "review_round": {"type": "integer",
+                             "description": "Only when a 'Re-evaluate skill proposal' card names a review round: "
+                                            "copy that number here"},
         },
         "required": ["pending_id", "why", "changes", "needed", "recommendation"],
         "additionalProperties": False,
@@ -170,9 +183,18 @@ def _explain(args: Any, **_: Any) -> str:
             raise ValueError(f"recommendation {recommendation} names an option you did not give")
         reviewer, caller = _reviewer(), _caller_profile()
         exp = {**text, "options": options, "recommendation": recommendation, "pending_id": rec["id"],
-               "profile": rec["_profile"], "recorded_at": int(time.time())}
+               "profile": rec["_profile"], "recorded_at": int(time.time()),
+               "recorded_at_ns": time.time_ns()}
         if reviewer and caller == reviewer:
             exp["reviewed_by"] = reviewer
+            with store.locked_state(root) as state:
+                rnd = ((state["proposals"].get(rec["_key"]) or {}).get("evaluate") or {}).get("round")
+            try:
+                claimed = int(args.get("review_round") or 0)
+            except (TypeError, ValueError):
+                claimed = 0
+            if rnd and claimed == rnd:  # only the card for the active round can answer it
+                exp["review_round"] = rnd
         elif reviewer and (store.load_explanation(root, rec["_key"]) or {}).get("reviewed_by"):
             raise ValueError(f"{reviewer} already reviewed this proposal; its review stands")
         store.save_explanation(root, rec["_key"], exp)
@@ -219,9 +241,11 @@ def _retire(args: Any, **_: Any) -> str:
         if not reason:
             raise ValueError("reason is required")
         with store.locked_state(root) as state:
-            sent_back = (state["proposals"].get(rec["_key"]) or {}).get("revision")
+            ent = state["proposals"].get(rec["_key"]) or {}
+            sent_back = ent.get("revision") or ent.get("evaluate")
         if not sent_back:
-            raise ValueError(f"{pid} was not sent back for revision; the owner decides it with /skill-review")
+            raise ValueError(f"{pid} was not sent back for revision or re-evaluation; the owner decides it with "
+                             "/skill-review")
         caller = _caller_profile()
         if caller not in (rec["_profile"], _reviewer()):
             raise ValueError(f"{rec['_key']} belongs to {rec['_profile']}; only it or the reviewer can retire it")
@@ -252,7 +276,8 @@ def _supersede(root: Path, rec: dict, old_id: str) -> str:
         return ""
     key = f"{rec['_profile']}:{old_id}"
     with store.locked_state(root) as state:
-        wanted = (state["proposals"].get(key) or {}).get("revision")
+        ent = state["proposals"].get(key) or {}
+        wanted = ent.get("revision") or (ent.get("evaluate") and not ent.get("resolved"))
     old = store.find(root, key, profile=rec["_profile"])
     if not wanted or old is None:
         return f" {old_id} was not waiting for a revision, so it stays pending."
@@ -292,7 +317,7 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
     channels, wait = _channels(), float(_setting("explain_wait_minutes")) * 60
     board, assignee = _setting("board") or "default", _setting("card_assignee") or None
     reviewer, review_wait = _reviewer(), float(_setting("review_wait_hours")) * 3600
-    retire, revise, answered = [], [], []
+    retire, revise, answered, withdraw = [], [], [], []
     with store.locked_state(root, wait=False) as state:
         entries = state["proposals"]
         for rec in _proposals(root):
@@ -324,6 +349,9 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
                     ent["ask_done"] = picked
                     answered.append((rec, picked, dict(ent.get("ask_options") or {}), exp))
                     continue
+                if not _telegram_on():  # switched off after asking: take the buttons off, decide here instead
+                    withdraw.append(ent.pop("ask_key"))
+                    ent.pop("telegram", None)
             started = bool(ent.get("card") or ent.get("telegram_tries"))  # announcing began: just finish it
             if started:
                 pass
@@ -381,6 +409,11 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
             elif ent.get("resolved") and now - ent["resolved"] > KEEP_RESOLVED_DAYS * 86400:
                 del entries[key]
                 store.explanation_path(root, key).unlink(missing_ok=True)
+    for key in withdraw:  # outside the state lock
+        try:
+            asker.clear(root, key)
+        except Exception as exc:
+            log.warning("could not clear %s: %s", key, exc)
     for rec, picked, options, exp in answered:  # outside the state lock
         try:
             _apply_answer(root, rec, picked, options, exp)
@@ -447,8 +480,9 @@ def _apply_answer(root: Path, rec: dict, picked: str, options: dict, exp: Option
         if not ok and choice == "approve" and freshness.is_stale_failure(out):
             _request_revision(root, rec, " ".join(out.split())[:200], stale=True)
         elif not ok:
-            asker.ask(root, f"{asker.KEY_PREFIX}failed:{rec['_key']}", title=f"{choice.capitalize()} failed: "
-                      f"{store.skill_names(rec)}", text=asker.short(out, 300), profile=rec["_profile"])
+            _tell_owner(root, f"{asker.KEY_PREFIX}failed:{rec['_key']}",
+                        f"{choice.capitalize()} failed: {store.skill_names(rec)}", asker.short(out, 300),
+                        rec["_profile"])
     elif choice.startswith("option_"):
         _request_revision(root, rec, ((exp or {}).get("options") or [])[int(choice[-1]) - 1])
 
@@ -508,7 +542,7 @@ def _publish_now(root: Optional[Path] = None) -> list[str]:
         with store.locked_state(root) as state:
             if not publish.has_work(state):
                 return []
-        why = lambda key: ((store.load_explanation(root, key) or {}).get("why") or "")  # noqa: E731
+        why = lambda key: (store.load_explanation(root, key) or {})  # noqa: E731
         messages = publish.run(root, cfg, store.data_dir(root), store.locked_state, explain=why)
     except BlockingIOError:
         return []  # another process is publishing
@@ -547,6 +581,15 @@ def _applying(root: Path) -> set[str]:
                 if not e.get("resolved") and now - (e.get("applying") or 0) < APPLYING_TTL}
 
 
+def _tell_owner(root: Path, key: str, title: str, text: str, profile: str) -> tuple[bool, str]:
+    """A one-off notice (a failed approve or reject). With Telegram off it is only logged; the outcome
+    is in /skill-review and the plugin log either way."""
+    store.log_event(root, key=key, notice=title, detail=text[:300])
+    if not _telegram_on():
+        return True, "logged (telegram off)"
+    return asker.ask(root, key, title=title, text=text, profile=profile)
+
+
 def _approve_failed(root: Path, rec: dict, out: str) -> None:
     """Tell the owner a background approval did not land; send a stale one back for revision."""
     if freshness.is_stale_failure(out):
@@ -555,9 +598,8 @@ def _approve_failed(root: Path, rec: dict, out: str) -> None:
             return
         except Exception as exc:
             out = f"{out}\nCould not send it back for revision: {exc}"
-    ok, info = asker.ask(root, f"{asker.KEY_PREFIX}failed:{rec['_key']}",
-                         title=f"Approve failed: {store.skill_names(rec)}", text=asker.short(out, 300),
-                         profile=rec["_profile"])
+    ok, info = _tell_owner(root, f"{asker.KEY_PREFIX}failed:{rec['_key']}",
+                           f"Approve failed: {store.skill_names(rec)}", asker.short(out, 300), rec["_profile"])
     if not ok:
         log.warning("approve of %s failed (%s) and the owner could not be told: %s", rec["_key"], out[:200], info)
 
@@ -650,12 +692,147 @@ def _request_revision(root: Path, rec: dict, option: str, stale: bool = False) -
 
 
 def _held(root: Path) -> set[str]:
-    """Keys sent back for revision recently enough that /skill-review should not ask about them."""
+    """Keys /skill-review should not ask about yet: sent back for revision recently, or out for a fresh
+    review (``evaluate``) that has not come back and has not timed out."""
     now = time.time()
+    wait = float(_setting("review_wait_hours")) * 3600
+    held = set()
     with store.locked_state(root) as state:
-        return {k for k, e in state["proposals"].items()
-                if not e.get("resolved") and e.get("revision")
-                and now - (e["revision"].get("at") or now) < REVISION_HOLD_DAYS * 86400}
+        for k, e in state["proposals"].items():
+            if e.get("resolved"):
+                continue
+            if e.get("revision") and now - (e["revision"].get("at") or now) < REVISION_HOLD_DAYS * 86400:
+                held.add(k)
+            ev = e.get("evaluate")
+            if ev and now - ev["at"] < wait and not _reviewed_since(root, k, ev):
+                held.add(k)
+    return held
+
+
+# --------------------------------------------------------------------------- evaluate
+
+def _reviewed_since(root: Path, key: str, ev: dict) -> bool:
+    """The reviewer answered this evaluate round (rounds, not clocks: both can land in one second)."""
+    exp = store.load_explanation(root, key) or {}
+    return bool(exp.get("reviewed_by")) and exp.get("review_round") == ev.get("round")
+
+
+def _targets(rec: dict) -> set[tuple[str, str]]:
+    """(skill, file) pairs a proposal writes."""
+    out = set()
+    for op in freshness._ops(rec):
+        out.add((str(op.get("name")), str(op.get("file_path") or "SKILL.md")))
+    return out
+
+
+def _skill_changed_after(rec: dict, when: float, when_ns: Optional[int] = None) -> bool:
+    """True when a skill this proposal touches changed on disk after ``when`` (``when_ns`` when known:
+    nanoseconds, so an edit later in the same second still counts)."""
+    when_ns = when_ns if when_ns is not None else int(when) * 1_000_000_000 + 999_999_999
+    home = Path(rec["_home"])
+    for name in {n for n, _ in _targets(rec)}:
+        d = freshness.skill_dir(home, name)
+        if d is None:
+            continue
+        for f in d.rglob("*"):
+            if f.is_file() and "__pycache__" not in f.parts and f.stat().st_mtime_ns > when_ns:
+                return True
+    return False
+
+
+def _needs_evaluation(root: Path, rec: dict, recs: list[dict], now: float,
+                      last_eval: Optional[dict] = None) -> list[str]:
+    """Reasons a proposal should be looked at again before the owner is asked; empty when it is fine.
+    A proposal the reviewer re-checked after the last evaluate stays settled until its skill changes."""
+    exp = store.load_explanation(root, rec["_key"]) or {}
+    reviewed_at = exp.get("recorded_at") or rec.get("created_at") or 0
+    reviewed_ns = exp.get("recorded_at_ns") if exp.get("recorded_at") else None
+    mine = _targets(rec)
+    overlapping = [o for o in recs if o is not rec and _targets(o) & mine]
+    if last_eval and _reviewed_since(root, rec["_key"], last_eval):
+        # Settled until its skill changes or a proposal the reviewer did not see starts overlapping it.
+        # Rounds from before "peers" was recorded saw no list, so every current overlap counts as new.
+        seen = set(last_eval.get("peers") or [])
+        new = [o["id"] for o in overlapping if o["_key"] not in seen]
+        why = ["the skill changed after it was reviewed"] if _skill_changed_after(rec, reviewed_at, reviewed_ns) else []
+        return why + (["overlaps " + ", ".join(new) + " (staged after the last review)"] if new else [])
+    why = []
+    if not exp:
+        why.append("never explained")
+    elif _reviewer() and not exp.get("reviewed_by"):
+        why.append(f"not reviewed by {_reviewer()}")
+    if now - reviewed_at > float(_setting("evaluate_after_hours")) * 3600:
+        why.append(f"staged {store._age(rec.get('created_at') or now)} ago")
+    if _skill_changed_after(rec, reviewed_at, reviewed_ns):
+        why.append("the skill changed after it was reviewed")
+    others = [o["id"] for o in overlapping]
+    if others:
+        why.append("overlaps " + ", ".join(others))
+    return why
+
+
+def _evaluate_brief(rec: dict, reasons: list[str], peers: list[dict], reviewer: str, rnd: int = 1) -> str:
+    peer_lines = "\n".join(f"- {p['_key']}: {p.get('summary') or ''}" for p in peers) or "- none"
+    return (f"Re-evaluate this pending skill proposal from scratch before the owner is asked about it. "
+            f"Reasons: {'; '.join(reasons)}.\n\n{store.describe(rec, None)}\n\nOther pending proposals for the "
+            f"same skill files:\n{peer_lines}\n\nInspect it with `scripts/skill-proposal-act.sh {rec['_profile']} "
+            f"diff {rec['id']}` and compare it with the live skill as it is now. Then do exactly one:\n"
+            f"1. Still right as staged: call skill_proposal_explain for {rec['_key']} with a fresh review and review_round={rnd} (this is "
+            f"review round {rnd}; a review without it does not count).\n"
+            f"2. Worth doing but out of date, or overlapping the proposals above: stage ONE new proposal against "
+            f"the live skill that does what is still needed (merging the overlapping ones) and explain it. If it is "
+            f"staged in {rec['_profile']}, pass supersedes={rec['id']}; otherwise retire {rec['_key']} (and each "
+            f"merged proposal) with skill_proposal_retire, so the owner only sees the new one.\n"
+            f"3. Not needed any more: call skill_proposal_retire for {rec['_key']} with a one-line reason.\n"
+            f"Never approve or reject anything yourself. Complete this card with what you did in one line.")
+
+
+def _evaluate(root: Path, recs: list[dict]) -> list[str]:
+    """Send every proposal that is old, stale, unreviewed or overlapping back through the reviewer.
+    Proposals already contained in the live skill are retired and stale ones sent back, as the scan does.
+    Returns one report line per proposal touched."""
+    reviewer, now, report = _reviewer(), time.time(), []
+    board = _setting("board") or "default"
+    for rec in recs:
+        status, fwhy = freshness.check(rec)
+        if status == freshness.APPLIED:
+            ok, _ = _decide(root, rec, "reject", f"Retired by evaluate: the live skill already contains it ({fwhy}).")
+            report.append(f"{rec['id']}: already in the live skill, retired." if ok else f"{rec['id']}: retire failed.")
+            continue
+        if status == freshness.STALE:
+            report.append(_request_revision(root, rec, fwhy, stale=True))
+            continue
+        with store.locked_state(root) as state:
+            last_eval = (state["proposals"].get(rec["_key"]) or {}).get("evaluate")
+        wait = float(_setting("review_wait_hours")) * 3600
+        if last_eval and now - last_eval["at"] < wait and not _reviewed_since(root, rec["_key"], last_eval):
+            report.append(f"{rec['id']}: review round {last_eval.get('round')} is still open "
+                          f"({last_eval.get('card')}); waiting for it.")
+            continue  # never restart an unanswered round: its answer would stop counting
+        reasons = _needs_evaluation(root, rec, recs, now, last_eval)
+        if not reasons:
+            continue
+        if not reviewer:
+            report.append(f"{rec['id']}: needs a fresh look ({'; '.join(reasons)}) but no review_first profile "
+                          f"is set; asking you as is.")
+            continue
+        with store.locked_state(root) as state:
+            ent = state["proposals"].setdefault(rec["_key"], {"first_seen": int(now), "home": rec["_home"]})
+            rnd = int((ent.get("evaluate") or {}).get("round", 0)) + 1
+        peers = [o for o in recs if o is not rec and _targets(o) & _targets(rec)]
+        try:
+            card = actions.review_card(rec["_key"], reviewer,
+                                       f"Re-evaluate skill proposal: {rec['_profile']}/{store.skill_names(rec)}",
+                                       _evaluate_brief(rec, reasons, peers, reviewer, rnd), board=board, round_=rnd)
+        except Exception as exc:
+            report.append(f"{rec['id']}: could not open the re-evaluation card: {exc}")
+            continue
+        with store.locked_state(root) as state:
+            state["proposals"][rec["_key"]]["evaluate"] = {"at": int(now), "round": rnd, "card": card,
+                                                         "why": reasons, "peers": sorted(p["_key"] for p in peers)}
+        store.log_event(root, key=rec["_key"], decision="evaluate", card=card, why=reasons)
+        report.append(f"{rec['id']}: re-evaluating ({'; '.join(reasons)}), {card}.")
+    return report
 
 
 def _choices(exp: Optional[dict]) -> list[dict]:
@@ -677,12 +854,31 @@ def _command(raw_args: str = "", **_: Any) -> str:
     root = store.root_home()
     arg = (raw_args or "").strip()
     recs = _proposals(root)
+    evaluated = []
+    # list stays read-only: evaluate_first never retires proposals or opens cards from it.
+    if arg == "evaluate" or (arg != "list" and _flag(_setting("evaluate_first"))):
+        busy0 = _applying(root)
+        targets = [r for r in recs if r["_key"] not in busy0]
+        if arg not in ("", "list", "evaluate"):  # /skill-review <id>: check that one (and what overlaps it)
+            mine = [r for r in targets if arg in (r["id"], r["_key"])]
+            touched = set().union(*(_targets(r) for r in mine)) if mine else set()
+            targets = [r for r in targets if r in mine or _targets(r) & touched]
+        evaluated = _evaluate(root, targets)
+        recs = _proposals(root)  # retired ones are gone
+        if arg == "evaluate":
+            held_now = _held(root)
+            ready = [r["id"] for r in recs if r["_key"] not in held_now]
+            tail = (f"Ready for /skill-review now: {', '.join(ready)}." if ready
+                    else "Nothing is ready to decide yet; /skill-review asks once the reviews come back.")
+            return "\n".join(evaluated + [tail]) if evaluated else "Every pending proposal is current. " + tail
     if arg and arg != "list":
         recs = [r for r in recs if arg in (r["id"], r["_key"])]
     held = _held(root)
     waiting = [r["id"] for r in recs if r["_key"] in held]
     recs = [r for r in recs if r["_key"] not in held]
-    later = f" Sent back for revision: {', '.join(waiting)}." if waiting else ""
+    later = f" Waiting on a revision or fresh review: {', '.join(waiting)}." if waiting else ""
+    if evaluated:
+        later = "\n" + "\n".join(evaluated) + "\n" + later.strip()
     busy = _applying(root)
     if busy:
         later += f" Still applying: {', '.join(r['id'] for r in recs if r['_key'] in busy)}."
@@ -736,4 +932,4 @@ def register(ctx: Any) -> None:
     ctx.register_hook("transform_tool_result", _on_tool_result)
     ctx.register_hook("on_kanban_dispatch_tick", _on_tick)
     ctx.register_command("skill-review", _command, description="Review pending skill proposals one at a time",
-                         args_hint="[list|<id>]")
+                         args_hint="[list|evaluate|<id>]")
