@@ -121,3 +121,26 @@ def test_apply_lock_is_shared_across_processes(plugin, hermes, monkeypatch):
         waited = _t.monotonic() - start
     holder.wait()
     assert waited > 0.8
+
+
+def test_reject_waits_for_the_apply_lock(plugin, hermes, monkeypatch):
+    import threading
+    root, prof = hermes
+    a, _ = stage(monkeypatch, prof, "demo-rej")
+    rec = plugin.store.find(root, a, profile="coding")
+    held = []
+    monkeypatch.setattr(plugin.actions, "apply_decision",
+                        lambda *a, **k: held.append(lock_free()) or (True, "Rejected"))
+
+    def lock_free():
+        import fcntl
+        with open(root / "plugin-data/advanced-skill-review/apply.lock", "a+") as fh:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except BlockingIOError:
+                return False
+
+    t = threading.Thread(target=lambda: plugin._decide(root, rec, "reject"))
+    t.start(); t.join()
+    assert held == [False]  # the reject ran while holding the shared lock
