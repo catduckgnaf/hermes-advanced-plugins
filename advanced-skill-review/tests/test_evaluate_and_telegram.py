@@ -127,6 +127,24 @@ def test_evaluate_sends_unreviewed_and_overlapping_back(plugin, hermes, monkeypa
     assert "Every pending proposal is current" in again and len(cards) == 1  # settled: no second card
 
 
+def test_settled_round_reopens_for_a_new_overlap(plugin, hermes, monkeypatch):
+    root, prof = hermes
+    plugin.ctx.settings.update(review_first="default", all_profiles=True)
+    cards = []
+    monkeypatch.setattr(plugin.actions, "review_card", lambda *a, **k: cards.append(k) or f"t_{len(cards)}")
+    a, _ = stage(monkeypatch, prof, "demo-late")
+    explain(plugin, a)
+    plugin.ctx.commands["skill-review"]("evaluate")
+    assert _review_as(plugin, a, monkeypatch, review_round=1)["ok"] is True
+    assert "Every pending proposal is current" in plugin.ctx.commands["skill-review"]("evaluate")
+    b, _ = stage(monkeypatch, prof, "demo-late")  # same skill file, staged after the first review settled
+    explain(plugin, b)
+    out = plugin.ctx.commands["skill-review"]("evaluate")
+    assert f"{a}: re-evaluating" in out and f"overlaps {b} (staged after the last review)" in out
+    assert _state(root)["proposals"][f"coding:{a}"]["evaluate"]["round"] == 2
+    assert f"coding:{a}" in _state(root)["proposals"][f"coding:{b}"]["evaluate"]["peers"]
+
+
 def test_evaluate_retires_what_the_skill_already_has(plugin, hermes, monkeypatch):
     root, prof = hermes
     plugin.ctx.settings.update(review_first="default")

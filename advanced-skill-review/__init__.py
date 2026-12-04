@@ -747,8 +747,15 @@ def _needs_evaluation(root: Path, rec: dict, recs: list[dict], now: float,
     exp = store.load_explanation(root, rec["_key"]) or {}
     reviewed_at = exp.get("recorded_at") or rec.get("created_at") or 0
     reviewed_ns = exp.get("recorded_at_ns") if exp.get("recorded_at") else None
+    mine = _targets(rec)
+    overlapping = [o for o in recs if o is not rec and _targets(o) & mine]
     if last_eval and _reviewed_since(root, rec["_key"], last_eval):
-        return ["the skill changed after it was reviewed"] if _skill_changed_after(rec, reviewed_at, reviewed_ns) else []
+        # Settled until its skill changes or a proposal the reviewer did not see starts overlapping it.
+        # Rounds from before "peers" was recorded saw no list, so every current overlap counts as new.
+        seen = set(last_eval.get("peers") or [])
+        new = [o["id"] for o in overlapping if o["_key"] not in seen]
+        why = ["the skill changed after it was reviewed"] if _skill_changed_after(rec, reviewed_at, reviewed_ns) else []
+        return why + (["overlaps " + ", ".join(new) + " (staged after the last review)"] if new else [])
     why = []
     if not exp:
         why.append("never explained")
@@ -758,8 +765,7 @@ def _needs_evaluation(root: Path, rec: dict, recs: list[dict], now: float,
         why.append(f"staged {store._age(rec.get('created_at') or now)} ago")
     if _skill_changed_after(rec, reviewed_at, reviewed_ns):
         why.append("the skill changed after it was reviewed")
-    mine = _targets(rec)
-    others = [o["id"] for o in recs if o is not rec and _targets(o) & mine]
+    others = [o["id"] for o in overlapping]
     if others:
         why.append("overlaps " + ", ".join(others))
     return why
@@ -823,7 +829,7 @@ def _evaluate(root: Path, recs: list[dict]) -> list[str]:
             continue
         with store.locked_state(root) as state:
             state["proposals"][rec["_key"]]["evaluate"] = {"at": int(now), "round": rnd, "card": card,
-                                                         "why": reasons}
+                                                         "why": reasons, "peers": sorted(p["_key"] for p in peers)}
         store.log_event(root, key=rec["_key"], decision="evaluate", card=card, why=reasons)
         report.append(f"{rec['id']}: re-evaluating ({'; '.join(reasons)}), {card}.")
     return report
