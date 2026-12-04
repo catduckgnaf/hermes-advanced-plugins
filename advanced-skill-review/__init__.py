@@ -798,6 +798,11 @@ def _evaluate(root: Path, recs: list[dict]) -> list[str]:
             continue
         with store.locked_state(root) as state:
             last_eval = (state["proposals"].get(rec["_key"]) or {}).get("evaluate")
+        wait = float(_setting("review_wait_hours")) * 3600
+        if last_eval and now - last_eval["at"] < wait and not _reviewed_since(root, rec["_key"], last_eval):
+            report.append(f"{rec['id']}: review round {last_eval.get('round')} is still open "
+                          f"({last_eval.get('card')}); waiting for it.")
+            continue  # never restart an unanswered round: its answer would stop counting
         reasons = _needs_evaluation(root, rec, recs, now, last_eval)
         if not reasons:
             continue

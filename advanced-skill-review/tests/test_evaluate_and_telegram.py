@@ -202,3 +202,18 @@ def test_same_second_edit_after_review_counts(plugin, hermes, monkeypatch):
     before = reviewed_ns - 1_000
     os.utime(d / "SKILL.md", ns=(before, before))
     assert plugin._skill_changed_after(rec, reviewed_ns // 1_000_000_000, reviewed_ns) is False
+
+
+def test_evaluate_again_keeps_the_open_round(plugin, hermes, monkeypatch):
+    root, prof = hermes
+    plugin.ctx.settings.update(review_first="default", all_profiles=True)
+    cards = []
+    monkeypatch.setattr(plugin.actions, "review_card", lambda *a, **k: cards.append(k) or f"t_{len(cards)}")
+    a, _ = stage(monkeypatch, prof, "demo-again")
+    explain(plugin, a)
+    plugin.ctx.commands["skill-review"]("evaluate")
+    out = plugin.ctx.commands["skill-review"]("evaluate")
+    assert len(cards) == 1 and "review round 1 is still open (t_1)" in out
+    assert _review_as(plugin, a, monkeypatch, review_round=1)["ok"] is True  # round 1's answer still counts
+    _, asked = run_review(plugin, monkeypatch, [None])
+    assert asked  # released to the owner
