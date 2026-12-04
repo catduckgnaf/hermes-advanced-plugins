@@ -103,3 +103,21 @@ def test_a_second_approve_does_not_start_a_second_worker(plugin, hermes, monkeyp
     second = plugin._approve_in_background(root, rec)  # e.g. a Telegram button and /skill-review together
     assert "Applying in the background" in first and "already applying" in second
     assert len(started) == 1
+
+
+def test_apply_lock_is_shared_across_processes(plugin, hermes, monkeypatch):
+    import subprocess, sys, textwrap, time as _t
+    root, _ = hermes
+    lock = root / "plugin-data/advanced-skill-review/apply.lock"
+    holder = subprocess.Popen([sys.executable, "-c", textwrap.dedent(f"""
+        import fcntl, time, pathlib
+        p = pathlib.Path({str(lock)!r}); p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "a+") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX); print("held", flush=True); time.sleep(1.5)
+    """)], stdout=subprocess.PIPE, text=True)
+    assert holder.stdout.readline().strip() == "held"
+    start = _t.monotonic()
+    with plugin.store.apply_lock(root):  # another gateway is applying: wait for it
+        waited = _t.monotonic() - start
+    holder.wait()
+    assert waited > 0.8
