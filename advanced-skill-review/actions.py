@@ -73,13 +73,15 @@ def close_card(card: str, result: str, *, board: Optional[str]) -> bool:
         conn.close()
 
 
-def review_card(key: str, reviewer: str, title: str, body: str, *, board: Optional[str]) -> str:
-    """A normal (ready) card for the configured reviewer profile, before the owner is told."""
+def review_card(key: str, reviewer: str, title: str, body: str, *, board: Optional[str], round_: int = 0) -> str:
+    """A normal (ready) card for the configured reviewer profile, before the owner is told. ``round_`` > 0 is
+    a re-review requested by /skill-review evaluate; it gets its own card."""
     from hermes_cli import kanban_db as kb
     conn = _conn(board)
+    suffix = f":r{round_}" if round_ else ""
     try:
         return kb.create_task(conn, title=title[:200], body=body, assignee=reviewer, created_by=CREATED_BY,
-                              workspace_kind="scratch", idempotency_key=f"{CREATED_BY}:review:{key}")
+                              workspace_kind="scratch", idempotency_key=f"{CREATED_BY}:review:{key}{suffix}")
     finally:
         conn.close()
 
