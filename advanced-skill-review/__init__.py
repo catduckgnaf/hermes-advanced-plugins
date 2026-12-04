@@ -535,7 +535,7 @@ def _publish_now(root: Optional[Path] = None) -> list[str]:
 # --------------------------------------------------------------------------- /skill-review
 
 APPLYING_TTL = 1800  # an apply flagged longer than this is assumed dead (gateway restarted mid-apply)
-_apply_lock = threading.Lock()  # one apply at a time per process: git worktrees, pushes and syncs serialize
+_apply_lock = threading.Lock()  # in-process; store.apply_lock serializes across gateways
 _spawn_apply = lambda fn: threading.Thread(target=fn, name="advanced-skill-review-apply", daemon=True).start()  # noqa: E731
 
 
@@ -575,7 +575,7 @@ def _approve_in_background(root: Path, rec: dict) -> str:
         ent["applying"] = now
 
     def run() -> None:
-        with _apply_lock:
+        with _apply_lock, store.apply_lock(root):
             try:
                 ok, out = _decide(root, rec, "approve")
             except Exception as exc:

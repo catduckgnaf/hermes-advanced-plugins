@@ -116,6 +116,18 @@ def log_event(root: Path, **event: Any) -> None:
 
 
 @contextmanager
+def apply_lock(root: Path) -> Iterator[None]:
+    """One approve/reject apply at a time across every gateway and thread on this host (blocking): the
+    applies share the skills repo's worktrees, pushes and syncs. Released when the holder exits or dies."""
+    d = data_dir(root)
+    d.mkdir(parents=True, exist_ok=True)
+    with open(d / "apply.lock", "a+") as lock:
+        if fcntl:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+@contextmanager
 def locked_state(root: Path, *, wait: bool = True) -> Iterator[dict]:
     """Yield ``state.json`` (``{"_doc", "proposals": {key: entry}}``) under an exclusive file lock and
     save it afterwards. With ``wait=False`` raises BlockingIOError when another process holds it
