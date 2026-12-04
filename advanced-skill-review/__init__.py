@@ -849,7 +849,8 @@ def _command(raw_args: str = "", **_: Any) -> str:
     arg = (raw_args or "").strip()
     recs = _proposals(root)
     evaluated = []
-    if arg == "evaluate" or _flag(_setting("evaluate_first")):
+    # list stays read-only: evaluate_first never retires proposals or opens cards from it.
+    if arg == "evaluate" or (arg != "list" and _flag(_setting("evaluate_first"))):
         busy0 = _applying(root)
         targets = [r for r in recs if r["_key"] not in busy0]
         if arg not in ("", "list", "evaluate"):  # /skill-review <id>: check that one (and what overlaps it)

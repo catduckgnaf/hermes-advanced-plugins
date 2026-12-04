@@ -189,6 +189,19 @@ def test_evaluate_first_covers_a_single_id(plugin, hermes, monkeypatch):
     assert "evaluate" not in _state(root)["proposals"].get(f"coding:{b}", {})
 
 
+def test_evaluate_first_leaves_list_read_only(plugin, hermes, monkeypatch):
+    root, prof = hermes
+    plugin.ctx.settings.update(review_first="default", evaluate_first=True)
+    cards = []
+    monkeypatch.setattr(plugin.actions, "review_card", lambda *a, **k: cards.append(k) or "t_list")
+    a, _ = stage(monkeypatch, prof, "demo-list")
+    explain(plugin, a)
+    out = plugin.ctx.commands["skill-review"]("list")
+    assert a in out and "re-evaluating" not in out
+    assert not cards  # no review card from a list
+    assert "evaluate" not in _state(root)["proposals"].get(f"coding:{a}", {})
+
+
 def test_same_second_edit_after_review_counts(plugin, hermes, monkeypatch):
     root, prof = hermes
     d = prof / "skills" / "demo-ns"
