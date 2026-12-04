@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -200,7 +201,25 @@ def has_work(state: dict) -> bool:
 
 # --------------------------------------------------------------------------- the work
 
-def publish_copy(root: Path, repo: Path, cfg: dict, key: str, item: dict, why: str = "") -> dict:
+def pr_title(name: str, exp: Any, summary: str) -> str:
+    """A readable PR/commit title: the skill and what changes, in the agent's words. Core's summary
+    ("batch(17 ops: patch, patch, ...)") lists operations, not changes, so it is only a last resort."""
+    text = ""
+    if isinstance(exp, dict):
+        text = " ".join(str(exp.get("changes") or "").split())
+    if not text:
+        s = " ".join(str(summary or "").split())
+        text = "" if re.match(r"^(batch\(|patch |edit |write_file |create )", s) else s
+    text = text or "approved skill change"
+    title = f"{name}: {text}"
+    if len(title) <= 72:
+        return title.rstrip(".")
+    cut = title[:72]
+    end = max(cut.rfind(". "), cut.rfind("; "), cut.rfind(", "))
+    return (cut[:end] if end > 30 else cut.rsplit(" ", 1)[0]).rstrip(".,;") + "…"
+
+
+def publish_copy(root: Path, repo: Path, cfg: dict, key: str, item: dict, why: Any = "") -> dict:
     """Open a PR carrying the managed copy *key* to the repo. Returns the fields to merge into the item."""
     rec = _copies(root).get(key)
     if rec is None:
@@ -236,10 +255,13 @@ def publish_copy(root: Path, repo: Path, cfg: dict, key: str, item: dict, why: s
         if not git(wt, "status", "--porcelain", "--", str(rel)):
             return {"status": "merged", "note": "already on main", "merged_at": int(time.time())}
         profile = key.split("|", 1)[0]
-        title = f"{name}: {item.get('summary') or 'approved skill proposal'}"[:120]
+        exp = why if isinstance(why, dict) else {"why": why}
+        title = pr_title(name, exp, str(item.get("summary") or ""))
+        reason = " ".join(str(exp.get("why") or "").split())
         body = (f"Approved skill proposal `{item.get('pending_id') or '?'}` from profile `{profile}` "
                 f"({item.get('via') or 'approve'}), published from its managed copy `{key}`.\n\n"
-                + (f"Why: {why}\n\n" if why else "")
+                + (f"Changes: {' '.join(str(exp['changes']).split())}\n\n" if exp.get("changes") else "")
+                + (f"Why: {reason}\n\n" if reason else "")
                 + "Opened by the advanced-skill-review plugin. CI runs and the repo's automerge lands it; "
                   "skills_sync then adopts it in every profile that holds this skill.")
         git(wt, "commit", "--quiet", "-m", f"{title}\n\n{body}")

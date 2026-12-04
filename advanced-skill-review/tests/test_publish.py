@@ -254,3 +254,17 @@ def test_pr_left_by_an_interrupted_run_is_reused(plugin, fleet, monkeypatch):
     assert item["status"] == "pr_open" and item["pr"].endswith("/pull/7"), item
     plugin._publish_now(root)
     assert items(plugin, root)["coding|devops/demo-skill"]["status"] == "adopted"
+
+
+def test_pr_title_says_what_changes_not_the_op_list():
+    import importlib.util, sys
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("asr_publish_t", Path(__file__).resolve().parent.parent / "publish.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    ops = "batch(17 ops: patch, patch, patch, patch, patch, patch, patch, patch, write_file, patch) on pdf, xlsx"
+    t = mod.pr_title("xlsx", {"changes": "Recalc writes a -Recalculated copy and fails when LibreOffice cannot convert."}, ops)
+    assert t.startswith("xlsx: Recalc writes") and "patch, patch" not in t and len(t) <= 73
+    assert mod.pr_title("xlsx", {}, ops) == "xlsx: approved skill change"
+    assert mod.pr_title("docx", None, "Add a Markdown input mode") == "docx: Add a Markdown input mode"

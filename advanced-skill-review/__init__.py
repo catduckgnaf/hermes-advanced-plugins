@@ -534,7 +534,7 @@ def _publish_now(root: Optional[Path] = None) -> list[str]:
         with store.locked_state(root) as state:
             if not publish.has_work(state):
                 return []
-        why = lambda key: ((store.load_explanation(root, key) or {}).get("why") or "")  # noqa: E731
+        why = lambda key: (store.load_explanation(root, key) or {})  # noqa: E731
         messages = publish.run(root, cfg, store.data_dir(root), store.locked_state, explain=why)
     except BlockingIOError:
         return []  # another process is publishing
