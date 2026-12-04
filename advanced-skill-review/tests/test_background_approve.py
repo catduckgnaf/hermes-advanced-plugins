@@ -90,3 +90,16 @@ def test_owner_card_is_short_and_explains_revise(plugin, hermes, monkeypatch):
     assert "Option 1" not in question and "Recommended:" not in question and "What: " not in question
     assert "Revise = send it back" in question
     assert all(len(line) <= 260 for line in question.splitlines())
+
+
+def test_a_second_approve_does_not_start_a_second_worker(plugin, hermes, monkeypatch):
+    root, prof = hermes
+    a, _ = stage(monkeypatch, prof, "demo-twice")
+    explain(plugin, a)
+    started = []
+    monkeypatch.setattr(plugin, "_spawn_apply", started.append)
+    rec = plugin.store.find(root, a, profile="coding")
+    first = plugin._approve_in_background(root, rec)
+    second = plugin._approve_in_background(root, rec)  # e.g. a Telegram button and /skill-review together
+    assert "Applying in the background" in first and "already applying" in second
+    assert len(started) == 1
