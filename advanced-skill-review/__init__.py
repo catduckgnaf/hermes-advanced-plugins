@@ -599,9 +599,14 @@ def _approve_failed(root: Path, rec: dict, out: str) -> None:
 def _approve_in_background(root: Path, rec: dict) -> str:
     """Approve without making the owner wait for the commit, push and fleet sync. The proposal is
     flagged so /skill-review and the scan leave it alone until the apply finishes."""
+    now = int(time.time())
     with store.locked_state(root) as state:
-        ent = state["proposals"].setdefault(rec["_key"], {"first_seen": int(time.time()), "home": rec["_home"]})
-        ent["applying"] = int(time.time())
+        ent = state["proposals"].setdefault(rec["_key"], {"first_seen": now, "home": rec["_home"]})
+        if ent.get("resolved"):
+            return f"{rec['id']}: already decided."
+        if now - (ent.get("applying") or 0) < APPLYING_TTL:  # another request already claimed it
+            return f"{rec['id']}: already applying in the background."
+        ent["applying"] = now
 
     def run() -> None:
         with _apply_lock:
