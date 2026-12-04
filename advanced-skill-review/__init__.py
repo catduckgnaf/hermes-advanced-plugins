@@ -609,7 +609,7 @@ def _approve_in_background(root: Path, rec: dict) -> str:
         ent["applying"] = now
 
     def run() -> None:
-        with _apply_lock, store.apply_lock(root):
+        with _apply_lock:  # _decide takes store.apply_lock (cross-gateway)
             try:
                 ok, out = _decide(root, rec, "approve")
             except Exception as exc:
@@ -628,9 +628,12 @@ def _approve_in_background(root: Path, rec: dict) -> str:
 
 
 def _decide(root: Path, rec: dict, action: str, result_note: str = "") -> tuple[bool, str]:
+    """Every approve or reject goes through here, under the cross-gateway apply lock: applies share the
+    skills repo's worktrees, pushes and syncs."""
     try:
-        ok, out = actions.apply_decision(root, rec["_profile"], Path(rec["_home"]), action, rec["id"],
-                                         _setting("apply_script") or None)
+        with store.apply_lock(root):
+            ok, out = actions.apply_decision(root, rec["_profile"], Path(rec["_home"]), action, rec["id"],
+                                             _setting("apply_script") or None)
     except Exception as exc:
         ok, out = False, f"{type(exc).__name__}: {exc}"
     store.log_event(root, key=rec["_key"], decision=action, ok=ok, output=out[:500])
