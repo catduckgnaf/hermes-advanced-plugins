@@ -111,12 +111,12 @@ def test_failed_approve_on_moved_skill_sends_it_back(plugin, hermes, monkeypatch
     from hermes_cli.plugin_choices import bind_asker
     with bind_asker(lambda q, labels: next(l for l in labels if l.lower().startswith("approve"))):
         out = plugin.ctx.commands["skill-review"]("")
-    assert "no longer fits the live skill" in out and "sent back for revision" in out
+    assert "Applying in the background" in out  # the stale failure is found by the background apply
     assert state(root)["proposals"][f"coding:{pid}"]["revision"]["stale"]
 
 
 def test_send_back_choice_when_there_is_room(plugin):
     labels = [c["label"] for c in plugin._choices({"options": [], "recommendation": "approve"})]
     assert labels == ["Approve (recommended)", "Reject", "Send back to improve", "Skip for now"]
-    labels = [c["label"] for c in plugin._choices({"options": ["Approve without step 3"], "recommendation": "approve"})]
-    assert labels == ["Approve (recommended)", "Reject", "Revise: Approve without step 3", "Skip for now"]
+    labels = [c["label"] for c in plugin._choices({"options": ["Drop step 3"], "recommendation": "approve"})]
+    assert labels == ["Approve (recommended)", "Reject", "Revise: Drop step 3", "Skip for now"]

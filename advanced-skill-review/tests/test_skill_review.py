@@ -74,10 +74,10 @@ def test_explain_writes_outside_pending_and_validates(plugin, hermes, monkeypatc
     pid, _ = stage(monkeypatch, prof, "demo-b")
     assert explain(plugin, "nope")["ok"] is False
     assert explain(plugin, pid, recommendation="option_2", options=["Only one"])["ok"] is False
-    res = explain(plugin, pid, options=["Approve without the reboot step"], recommendation="option_1")
+    res = explain(plugin, pid, options=["Drop the reboot step"], recommendation="option_1")
     assert res["ok"] and res["profile"] == "coding"
     saved = root / "plugin-data" / "advanced-skill-review" / "explanations" / f"coding-{pid}.json"
-    assert json.loads(saved.read_text())["options"] == ["Approve without the reboot step"]
+    assert json.loads(saved.read_text())["options"] == ["Drop the reboot step"]
     assert sorted(p.name for p in (prof / "pending" / "skills").iterdir()) == [f"{pid}.json"]
 
 
@@ -152,11 +152,11 @@ def test_review_approve_and_reject_through_core(plugin, hermes, monkeypatch, sen
     a, _ = stage(monkeypatch, prof, "demo-f")
     b, _ = stage(monkeypatch, root, "demo-g")
     plugin.ctx.settings["all_profiles"] = True
-    explain(plugin, a, options=["Approve without the reboot step"])
+    explain(plugin, a, options=["Drop the reboot step"])
     plugin.scan(root)
     out, asked = run_review(plugin, monkeypatch, ["approve", "reject"])
     assert f"{a}: approved." in out and f"{b}: rejected." in out
-    assert asked[0][1][0] == "Approve (recommended)" and "Revise: Approve without the reboot step" in asked[0][1]
+    assert asked[0][1][0] == "Approve (recommended)" and "Revise: Drop the reboot step" in asked[0][1]
     assert any(p.parent.name == "demo-f" for p in (prof / "skills").rglob("SKILL.md"))
     assert not list((prof / "pending" / "skills").glob("*.json")) and not list((root / "pending" / "skills").glob("*.json"))
     state = json.loads((root / "plugin-data/advanced-skill-review/state.json").read_text())
@@ -217,8 +217,11 @@ def test_apply_failure_is_reported_not_raised(plugin, hermes, monkeypatch):
     root, prof = hermes
     stage(monkeypatch, prof, "demo-n")
     monkeypatch.setattr(plugin.actions, "apply_decision", lambda *a, **k: (_ for _ in ()).throw(ImportError("moved")))
+    told = []
+    monkeypatch.setattr(plugin.asker, "ask", lambda root, key, **kw: told.append(kw) or (True, "spooled"))
     out, _ = run_review(plugin, monkeypatch, ["approve"])
-    assert "approve failed: ImportError: moved" in out
+    assert "Applying in the background" in out  # the owner is not kept waiting
+    assert told and "ImportError: moved" in told[0]["text"]  # the failure is reported afterwards
 
 
 def test_tick_is_rate_limited_and_skips_dry_run(plugin, monkeypatch):

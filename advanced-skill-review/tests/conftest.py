@@ -80,5 +80,6 @@ def plugin(hermes):
     ctx.profile_name = "coding"
     mod.register(ctx)
     mod.ctx = ctx
+    mod._spawn_apply = lambda fn: fn()  # background approvals run inline in tests
     yield mod
     sys.modules.pop(spec.name, None)
