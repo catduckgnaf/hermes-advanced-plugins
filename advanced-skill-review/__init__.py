@@ -829,9 +829,14 @@ def _command(raw_args: str = "", **_: Any) -> str:
     arg = (raw_args or "").strip()
     recs = _proposals(root)
     evaluated = []
-    if arg == "evaluate" or (arg in ("", "list") and _flag(_setting("evaluate_first"))):
+    if arg == "evaluate" or _flag(_setting("evaluate_first")):
         busy0 = _applying(root)
-        evaluated = _evaluate(root, [r for r in recs if r["_key"] not in busy0])
+        targets = [r for r in recs if r["_key"] not in busy0]
+        if arg not in ("", "list", "evaluate"):  # /skill-review <id>: check that one (and what overlaps it)
+            mine = [r for r in targets if arg in (r["id"], r["_key"])]
+            touched = set().union(*(_targets(r) for r in mine)) if mine else set()
+            targets = [r for r in targets if r in mine or _targets(r) & touched]
+        evaluated = _evaluate(root, targets)
         recs = _proposals(root)  # retired ones are gone
         if arg == "evaluate":
             held_now = _held(root)

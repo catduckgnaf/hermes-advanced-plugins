@@ -169,3 +169,17 @@ def test_evaluate_first_setting_runs_before_asking(plugin, hermes, monkeypatch):
     out, asked = run_review(plugin, monkeypatch, ["approve"])
     assert not asked and "re-evaluating" in out
     assert _state(root)["proposals"][f"coding:{a}"]["evaluate"]["card"] == "t_ev"
+
+
+def test_evaluate_first_covers_a_single_id(plugin, hermes, monkeypatch):
+    root, prof = hermes
+    plugin.ctx.settings.update(review_first="default", evaluate_first=True)
+    monkeypatch.setattr(plugin.actions, "review_card", lambda *a, **k: "t_one")
+    a, _ = stage(monkeypatch, prof, "demo-one")
+    b, _ = stage(monkeypatch, prof, "demo-other")
+    explain(plugin, a)
+    explain(plugin, b)
+    out, asked = run_review(plugin, monkeypatch, ["approve"], arg=a)
+    assert not asked and f"{a}: re-evaluating" in out  # /skill-review <id> is not a way around evaluate
+    assert b not in out  # only the named proposal (and anything overlapping it) is evaluated
+    assert "evaluate" not in _state(root)["proposals"].get(f"coding:{b}", {})

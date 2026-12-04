@@ -66,7 +66,7 @@ Existing installs that relied on `scripts/skill-proposal-act.sh` must set `apply
 | `review_first` | empty (off) | a profile that reviews every proposal before you hear about it, e.g. `default`. It gets a normal review card, checks the diff, and records its review with `skill_proposal_explain`; it never approves or rejects. You are notified once it has reviewed, with its review as the explanation. |
 | `review_wait_hours` | `24` | with `review_first`: notify you anyway after this long, marked "not reviewed in time" |
 | `telegram` | `true` | master switch. `false` sends nothing to Telegram from this plugin: no proposal asks, no failure notices, no publish notices. Asks already sent lose their buttons on the next scan, so none are left stale there; decide in `/skill-review` (and the Kanban card, if `kanban_card` is on). Failures still go to the plugin log. |
-| `evaluate_first` | `false` | run `/skill-review evaluate` automatically at the start of every `/skill-review`, so you are only asked about proposals that are current and reviewed. Needs `review_first`. |
+| `evaluate_first` | `false` | run `/skill-review evaluate` automatically at the start of every `/skill-review` (for `/skill-review <id>`, that proposal and any overlapping it), so you are only asked about proposals that are current and reviewed. Needs `review_first`. |
 | `evaluate_after_hours` | `24` | `evaluate` re-reviews a proposal whose last review is older than this |
 | `publish` | `auto` | `auto` = publish approved managed-copy changes when `<root>/state/skills-sync.json` and a git `publish_repo` exist; `off` = never |
 | `publish_repo` | `skills-repo` | the skills checkout, relative to the root home or absolute |
