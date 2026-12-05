@@ -471,8 +471,11 @@ def _telegram_factory(native: Any, adapter: Any) -> None:
 
 # --------------------------------------------------------------------------- /clarify-review
 
-def review(raw_args: str = "", **_: Any) -> str:
-    """Walk open questions; ``/clarify-review revise KEY text`` stores a revision directly."""
+def review(raw_args: str = "", source: Any = None, **_: Any) -> str:
+    """Walk open questions; ``/clarify-review revise KEY text`` stores a revision directly. From a
+    messaging chat only ``owner_ids`` may run it, like the buttons; the local CLI and TUI pass no source."""
+    if source is not None and not core.is_owner(getattr(source, "user_id", None), owners()):
+        return "Only the owner can review Advanced Clarify questions (plugin setting owner_ids)."
     st, done, asked = store(), 0, []
     try:
         books = runbooks()

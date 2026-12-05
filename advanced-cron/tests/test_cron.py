@@ -229,6 +229,18 @@ def test_cron_review_acts_and_lists(plugin, failing):
     assert "cannot ask" in plugin.review("")
 
 
+def test_cron_review_from_a_chat_needs_owner_ids(plugin, failing):
+    from types import SimpleNamespace
+    plugin.ctx.answers = ["ack"]
+    stranger, owner = SimpleNamespace(user_id="222"), SimpleNamespace(user_id=111)
+    assert plugin.review("", source=stranger).startswith("Only the owner")  # empty owner_ids refuses chats
+    plugin.ctx.settings["owner_ids"] = ["111"]
+    for args in ("", "list"):
+        assert plugin.review(args, source=stranger).startswith("Only the owner")
+    assert not plugin.ctx.questions and not plugin.runner.named("cron", "incidents", "ack")
+    assert "Acknowledged" in plugin.review("", source=owner)
+
+
 # --------------------------------------------------------------------------- Bot Chat delivery
 
 DIGEST = {"id": "626d75d9509a", "name": "Inbox daily digest", "deliver": "bot-chat:office",

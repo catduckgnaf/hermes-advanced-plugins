@@ -1,10 +1,8 @@
 import json
 import sys
-from types import ModuleType
 
 
 def test_scan_delivers_with_each_proposal_owners_profile(plugin, hermes, monkeypatch):
-    from hermes_constants import get_hermes_home
     root, profile = hermes
     homes = ((root, 'first', '111'), (profile, 'second', '222'))
     for home, pid, owner in homes:
@@ -14,21 +12,15 @@ def test_scan_delivers_with_each_proposal_owners_profile(plugin, hermes, monkeyp
         (home / 'config.yaml').write_text(
             f'platforms:\n  telegram:\n    extra:\n      allow_from: ["{owner}"]\n')
     plugin.ctx.settings.update(all_profiles=True, kanban_card=False, explain_wait_minutes=0)
-    # The adapter receives targets selected from each synthetic profile's owner allowlist.
-    yaml = ModuleType('yaml')
-    yaml.safe_load = lambda text: {'platforms': {'telegram': {'extra': {
-        'allow_from': ['111' if '111' in text else '222']}}}}
-    monkeypatch.setitem(sys.modules, 'yaml', yaml)
+    # No PyYAML: each owner comes from core's hermes_yaml; each send goes out as its owning profile.
+    monkeypatch.setitem(sys.modules, 'yaml', None)
     observed = []
-    outbound = ModuleType('gateway.outbound.send')
-    def fake_send(args):
-        observed.append((get_hermes_home(), args['target'], args['message']))
-        return json.dumps({'success': True})
-    outbound.send_message_tool = fake_send
-    monkeypatch.setitem(sys.modules, 'gateway.outbound.send', outbound)
+    monkeypatch.setattr(plugin.actions, 'run', lambda *argv, **_: observed.append(argv) or (True, ''))
     plugin.scan(root)
-    assert {(str(home), target, 'from default' in text, 'from coding' in text)
-            for home, target, text in observed} == {
-        (str(root), 'telegram:111', True, False),
-        (str(profile), 'telegram:222', False, True),
+    assert {(argv[1], argv[4], 'from default' in argv[-1], 'from coding' in argv[-1])
+            for argv in observed} == {
+        ('default', 'telegram:111', True, False),
+        (profile.name, 'telegram:222', False, True),
     }
+    assert all(argv[0] == '-p' and argv[2:4] == ('send', '-t') and argv[5:7] == ('-q', '--')
+               for argv in observed)

@@ -36,7 +36,7 @@ log = logging.getLogger("advanced-cron")
 PLUGIN = "advanced-cron"
 DEFAULTS = {"notify": "auto", "telegram_target": "telegram", "bot_chat_output": "off",
             "redirect_to": "telegram", "poll_seconds": 60, "max_age_days": 14, "notify_recovered": True,
-            "halt_as_failure": True, "profiles": []}
+            "halt_as_failure": True, "profiles": [], "owner_ids": []}
 ANSWERS = {"Rerun": "rerun", "Fix": "fix"}
 CARD_ID = re.compile(r"\bt_[0-9a-f]{6,}\b")
 IDLE_CARD = ("todo", "triage", "ready", "blocked", "scheduled")
@@ -439,7 +439,25 @@ def listing(root: Path) -> str:
     return "\n".join(lines) or "No open cron incidents."
 
 
-def review(raw_args: str = "", **_: Any) -> str:
+def owners() -> set:
+    """Telegram user ids from the ``owner_ids`` setting (list or comma string)."""
+    value = _setting("owner_ids")
+    ids = value if isinstance(value, (list, tuple, set)) else str(value or "").split(",")
+    return {str(x).strip() for x in ids if str(x).strip()}
+
+
+def is_owner(source: Any) -> bool:
+    """The local CLI and TUI pass no source and may always review; a messaging sender must be listed in
+    ``owner_ids``. An empty or ``*`` list refuses every chat, like Advanced Clarify's buttons."""
+    if source is None:
+        return True
+    ids = owners()
+    return bool(ids) and "*" not in ids and str(getattr(source, "user_id", None)) in ids
+
+
+def review(raw_args: str = "", source: Any = None, **_: Any) -> str:
+    if not is_owner(source):
+        return "Only the owner can review cron incidents from a chat (plugin setting owner_ids)."
     root = core.root_home()
     items = open_incidents(root)
     if not items:
