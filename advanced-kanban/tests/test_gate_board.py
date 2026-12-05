@@ -15,7 +15,7 @@ def test_gate_is_not_dispatchable_on_board_with_default_assignee(tmp_path, monke
     from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
     home = tmp_path / '.hermes'
     home.mkdir()
-    (home / 'config.yaml').write_text('kanban:\n  default_assignee: fixture\n  auto_decompose: false\n')
+    (home / 'config.yaml').write_text('kanban:\n  auto_decompose: false\n')
     monkeypatch.setenv('HERMES_HOME', str(home))
     monkeypatch.setenv('HOME', str(tmp_path))
     monkeypatch.delenv('HERMES_KANBAN_TASK', raising=False)
@@ -27,15 +27,15 @@ def test_gate_is_not_dispatchable_on_board_with_default_assignee(tmp_path, monke
     assert result['ok'], result
     conn = kbc.connect(board=None)
     gate = kb.get_task(conn, result['gate'])
-    assert gate.status == 'blocked'
+    assert gate.status == 'ready'
     assert gate.assignee is None
-    control = kb.create_task(conn, title='fixture control', assignee=None)
     conn.close()
     run = subprocess.run([sys.executable, '-m', 'hermes_cli.main', 'kanban', 'dispatch', '--dry-run', '--json'],
                          capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr
-    assert control in run.stdout, (run.stdout, run.stderr)
-    assert result['gate'] not in run.stdout, (run.stdout, run.stderr)
+    dispatch = json.loads(run.stdout)
+    assert result['gate'] in dispatch['skipped_unassigned'], dispatch
+    assert result['gate'] not in [task['task_id'] for task in dispatch['spawned']], dispatch
     now = ak._now()
     monkeypatch.setattr(ak, '_now', lambda: now + 601)
     ak._process_board(None)

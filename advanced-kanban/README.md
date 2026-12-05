@@ -8,7 +8,7 @@ Simple on purpose: one tool, one hook, and it does one thing well. Waits become 
 
 A worker that must wait on CI, a PR review, a merge or a time calls `kanban_wait_then`. That creates:
 
-- `WAIT: <what>`: an unassigned gate card the dispatcher never runs, and
+- `WAIT: <what>`: a Ready, unassigned gate card the dispatcher never runs, and
 - a follow-up card (same assignee, workspace, skills and model as the current card) whose parents are the current card and the gate.
 
 The worker completes its own card normally. On each dispatcher tick in the gateway, the plugin checks open gates (GitHub at most every 2 minutes per gate, read-only `gh`) and completes a gate when its condition is met or its deadline passes, writing the outcome (check results, review text, merge state, timeout) as the gate's result. Stock Kanban promotes the follow-up on the next tick, and its worker sees the outcome under "Parent task results".
