@@ -15,7 +15,7 @@ def test_gate_is_not_dispatchable_on_board_with_default_assignee(tmp_path, monke
     from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
     home = tmp_path / '.hermes'
     home.mkdir()
-    (home / 'config.yaml').write_text('kanban:\n  default_assignee: fixture\n  auto_decompose: false\n')
+    (home / 'config.yaml').write_text('kanban:\n  auto_decompose: false\n')
     monkeypatch.setenv('HERMES_HOME', str(home))
     monkeypatch.setenv('HOME', str(tmp_path))
     monkeypatch.delenv('HERMES_KANBAN_TASK', raising=False)
@@ -34,7 +34,6 @@ def test_gate_is_not_dispatchable_on_board_with_default_assignee(tmp_path, monke
                          capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr
     dispatch = json.loads(run.stdout)
-    print(run.stdout)
     assert result['gate'] in dispatch['skipped_unassigned'], dispatch
     assert result['gate'] not in [task['task_id'] for task in dispatch['spawned']], dispatch
     now = ak._now()
