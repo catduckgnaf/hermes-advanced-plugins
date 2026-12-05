@@ -16,6 +16,7 @@ class FakeBoard:
         self.tasks = {"card-1": SimpleNamespace(id="card-1", title="PR", body="", assignee="coding",
                                                 created_by="coding", status="running")}
         self.comments = []
+        self.assigned = []
         self.created = 0
 
     def get_task(self, conn, task_id):
@@ -44,10 +45,16 @@ class FakeBoard:
         self.tasks[task_id].status = "archived"
         return True
 
+    def assign_task(self, conn, task_id, profile):
+        self.assigned.append((task_id, self.tasks[task_id].assignee, profile, self.tasks[task_id].status))
+        self.tasks[task_id].assignee = profile
+        return True
+
 
 def install_fake_core(monkeypatch, board):
     kb = ModuleType("kanban_db")
-    for name in ("get_task", "create_task", "schedule_task", "add_comment", "unblock_task", "archive_task"):
+    for name in ("get_task", "create_task", "schedule_task", "add_comment", "unblock_task", "archive_task",
+                 "assign_task"):
         setattr(kb, name, getattr(board, name))
     kbc = ModuleType("kanban_db_connect")
     kbc.connect = lambda board=None: SimpleNamespace(close=lambda: None)
@@ -209,3 +216,40 @@ def test_waits_work_without_fcntl(monkeypatch, tmp_path):
     monkeypatch.setattr(ak, "fcntl", None)  # Windows has no fcntl; the plugin must still load and record waits
     path = make_wait(monkeypatch, tmp_path, FakeBoard())
     assert json.loads(path.read_text())["waits"][0]["task_id"] == "card-1"
+
+
+def test_release_survives_cores_active_pr_guard(monkeypatch, tmp_path):
+    """The worker posted its PR link before waiting. Core holds a Ready card for 24 hours after a
+    comment with a PR URL unless a handoff follows it, so the release must (1) carry no PR URL itself
+    and (2) record a handoff back to the same profile while the card is still Scheduled."""
+    monkeypatch.setattr(ak, "_last_gate_poll", {})
+    board = FakeBoard()
+    install_fake_core(monkeypatch, board)
+    path = tmp_path / "plugin-data" / "advanced-kanban" / "waits.json"
+    monkeypatch.setattr(ak, "_waits_path", lambda: path)
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "card-1")
+    assert json.loads(ak._wait_then({"wait_for": "review", "repo": "owner/repo", "pr": 7,
+                                     "then": "Address https://github.com/owner/repo/pull/7 review",
+                                     "deadline_hours": 1}))["ok"]
+    monkeypatch.setattr(ak, "_check", lambda spec: "owner/repo#7 review: APPROVED. https://github.com/owner/repo/pull/7")
+    ak._process_waits(None)
+    [(_, _, body)] = board.comments
+    assert "github.com" not in body and "owner/repo#7" in body
+    assert board.assigned == [("card-1", "coding", None, "scheduled"), ("card-1", None, "coding", "scheduled")]
+    assert board.tasks["card-1"].status == "ready" and board.tasks["card-1"].assignee == "coding"
+
+
+def test_release_still_happens_when_the_handoff_fails(monkeypatch, tmp_path):
+    monkeypatch.setattr(ak, "_last_gate_poll", {})
+    board = FakeBoard()
+    path = make_wait(monkeypatch, tmp_path, board)
+
+    def refuse(conn, task_id, profile):
+        raise RuntimeError("cannot reassign")
+
+    board.assign_task = refuse
+    install_fake_core(monkeypatch, board)
+    monkeypatch.setattr(ak, "_check", lambda spec: "CI green")
+    ak._process_waits(None)
+    assert board.tasks["card-1"].status == "ready"
+    assert json.loads(path.read_text())["waits"] == []

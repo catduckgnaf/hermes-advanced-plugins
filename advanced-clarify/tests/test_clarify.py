@@ -276,8 +276,48 @@ def test_tool_in_kanban_worker_and_followup(env, monkeypatch):
     acl.handle_tap(f"acl:{row['nonce']}:o0", 111)
     assert st.get(out["key"])["kanban"] == "pending"
     acl.housekeeping(st, {})
-    assert [c[3] for c in calls] == ["comment", "unblock"] and calls[0][:3] == ("kanban", "--board", "ops")
+    assert [c[3] for c in calls] == ["comment", "show", "unblock"] and calls[0][:3] == ("kanban", "--board", "ops")
     assert "CF" in calls[0][-1] and st.get(out["key"])["kanban"] == "done"
+
+
+@pytest.mark.parametrize("status, unblocks, after", [
+    ("blocked", True, "done"),
+    ("scheduled", False, "done"),    # an Advanced Kanban wait owns the card: never release it early
+    ("done", False, "done"),
+    ("running", False, "commented"),  # the worker may still block on the question: retry later
+    ("ready", False, "commented"),
+])
+def test_followup_unblocks_only_a_card_still_blocked(env, monkeypatch, status, unblocks, after):
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_42")
+    out = json.loads(acl._tool({"question": "Which DNS?", "options": [{"label": "CF"}]}))
+    st = acl.store()
+    st.ingest_spool(env)
+    row = st.get(out["key"])
+    calls = []
+
+    def fake(*args, **kw):
+        calls.append(args)
+        if args[1] == "show":
+            return True, json.dumps({"task": {"id": "t_42", "status": status}})
+        return True, ""
+
+    monkeypatch.setattr(acl, "_hermes", fake)
+    acl.handle_tap(f"acl:{row['nonce']}:o0", 111)
+    acl.housekeeping(st, {})
+    assert ("unblock" in [c[1] for c in calls]) is unblocks
+    assert st.get(out["key"])["kanban"] == after
+
+
+def test_followup_stops_for_a_deleted_card(env, monkeypatch):
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_42")
+    out = json.loads(acl._tool({"question": "Which DNS?", "options": [{"label": "CF"}]}))
+    st = acl.store()
+    st.ingest_spool(env)
+    row = st.get(out["key"])
+    monkeypatch.setattr(acl, "_hermes", lambda *a, **k: (False, "no such task: t_42") if a[1] == "show" else (True, ""))
+    acl.handle_tap(f"acl:{row['nonce']}:o0", 111)
+    acl.housekeeping(st, {})
+    assert st.get(out["key"])["kanban"] == "done"
 
 
 def _cli(argv):
