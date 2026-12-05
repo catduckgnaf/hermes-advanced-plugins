@@ -4,32 +4,29 @@
 
 Part of [Advanced plugins by catduckgnaf](../README.md).
 
-Simple on purpose: one tool, one hook, and it does one thing well. Waits become dependencies, so no Kanban card ever parks or needs waking.
+Simple on purpose: one tool and one hook. A worker wait schedules the current card; it does not create a gate or a follow-up card.
 
-A worker that must wait on CI, a PR review, a merge or a time calls `kanban_wait_then`. That creates:
+A worker that must wait on CI, a PR review, a merge or a time calls `kanban_wait_then`. The plugin records the condition, deadline, card ID and `then` instructions atomically under `<root home>/plugin-data/advanced-kanban/waits.json`, then parks that same card in Scheduled. On each gateway dispatcher tick it checks the condition using `gh` and existing `_check_*` logic. When met or timed out, it comments with the outcome and `then` instructions, unblocks that card back to Ready, and removes the wait record. The next worker reads the comment and continues the same card. Repeated waits on that card do not create more cards.
 
-- `WAIT: <what>`: a Ready, unassigned gate card the dispatcher never runs, and
-- a follow-up card (same assignee, workspace, skills and model as the current card) whose parents are the current card and the gate.
-
-The worker completes its own card normally. On each dispatcher tick in the gateway, the plugin checks open gates (GitHub at most every 2 minutes per gate, read-only `gh`) and completes a gate when its condition is met or its deadline passes, writing the outcome (check results, review text, merge state, timeout) as the gate's result. Stock Kanban promotes the follow-up on the next tick, and its worker sees the outcome under "Parent task results".
+A chat caller has no current card, so it must pass `assignee`; the plugin creates exactly one continuation card and schedules it in the same way.
 
 | `wait_for` | Closes when | Default deadline |
 | --- | --- | --- |
 | `ci` | every check run and status on the SHA (default: PR head) is complete, or the PR head moves, or no checks appear in 20 min | 12 h |
 | `run` | the Actions run completes | 12 h |
-| `review` | a review is submitted after the gate was created, or the PR is merged or closed | 72 h |
+| `review` | a review is submitted after the wait was created, or the PR is merged or closed | 72 h |
 | `merged` | the PR is merged or closed | 72 h |
 | `time` | `until` (ISO or `+90m`/`+2h`/`+1d`) | = until |
 
-**Cancel a wait:** archive its gate card; archived parents count as satisfied, so the follow-up starts at once.
+**Cancel a wait:** manually unblock or archive the scheduled card. The next tick drops its record without adding a comment. Completed cards and cards that were otherwise unblocked are also dropped without action.
 
-**Outside a worker** (chat), pass `assignee`; the follow-up depends only on the gate.
+Legacy `WAIT:` gate cards in Ready or Blocked continue to be closed when their condition resolves, until no legacy gates remain.
 
 **Requires** Hermes Agent 0.23.5 or newer and the `gh` CLI logged in for the gateway's user.
 
-**Disclosure:** runs `gh` (read-only: `pr view`, `run view`, `api .../check-runs` and `.../status`) from a short-lived background thread in the gateway after dispatcher ticks, at most every 2 minutes per open gate; reads and writes only Kanban cards it creates; no other network calls, no credentials handled, no telemetry.
+**Disclosure:** runs `gh` read-only from a short-lived background thread in the gateway after dispatcher ticks, writes current-card wait state only under `<root>/plugin-data/advanced-kanban/waits.json` (+ its lock file), and comments/unblocks the card on release. It creates no separate gate card. Legacy `WAIT:` gates continue to be completed by the existing compatibility path. No GitHub writes, credentials handled or telemetry.
 
-**Design limits:** uses `hermes_cli.kanban_db` (`create_task`, `get_task`, `complete_task`) and `kanban_db_connect.connect` directly; `hermes plugins validate` flags those as private imports. If an update breaks them, the tool returns an error, or gates stay open until archived. No core patch, no GitHub writes, no network besides `gh`.
+**Design limits:** uses `hermes_cli.kanban_db` (`create_task`, `get_task`, `schedule_task`, `add_comment`, `unblock_task`, and legacy `complete_task`) and `kanban_db_connect.connect` directly; `hermes plugins validate` may flag private imports. If an update breaks those APIs, waits remain Scheduled until manually unblocked or archived. No core patch, no GitHub writes, no network besides `gh`.
 
 ## Install
 
@@ -44,7 +41,7 @@ Enable it in every profile whose workers should be able to wait, and in the prof
 
 Then tell your agents to use it, for example in a shared rules file:
 
-> Never park a Kanban card to wait. Call `kanban_wait_then` with `then` describing what to do with each outcome, then complete the current card saying the next step continues in the follow-up.
+> For a wait on CI, review, merge or time, call `kanban_wait_then` with `then` instructions and keep the current card open. It will be Scheduled until the gateway comments with the outcome and returns it to Ready.
 
 ## Uninstall
 

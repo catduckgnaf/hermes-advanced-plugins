@@ -1,15 +1,14 @@
 name: advanced-kanban
 label: Advanced Kanban
 kind: standalone
-version: 1.0.4
+version: 1.1.0
 author: Catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-kanban
 description: >
-  Waits become dependencies, so no Kanban card ever parks or needs waking.
-  kanban_wait_then turns a wait on CI, a workflow run, a PR review, a merge
-  or a time into a WAIT gate card plus a follow-up card that starts by
-  itself when the wait ends, with the outcome in its Parent task results.
-  One tool, one dispatcher-tick hook, read-only gh, no core patch.
+  Waits schedule the current card in place; no WAIT or follow-up card is
+  created by workers. The gateway checks CI, workflow runs, PR reviews,
+  merges or time, comments with the outcome and instructions, then unblocks
+  the card. Chat callers create one scheduled continuation card.
 requires_hermes: ">=0.23.5"
 provides_tools:
   - kanban_wait_then
