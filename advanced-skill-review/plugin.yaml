@@ -1,7 +1,7 @@
 name: advanced-skill-review
 label: Advanced Skill Review
 kind: standalone
-version: 1.3.2
+version: 1.4.0
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-skill-review
 description: >
@@ -11,7 +11,8 @@ description: >
   skill_proposal_explain (why, what changes, what you decide, up to two
   options, a recommendation); the gateway sends one Telegram message and opens
   one blocked Kanban card per proposal, and closes the card when it is
-  resolved; /skill-review asks one question per proposal and applies the
+  resolved; reviewer and revision work is batched into one open card per
+  reviewer or owner profile, with proposals added as comments. /skill-review asks one question per proposal and applies the
   answer through the stock approve/reject path. On hosts that keep profile
   skills as managed copies of a git checkout (skills_sync.py), an approved
   change is published to that repo as a PR, merged by the repo's automerge
