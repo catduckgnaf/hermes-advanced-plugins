@@ -182,7 +182,13 @@ def test_review_option_requests_revision_and_supersede_rejects_original(plugin, 
     assert asked[0][1][0] == "Revise: Drop the reboot step (recommended)" and "sent back for revision" in out
     state = json.loads((root / "plugin-data/advanced-skill-review/state.json").read_text())
     task = card(state["proposals"][f"coding:{a}"]["revision"]["card"])
-    assert task.assignee == "coding" and "Drop the reboot step" in task.body
+    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
+    conn = kbc.connect(board="default")
+    try:
+        comments = kb.list_comments(conn, task.id)
+    finally:
+        conn.close()
+    assert task.assignee == "coding" and any("Drop the reboot step" in comment.body for comment in comments)
     b, _ = stage(monkeypatch, prof, "demo-j2")
     assert "Replaced" in explain(plugin, b, supersedes=a)["next"]
     assert not (prof / "pending" / "skills" / f"{a}.json").exists()
@@ -252,7 +258,14 @@ def test_review_first_goes_to_reviewer_before_owner(plugin, hermes, monkeypatch,
     ent = _entry(plugin, root, f"coding:{pid}")
     assert ent.get("review_card") and not ent.get("card") and not sent  # owner not told yet
     rc = card(ent["review_card"])
-    assert rc.assignee == "default" and rc.status == "ready" and "Do NOT approve" in rc.body
+    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
+    conn = kbc.connect(board="default")
+    try:
+        review_comments = kb.list_comments(conn, rc.id)
+    finally:
+        conn.close()
+    assert rc.assignee == "default" and rc.status == "ready"
+    assert any("Do NOT approve" in comment.body for comment in review_comments)
     plugin.ctx.profile_name = "default"
     assert explain(plugin, pid, why="Reviewed: safe and not a duplicate.")["ok"]
     plugin.ctx.profile_name = "coding"
@@ -260,6 +273,88 @@ def test_review_first_goes_to_reviewer_before_owner(plugin, hermes, monkeypatch,
     plugin.scan()
     assert len(sent) == 1 and "Reviewed by default." in sent[0][1] and "Reviewed: safe" in sent[0][1]
     assert _entry(plugin, root, f"coding:{pid}").get("card")
+
+
+def test_review_first_batches_proposals_until_card_is_done(plugin, hermes, monkeypatch):
+    root, prof = hermes
+    plugin.ctx.settings.update(review_first="default", all_profiles=True)
+    ids = [stage(monkeypatch, prof, f"batch-{i}")[0] for i in range(5)]
+    plugin.scan(root)
+    entries = [_entry(plugin, root, f"coding:{pid}") for pid in ids]
+    cards = {entry["review_card"] for entry in entries}
+    assert len(cards) == 1
+    card_id = cards.pop()
+    task = card(card_id)
+    assert task.title == "Skill review batch: default"
+    assert task.assignee == "default" and task.status == "ready"
+    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
+    conn = kbc.connect(board="default")
+    try:
+        comments = kb.list_comments(conn, card_id)
+        assert len(comments) == 5
+        assert all(any(pid in comment.body for comment in comments) for pid in ids)
+        assert all("proposal" in comment.body.lower() for comment in comments)
+        plugin.scan(root)
+        assert len(kb.list_comments(conn, card_id)) == 5
+        kb.complete_task(conn, card_id, result="All five proposals reviewed.")
+    finally:
+        conn.close()
+
+    next_id, _ = stage(monkeypatch, prof, "batch-next")
+    plugin.scan(root)
+    next_entry = _entry(plugin, root, f"coding:{next_id}")
+    assert next_entry["review_card"] != card_id
+    assert card(next_entry["review_card"]).title == "Skill review batch: default"
+
+
+def test_fresh_review_round_is_added_to_open_batch(plugin, hermes):
+    """A /skill-review evaluate round for a proposal already on the open batch adds a round item."""
+    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
+    first = plugin.actions.review_card("coding:p1", "default", "Review", "first look", board="default")
+    again = plugin.actions.review_card("coding:p1", "default", "Review", "rescan", board="default")
+    r1 = plugin.actions.review_card("coding:p1", "default", "Re-evaluate", "round one", board="default", round_=1)
+    r1_again = plugin.actions.review_card("coding:p1", "default", "Re-evaluate", "rescan", board="default", round_=1)
+    r2 = plugin.actions.review_card("coding:p1", "default", "Re-evaluate", "round two", board="default", round_=2)
+    assert first == again == r1 == r1_again == r2
+    conn = kbc.connect(board="default")
+    try:
+        heads = [c.body.split("\n", 1)[0] for c in kb.list_comments(conn, first)]
+    finally:
+        conn.close()
+    assert heads == ["Proposal: coding:p1", "Proposal: coding:p1 (review round 1)",
+                     "Proposal: coding:p1 (review round 2)"]
+
+
+def test_revision_requests_batch_by_owner_until_card_is_done(plugin, hermes, monkeypatch):
+    root, prof = hermes
+    ids = [stage(monkeypatch, prof, f"revision-batch-{i}")[0] for i in range(3)]
+    recs = [plugin.store.find(root, pid, profile="coding") for pid in ids]
+    for rec in recs:
+        assert rec is not None
+        plugin._request_revision(root, rec, "Keep the current behavior but clarify the steps")
+    entries = [_entry(plugin, root, f"coding:{pid}") for pid in ids]
+    card_ids = {entry["revision"]["card"] for entry in entries}
+    assert len(card_ids) == 1
+    card_id = card_ids.pop()
+    assert card(card_id).title == "Skill proposals to revise: coding"
+    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
+    conn = kbc.connect(board="default")
+    try:
+        comments = kb.list_comments(conn, card_id)
+        assert len(comments) == 3
+        assert all(any(pid in comment.body for comment in comments) for pid in ids)
+        plugin._request_revision(root, recs[0], "Keep the current behavior but clarify the steps")
+        assert len(kb.list_comments(conn, card_id)) == 3
+        kb.complete_task(conn, card_id, result="All proposals revised or retired.")
+    finally:
+        conn.close()
+
+    next_id, _ = stage(monkeypatch, prof, "revision-batch-next")
+    next_rec = plugin.store.find(root, next_id, profile="coding")
+    plugin._request_revision(root, next_rec, "Update against current text")
+    next_card = _entry(plugin, root, f"coding:{next_id}")["revision"]["card"]
+    assert next_card != card_id
+    assert card(next_card).title == "Skill proposals to revise: coding"
 
 
 def test_review_first_runs_with_both_announcements_off(plugin, hermes, monkeypatch, sent):

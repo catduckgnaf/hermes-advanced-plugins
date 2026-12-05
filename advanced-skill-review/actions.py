@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import uuid
 from pathlib import Path
 from typing import Optional
 
@@ -43,6 +44,29 @@ def _conn(board: Optional[str]):
     return kbc.connect(board=board or "default")
 
 
+def _open_batch(conn, *, title: str, assignee: str):
+    """Return this plugin's oldest open batch for the title and assigned profile."""
+    from hermes_cli import kanban_db as kb
+    rows = conn.execute(
+        "SELECT id FROM tasks WHERE created_by = ? AND title = ? AND assignee = ? "
+        "AND status NOT IN ('done', 'archived') ORDER BY created_at ASC, id ASC",
+        (CREATED_BY, title, assignee),
+    ).fetchall()
+    return [kb.get_task(conn, row["id"]) for row in rows]
+
+
+def _has_marker(body: str, marker: str) -> bool:
+    """Exact match on a batch item's first line, so `Proposal: k` never matches `Proposal: k (review round 2)`."""
+    return (body or "").split("\n", 1)[0].strip() == marker
+
+
+def _comment_once(conn, card: str, marker: str, body: str) -> None:
+    from hermes_cli import kanban_db as kb
+    if any(_has_marker(comment.body, marker) for comment in kb.list_comments(conn, card)):
+        return
+    kb.add_comment(conn, card, CREATED_BY, body)
+
+
 def open_card(key: str, title: str, body: str, *, board: Optional[str], assignee: Optional[str]) -> str:
     """One blocked ``needs_input`` card per proposal; the idempotency key makes retries harmless."""
     from hermes_cli import kanban_db as kb
@@ -74,25 +98,59 @@ def close_card(card: str, result: str, *, board: Optional[str]) -> bool:
 
 
 def review_card(key: str, reviewer: str, title: str, body: str, *, board: Optional[str], round_: int = 0) -> str:
-    """A normal (ready) card for the configured reviewer profile, before the owner is told. ``round_`` > 0 is
-    a re-review requested by /skill-review evaluate; it gets its own card."""
+    """Add a proposal to the reviewer's open batch, or create a new batch when none is open."""
     from hermes_cli import kanban_db as kb
     conn = _conn(board)
-    suffix = f":r{round_}" if round_ else ""
+    batch_title = f"Skill review batch: {reviewer}"
+    # A fresh /skill-review evaluate round must reach the reviewer even while an earlier round of the
+    # same proposal still sits on the open batch, so the round is part of the item's identity.
+    marker = f"Proposal: {key}" + (f" (review round {round_})" if round_ else "")
     try:
-        return kb.create_task(conn, title=title[:200], body=body, assignee=reviewer, created_by=CREATED_BY,
-                              workspace_kind="scratch", idempotency_key=f"{CREATED_BY}:review:{key}{suffix}")
+        with kb.write_txn(conn):
+            batches = [task for task in _open_batch(conn, title=batch_title, assignee=reviewer) if task is not None]
+            for task in batches:
+                if any(_has_marker(comment.body, marker) for comment in kb.list_comments(conn, task.id)):
+                    return task.id
+            if batches:
+                _comment_once(conn, batches[0].id, marker, f"{marker}\n\n{body}")
+                return batches[0].id
+            batch_body = (f"Review every skill proposal added to this batch before completing the card. "
+                          f"For each proposal, inspect its diff and record the review with skill_proposal_explain. "
+                          f"Do NOT approve or reject proposals; the owner decides. Complete this card only after "
+                          f"every proposal listed in its comments has a recorded review.")
+            batch_key = f"{CREATED_BY}:review:{reviewer}:batch:{uuid.uuid4().hex}"
+            card_id = kb.create_task(conn, title=batch_title, body=batch_body, assignee=reviewer,
+                                     created_by=CREATED_BY, workspace_kind="scratch",
+                                     idempotency_key=batch_key)
+            _comment_once(conn, card_id, marker, f"{marker}\n\n{body}")
+            return card_id
     finally:
         conn.close()
 
 
 def revision_card(key: str, profile: str, title: str, body: str, *, board: Optional[str]) -> str:
-    """A normal card for the owner profile to stage a revised proposal."""
+    """Add a proposal to its owner's open revision batch, or create a new batch."""
     from hermes_cli import kanban_db as kb
     conn = _conn(board)
+    batch_title = f"Skill proposals to revise: {profile}"
+    marker = f"Proposal: {key}"
     try:
-        return kb.create_task(conn, title=title[:200], body=body, assignee=profile, created_by=CREATED_BY,
-                              workspace_kind="scratch", idempotency_key=f"{CREATED_BY}:revise:{key}")
+        with kb.write_txn(conn):
+            batches = [task for task in _open_batch(conn, title=batch_title, assignee=profile) if task is not None]
+            for task in batches:
+                if any(_has_marker(comment.body, marker) for comment in kb.list_comments(conn, task.id)):
+                    return task.id
+            if batches:
+                _comment_once(conn, batches[0].id, marker, f"{marker}\n\n{title}\n\n{body}")
+                return batches[0].id
+            batch_key = f"{CREATED_BY}:revise:{profile}:batch:{uuid.uuid4().hex}"
+            card_id = kb.create_task(conn, title=batch_title,
+                                     body="Revise every proposal listed in the comments. Do not complete this card "
+                                          "until all listed proposals have been revised or retired.",
+                                     assignee=profile, created_by=CREATED_BY, workspace_kind="scratch",
+                                     idempotency_key=batch_key)
+            _comment_once(conn, card_id, marker, f"{marker}\n\n{title}\n\n{body}")
+            return card_id
     finally:
         conn.close()
 
