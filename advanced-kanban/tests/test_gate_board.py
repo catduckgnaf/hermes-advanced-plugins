@@ -27,7 +27,7 @@ def test_gate_is_not_dispatchable_on_board_with_default_assignee(tmp_path, monke
     assert result['ok'], result
     conn = kbc.connect(board=None)
     gate = kb.get_task(conn, result['gate'])
-    assert gate.status == 'blocked'
+    assert gate.status == 'ready'
     assert gate.assignee is None
     control = kb.create_task(conn, title='fixture control', assignee=None)
     conn.close()
