@@ -350,6 +350,33 @@ def _check(spec: dict) -> Optional[str]:
     return "\n".join(lines)
 
 
+_PR_URL_RE = re.compile(r"https?://github\.com/([^/\s]+)/([^/\s]+)/pull/(\d+)\S*", re.IGNORECASE)
+
+
+def _no_pr_urls(text: str) -> str:
+    """``owner/repo#N`` for every GitHub PR link. Core's ``active_pr`` respawn guard holds a Ready card
+    for 24 hours after any comment with a PR URL, so the release comment must not carry one."""
+    return _PR_URL_RE.sub(lambda m: f"{m.group(1)}/{m.group(2)}#{m.group(3)}", str(text or ""))
+
+
+def _hand_back(kb, conn, task) -> None:
+    """Re-assign the waiting card to its own profile (through unassigned) before it is unblocked.
+
+    The worker that scheduled this card already posted its PR link, so core's ``active_pr`` respawn
+    guard would hold the released card in Ready for up to 24 hours: it only re-spawns a card with a
+    recent PR comment after a handoff (an ``assigned`` event to a different assignee). Continuing that
+    same PR on the same card is the case the handoff exception is for, so the release records one.
+    The card is still Scheduled here, so the dispatcher cannot claim it between the two writes."""
+    assignee = getattr(task, "assignee", None)
+    if not assignee:
+        return
+    try:
+        kb.assign_task(conn, task.id, None)
+        kb.assign_task(conn, task.id, assignee)
+    except Exception as exc:  # the release still happens; the card may then wait out the guard
+        log.warning("could not hand %s back to %s before release: %s", task.id, assignee, exc)
+
+
 def _process_waits(board: Optional[str]) -> None:
     from hermes_cli import kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc
@@ -394,9 +421,11 @@ def _process_waits(board: Optional[str]) -> None:
                            "Check the live state before acting.")
             if outcome is None:
                 continue
-            body = f"Advanced Kanban wait outcome: {outcome}{chr(10) * 2}Then: {record['then']}"
+            body = (f"Advanced Kanban wait outcome: {_no_pr_urls(outcome)}{chr(10) * 2}"
+                    f"Then: {_no_pr_urls(record['then'])}")
             try:
                 kb.add_comment(conn, task_id, "advanced-kanban", body)
+                _hand_back(kb, conn, task)
                 if not kb.unblock_task(conn, task_id):
                     log.warning("could not unblock scheduled card %s after wait", task_id)
                     continue

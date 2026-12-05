@@ -71,13 +71,16 @@ def store() -> core.Store:
     return core.Store(data_dir() / "clarify.db")
 
 
-def _hermes(*args: str, timeout: int = 60) -> tuple[bool, str]:
+def _hermes(*args: str, timeout: int = 60, full_stdout: bool = False) -> tuple[bool, str]:
+    """Run ``hermes``; ``full_stdout`` returns a successful command's whole stdout (for ``--json``)."""
     exe = shutil.which("hermes")
     argv = ([exe] if exe else [sys.executable, "-m", "hermes_cli.main"]) + list(args)
     try:
         out = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
     except Exception as exc:
         return False, str(exc)
+    if full_stdout and out.returncode == 0:
+        return True, out.stdout
     return out.returncode == 0, (out.stdout + out.stderr).strip()[:300]
 
 
@@ -364,6 +367,25 @@ def _run_check(cmd: str) -> bool:
         return False
 
 
+LEFT_THE_QUESTION = ("scheduled", "done", "archived", "missing")
+
+
+def _card_status(board: list, task: str) -> Optional[str]:
+    """The card's status from ``hermes kanban show --json``, ``"missing"`` for an unknown card, or None
+    when it cannot be read (the unblock is then attempted as before)."""
+    ok, out = _hermes("kanban", *board, "show", task, "--json", full_stdout=True)
+    if not ok:
+        low = out.lower()
+        return "missing" if any(w in low for w in ("no such task", "unknown", "not found")) else None
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return None
+    card = data.get("task", data) if isinstance(data, dict) else {}
+    status = card.get("status") if isinstance(card, dict) else None
+    return str(status) if status else None
+
+
 def _kanban_followup(st: core.Store, row: dict) -> None:
     board = ["--board", row["board"]] if row.get("board") else []
     state = row["kanban"]
@@ -372,8 +394,15 @@ def _kanban_followup(st: core.Store, row: dict) -> None:
                           f"Owner answered via Advanced Clarify ({row['key']}): {row['answer'] or row['state']}")
         state = "commented" if ok else state
     if state == "commented":
-        ok, out = _hermes("kanban", *board, "unblock", row["task"])
-        state = "done" if ok else state
+        status = _card_status(board, row["task"])
+        if status in LEFT_THE_QUESTION:
+            # Scheduled by another plugin (an Advanced Kanban wait), finished, or gone: the answer is on
+            # the card and its state belongs to someone else now, so unblocking would only break that.
+            state = "done"
+        elif status in (None, "blocked"):
+            ok, out = _hermes("kanban", *board, "unblock", row["task"])
+            state = "done" if ok else state
+        # running / ready / todo / review: the worker may still block on the question; try again later.
     if state != "done" and st.clock() - (row["answered_at"] or 0) > core.DAY:
         state = "failed"
         log.warning("gave up carrying answer %s to card %s", row["key"], row["task"])
