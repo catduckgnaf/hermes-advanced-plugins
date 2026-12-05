@@ -55,9 +55,14 @@ def _open_batch(conn, *, title: str, assignee: str):
     return [kb.get_task(conn, row["id"]) for row in rows]
 
 
+def _has_marker(body: str, marker: str) -> bool:
+    """Exact match on a batch item's first line, so `Proposal: k` never matches `Proposal: k (review round 2)`."""
+    return (body or "").split("\n", 1)[0].strip() == marker
+
+
 def _comment_once(conn, card: str, marker: str, body: str) -> None:
     from hermes_cli import kanban_db as kb
-    if any(marker in comment.body for comment in kb.list_comments(conn, card)):
+    if any(_has_marker(comment.body, marker) for comment in kb.list_comments(conn, card)):
         return
     kb.add_comment(conn, card, CREATED_BY, body)
 
@@ -97,12 +102,14 @@ def review_card(key: str, reviewer: str, title: str, body: str, *, board: Option
     from hermes_cli import kanban_db as kb
     conn = _conn(board)
     batch_title = f"Skill review batch: {reviewer}"
-    marker = f"Proposal: {key}"
+    # A fresh /skill-review evaluate round must reach the reviewer even while an earlier round of the
+    # same proposal still sits on the open batch, so the round is part of the item's identity.
+    marker = f"Proposal: {key}" + (f" (review round {round_})" if round_ else "")
     try:
         with kb.write_txn(conn):
             batches = [task for task in _open_batch(conn, title=batch_title, assignee=reviewer) if task is not None]
             for task in batches:
-                if any(marker in comment.body for comment in kb.list_comments(conn, task.id)):
+                if any(_has_marker(comment.body, marker) for comment in kb.list_comments(conn, task.id)):
                     return task.id
             if batches:
                 _comment_once(conn, batches[0].id, marker, f"{marker}\n\n{body}")
@@ -131,7 +138,7 @@ def revision_card(key: str, profile: str, title: str, body: str, *, board: Optio
         with kb.write_txn(conn):
             batches = [task for task in _open_batch(conn, title=batch_title, assignee=profile) if task is not None]
             for task in batches:
-                if any(marker in comment.body for comment in kb.list_comments(conn, task.id)):
+                if any(_has_marker(comment.body, marker) for comment in kb.list_comments(conn, task.id)):
                     return task.id
             if batches:
                 _comment_once(conn, batches[0].id, marker, f"{marker}\n\n{title}\n\n{body}")

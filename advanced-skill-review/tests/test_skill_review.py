@@ -307,6 +307,24 @@ def test_review_first_batches_proposals_until_card_is_done(plugin, hermes, monke
     assert card(next_entry["review_card"]).title == "Skill review batch: default"
 
 
+def test_fresh_review_round_is_added_to_open_batch(plugin, hermes):
+    """A /skill-review evaluate round for a proposal already on the open batch adds a round item."""
+    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
+    first = plugin.actions.review_card("coding:p1", "default", "Review", "first look", board="default")
+    again = plugin.actions.review_card("coding:p1", "default", "Review", "rescan", board="default")
+    r1 = plugin.actions.review_card("coding:p1", "default", "Re-evaluate", "round one", board="default", round_=1)
+    r1_again = plugin.actions.review_card("coding:p1", "default", "Re-evaluate", "rescan", board="default", round_=1)
+    r2 = plugin.actions.review_card("coding:p1", "default", "Re-evaluate", "round two", board="default", round_=2)
+    assert first == again == r1 == r1_again == r2
+    conn = kbc.connect(board="default")
+    try:
+        heads = [c.body.split("\n", 1)[0] for c in kb.list_comments(conn, first)]
+    finally:
+        conn.close()
+    assert heads == ["Proposal: coding:p1", "Proposal: coding:p1 (review round 1)",
+                     "Proposal: coding:p1 (review round 2)"]
+
+
 def test_revision_requests_batch_by_owner_until_card_is_done(plugin, hermes, monkeypatch):
     root, prof = hermes
     ids = [stage(monkeypatch, prof, f"revision-batch-{i}")[0] for i in range(3)]
