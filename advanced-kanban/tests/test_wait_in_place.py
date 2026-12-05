@@ -190,3 +190,22 @@ def test_persistent_wait_storage_failure_returns_scheduled_card_to_ready(monkeyp
     assert result["ok"] is False and "disk full" in result["error"]
     assert board.tasks["card-1"].status == "ready"  # never left parked without a wait record
     assert board.created == 0
+
+
+def test_damaged_waits_file_is_set_aside_and_new_waits_still_work(monkeypatch, tmp_path):
+    board = FakeBoard()
+    install_fake_core(monkeypatch, board)
+    path = tmp_path / "plugin-data" / "advanced-kanban" / "waits.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("{not json")
+    monkeypatch.setattr(ak, "_waits_path", lambda: path)
+    ak._process_waits(None)  # must not raise on every tick
+    assert [p.name.startswith("waits.json.bad-") for p in path.parent.iterdir()].count(True) == 1
+    path = make_wait(monkeypatch, tmp_path, board)
+    assert json.loads(path.read_text())["waits"][0]["task_id"] == "card-1"
+
+
+def test_waits_work_without_fcntl(monkeypatch, tmp_path):
+    monkeypatch.setattr(ak, "fcntl", None)  # Windows has no fcntl; the plugin must still load and record waits
+    path = make_wait(monkeypatch, tmp_path, FakeBoard())
+    assert json.loads(path.read_text())["waits"][0]["task_id"] == "card-1"

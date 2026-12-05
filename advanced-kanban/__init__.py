@@ -7,7 +7,6 @@ the outcome plus continuation instructions before unblocking the card.
 """
 from __future__ import annotations
 
-import fcntl
 import json
 import logging
 import os
@@ -19,6 +18,11 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
+
+try:  # POSIX; elsewhere waits.json is still replaced atomically, just without the cross-process lock
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None
 
 log = logging.getLogger("advanced-kanban")
 
@@ -75,13 +79,24 @@ def _read_waits(path: Path) -> list[dict]:
         return waits if isinstance(waits, list) else []
     except FileNotFoundError:
         return []
+    except (OSError, ValueError) as exc:
+        # A damaged file must not stop every tick (and the legacy gates behind it): set it aside once.
+        aside = path.with_name(f"{path.name}.bad-{_now()}")
+        try:
+            path.replace(aside)
+        except OSError:
+            aside = path
+        log.warning("advanced-kanban: unreadable %s (%s); moved to %s, its waits must be unblocked by hand",
+                    path, exc, aside)
+        return []
 
 
 def _update_waits(update) -> None:
     path = _waits_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.with_suffix(".lock").open("a+") as lockfile:
-        fcntl.flock(lockfile.fileno(), fcntl.LOCK_EX)
+        if fcntl:
+            fcntl.flock(lockfile.fileno(), fcntl.LOCK_EX)
         waits = _read_waits(path)
         waits = update(waits)
         fd, tmp_name = tempfile.mkstemp(prefix="waits.", suffix=".tmp", dir=path.parent)
@@ -96,7 +111,8 @@ def _update_waits(update) -> None:
         finally:
             if os.path.exists(tmp_name):
                 os.unlink(tmp_name)
-        fcntl.flock(lockfile.fileno(), fcntl.LOCK_UN)
+        if fcntl:
+            fcntl.flock(lockfile.fileno(), fcntl.LOCK_UN)
 
 
 def _parse_when(value: str) -> int:

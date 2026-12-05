@@ -15,18 +15,52 @@ from typing import Optional
 KEY_PREFIX = "skill-review:"
 
 
+def _home(root: Path) -> Path:
+    """The profile running this gateway: Advanced Clarify delivers from that profile's own inbox."""
+    try:
+        from hermes_constants import get_hermes_home
+        return Path(get_hermes_home())
+    except Exception:
+        return Path(root)
+
+
+def _shared_inbox(home: Path) -> bool:
+    """Advanced Clarify's ``shared_inbox`` setting in *home*'s config.yaml (read with core's YAML loader)."""
+    try:
+        from hermes_yaml import safe_load
+        cfg = safe_load((Path(home) / "config.yaml").read_text(encoding="utf-8")) or {}
+        settings = ((((cfg.get("plugins") or {}).get("entries") or {}).get("advanced-clarify") or {})
+                    .get("settings") or {})
+        return str(settings.get("shared_inbox", False)).strip().lower() in {"1", "true", "yes", "on"}
+    except Exception:
+        return False
+
+
 def script(root: Path) -> Optional[Path]:
-    """The installed clarify_spool.py, or None when Advanced Clarify is not installed."""
-    path = Path(root) / "plugins" / "advanced-clarify" / "clarify_spool.py"
-    return path if path.is_file() else None
+    """The installed clarify_spool.py (this profile's plugins, else the root's), or None."""
+    for base in dict.fromkeys((_home(root), Path(root))):
+        path = base / "plugins" / "advanced-clarify" / "clarify_spool.py"
+        if path.is_file():
+            return path
+    return None
+
+
+def spool_env(root: Path, profile: str = "default") -> dict:
+    """Same inbox rule as Advanced Clarify: this profile's own inbox, or the root shared inbox only when
+    this profile opted in with ``shared_inbox``. ADVANCED_CLARIFY_DIR is never set here."""
+    home = _home(root)
+    env = {**os.environ, "HERMES_HOME": str(home), "HERMES_PROFILE": profile}
+    env.pop("ADVANCED_CLARIFY_SHARED_INBOX", None)
+    if _shared_inbox(home):
+        env["ADVANCED_CLARIFY_SHARED_INBOX"] = "1"
+    return env
 
 
 def _run(root: Path, args: list[str], profile: str = "default") -> tuple[int, str]:
     path = script(root)
     if path is None:
         return 2, "advanced-clarify is not installed"
-    env = {**os.environ, "HERMES_HOME": str(root), "HERMES_PROFILE": profile,
-           "ADVANCED_CLARIFY_DIR": str(Path(root) / "plugin-data" / "advanced-clarify")}
+    env = spool_env(root, profile)
     run = subprocess.run([sys.executable, "-I", str(path), *args], capture_output=True, text=True,
                          timeout=60, env=env)
     return run.returncode, (run.stdout or "").strip() or (run.stderr or "").strip()

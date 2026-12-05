@@ -47,7 +47,9 @@ DEFAULTS = {"kanban_card": True, "telegram_message": True, "telegram_target": ""
             # takes the buttons off asks already sent, so none are left stale there.
             "telegram": True,
             # Re-evaluate old, stale or overlapping proposals before /skill-review asks about them.
-            "evaluate_first": False, "evaluate_after_hours": 24}
+            "evaluate_first": False, "evaluate_after_hours": 24,
+            # Telegram user ids allowed to run /skill-review from a chat (the local CLI and TUI always may).
+            "owner_ids": []}
 REVISION_HOLD_DAYS = 7  # a proposal sent back for revision stays out of /skill-review this long
 MAX_TELEGRAM_TRIES = 5
 PAST = {"approve": "approved", "reject": "rejected"}
@@ -850,7 +852,20 @@ def _choices(exp: Optional[dict]) -> list[dict]:
     return out
 
 
-def _command(raw_args: str = "", **_: Any) -> str:
+def _owner_may_review(source: Any) -> bool:
+    """Like the Advanced Clarify buttons: from a chat only ``owner_ids`` may decide (empty or ``*`` refuses
+    every chat). The local CLI and TUI pass no source."""
+    if source is None:
+        return True
+    value = _setting("owner_ids")
+    ids = value if isinstance(value, (list, tuple, set)) else str(value or "").split(",")
+    ids = {str(x).strip() for x in ids if str(x).strip()}
+    return bool(ids) and "*" not in ids and str(getattr(source, "user_id", None)) in ids
+
+
+def _command(raw_args: str = "", source: Any = None, **_: Any) -> str:
+    if not _owner_may_review(source):
+        return "Only the owner can review skill proposals from a chat (plugin setting owner_ids)."
     root = store.root_home()
     arg = (raw_args or "").strip()
     recs = _proposals(root)
