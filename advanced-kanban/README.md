@@ -45,7 +45,7 @@ Then tell your agents to use it, for example in a shared rules file:
 
 ## Uninstall
 
-`hermes plugins disable advanced-kanban` in each profile. Open `WAIT:` gates then stay open; archive them to release their follow-ups.
+`hermes plugins disable advanced-kanban` in each profile. Scheduled waits remain parked while the plugin is disabled; re-enable the gateway hook to process them, or manually unblock or archive each scheduled card. Existing `WAIT:` gate cards remain open; archive them to release their legacy follow-ups.
 
 ## License
 
