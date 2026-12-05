@@ -363,6 +363,20 @@ def test_review_walks_open_items_recommended_first(env):
     assert "cannot ask" in acl.review("")
 
 
+def test_review_from_a_chat_needs_owner_ids(env):
+    st = acl.store()
+    ask(st, key="a", options=["Leave", "Fix"], recommended="Fix")
+    asked = []
+    acl._S["ctx"] = SimpleNamespace(get_config=lambda key, default=None: ["111"] if key == "owner_ids" else default,
+                                    ask_choice=lambda q, c: asked.append(c) or "o1")
+    stranger, owner = SimpleNamespace(user_id="222"), SimpleNamespace(user_id=111)
+    for args in ("", "revise a use the spare disk"):
+        assert acl.review(args, source=stranger).startswith("Only the owner")
+    assert not asked and st.get("a")["state"] == "open"
+    assert acl.review("", source=owner).startswith("Reviewed: 1")
+    assert st.get("a")["answer"] == "Fix"
+
+
 def test_allow_from_alone_does_not_grant_clarify_ownership(env):
     acl._S["ctx"] = SimpleNamespace(get_config=lambda key, default=None: default)
     assert acl.owners() == set()

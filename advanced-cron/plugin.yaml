@@ -1,7 +1,7 @@
 name: advanced-cron
 label: Advanced Cron
 kind: standalone
-version: 1.2.0
+version: 1.2.1
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-cron
 description: >
@@ -10,7 +10,8 @@ description: >
   message and recovery marks it resolved (through Advanced Clarify when enabled, plain hermes send
   with the exact commands otherwise). bot_chat_output copies or redirects Bot Chat deliveries to
   Telegram, undoable with one command. halt_as_failure (on by default) records a cron run that core's
-  tool-loop guardrail stopped as failed instead of ok. /cron-review walks open incidents. Public CLI only.
+  tool-loop guardrail stopped as failed instead of ok. /cron-review walks open incidents; from a chat only owner_ids may run it. The scan runs only in the root
+  profile's gateway. Public CLI only.
 requires_hermes: ">=0.23.5"
 provides_tools: []
 hooks:

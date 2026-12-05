@@ -419,8 +419,11 @@ def test_telegram_target_uses_the_owning_profiles_allowlist(plugin, monkeypatch,
     from types import ModuleType
     home = tmp_path / 'profiles' / 'coding'
     home.mkdir(parents=True)
-    (home / 'config.yaml').write_text('profile config')
-    yaml = ModuleType('yaml')
-    yaml.safe_load = lambda text: {'platforms': {'telegram': {'extra': {'allow_from': ['321']}}}}
-    monkeypatch.setitem(__import__('sys').modules, 'yaml', yaml)
+    (home / 'config.yaml').write_text('platforms:
+  telegram:
+    extra:
+      allow_from: ["321"]
+')
+    # Hermes does not ship PyYAML: the lookup must work with it absent, through core's hermes_yaml.
+    monkeypatch.setitem(__import__('sys').modules, 'yaml', None)
     assert plugin.actions.telegram_target('', home) == 'telegram:321'

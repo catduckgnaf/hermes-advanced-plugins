@@ -1,10 +1,12 @@
-"""Side effects, each through a sanctioned Hermes path: Telegram through core's send_message, Kanban
+"""Side effects, each through a sanctioned Hermes path: Telegram through the public `hermes send` CLI, Kanban
 cards through kanban_db, approve/reject through the owner's apply script or core's /skills replay.
 Every call is wrapped by its caller, so a Hermes change disables one feature, not the plugin."""
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
+import sys
 import uuid
 from pathlib import Path
 from typing import Optional
@@ -15,12 +17,13 @@ CREATED_BY = "advanced-skill-review"
 # --------------------------------------------------------------------------- Telegram
 
 def telegram_target(configured: Optional[str], home: Optional[Path] = None) -> str:
-    """Use an explicit target, else the owning profile's single Telegram owner, else its home channel."""
+    """Use an explicit target, else the owning profile's single Telegram owner, else its home channel.
+    The profile's config.yaml is read with core's YAML loader (Hermes does not ship PyYAML)."""
     if configured:
         return configured if ":" in str(configured) else f"telegram:{configured}"
     try:
-        import yaml
-        cfg = yaml.safe_load((Path(home) / "config.yaml").read_text(encoding="utf-8")) if home else {}
+        from hermes_yaml import safe_load
+        cfg = safe_load((Path(home) / "config.yaml").read_text(encoding="utf-8")) if home else {}
         allow = (((cfg or {}).get("platforms") or {}).get("telegram") or {}).get("extra", {}).get("allow_from") or []
         if isinstance(allow, list) and len(allow) == 1 and str(allow[0]).strip():
             return f"telegram:{str(allow[0]).strip()}"
@@ -29,12 +32,29 @@ def telegram_target(configured: Optional[str], home: Optional[Path] = None) -> s
     return "telegram"
 
 
+def profile_name(home: Path) -> str:
+    """``<root>/profiles/<name>`` is profile <name>; anything else is the root (default) profile."""
+    home = Path(home)
+    return home.name if home.parent.name == "profiles" else "default"
+
+
+def _hermes(*args: str, timeout: int = 120) -> tuple[bool, str]:
+    exe = shutil.which("hermes")
+    argv = ([exe] if exe else [sys.executable, "-m", "hermes_cli.main"]) + list(args)
+    try:
+        out = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    except Exception as exc:
+        return False, str(exc)
+    return out.returncode == 0, (out.stdout + out.stderr).strip()[:300]
+
+
+run = _hermes  # every hermes command goes through here (tests replace it)
+
+
 def send_telegram(target: str, text: str, *, home: Path) -> tuple[bool, str]:
-    from agent.runtime_scope import bind_profile_scope
-    from gateway.outbound.send import send_message_tool
-    with bind_profile_scope(home):
-        out = json.loads(send_message_tool({"action": "send", "target": target, "message": text}) or "{}")
-    return bool(out.get("success")), str(out.get("error") or out.get("note") or "")
+    """Send as the owning profile through the public ``hermes -p <profile> send`` CLI (core has no
+    agent-callable send_message tool for ``ctx.dispatch_tool``)."""
+    return run("-p", profile_name(home), "send", "-t", target, "-q", "--", text)
 
 
 # --------------------------------------------------------------------------- Kanban
