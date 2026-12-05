@@ -11,7 +11,7 @@ ak = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ak)
 
 
-def test_gate_is_not_dispatchable_on_board_with_default_assignee(tmp_path, monkeypatch):
+def test_chat_wait_creates_one_scheduled_card_then_releases_it(tmp_path, monkeypatch):
     from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
     home = tmp_path / '.hermes'
     home.mkdir()
@@ -19,29 +19,29 @@ def test_gate_is_not_dispatchable_on_board_with_default_assignee(tmp_path, monke
     monkeypatch.setenv('HERMES_HOME', str(home))
     monkeypatch.setenv('HOME', str(tmp_path))
     monkeypatch.delenv('HERMES_KANBAN_TASK', raising=False)
+    monkeypatch.setattr(ak, '_waits_path', lambda: tmp_path / 'waits.json')
     create = subprocess.run([sys.executable, '-m', 'hermes_cli.main', 'profile', 'create',
                              'fixture', '--no-alias', '--no-credentials', '--no-skills'],
                             capture_output=True, text=True, timeout=30)
     assert create.returncode == 0, create.stderr
-    result = json.loads(ak._wait_then({'wait_for': 'time', 'until': '+10m', 'then': 'Continue', 'assignee': 'fixture'}))
+    result = json.loads(ak._wait_then({'wait_for': 'time', 'until': '+10m', 'then': 'Continue',
+                                       'assignee': 'fixture'}))
     assert result['ok'], result
+    assert 'gate' not in result and 'follow_up' not in result
     conn = kbc.connect(board=None)
-    gate = kb.get_task(conn, result['gate'])
-    assert gate.status == 'ready'
-    assert gate.assignee is None
+    task = kb.get_task(conn, result['task_id'])
+    assert task.status == 'scheduled'
+    assert task.assignee == 'fixture'
     conn.close()
-    run = subprocess.run([sys.executable, '-m', 'hermes_cli.main', 'kanban', 'dispatch', '--dry-run', '--json'],
-                         capture_output=True, text=True, timeout=30)
-    assert run.returncode == 0, run.stderr
-    dispatch = json.loads(run.stdout)
-    assert result['gate'] in dispatch['skipped_unassigned'], dispatch
-    assert result['gate'] not in [task['task_id'] for task in dispatch['spawned']], dispatch
+
     now = ak._now()
     monkeypatch.setattr(ak, '_now', lambda: now + 601)
-    ak._process_board(None)
+    ak._process_waits(None)
     conn = kbc.connect(board=None)
-    assert kb.get_task(conn, result['gate']).status == 'done'
-    followup = kb.get_task(conn, result['follow_up'])
-    assert followup.status == 'ready'
-    assert followup.assignee == 'fixture'
+    task = kb.get_task(conn, result['task_id'])
+    assert task.status == 'ready'
+    comments = kb.list_comments(conn, result['task_id'])
+    assert len(comments) == 1
+    assert 'Time reached' in comments[0].body
+    assert 'Then: Continue' in comments[0].body
     conn.close()

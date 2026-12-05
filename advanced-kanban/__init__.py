@@ -1,31 +1,23 @@
-"""advanced-kanban: waits are dependencies, so no Kanban card ever parks or needs waking.
+"""Wait on an existing Kanban card and release it in place when the condition resolves.
 
-A worker that has to wait on CI, a PR review, a merge or a time calls ``kanban_wait_then``. The tool creates:
-
-* a gate card ``WAIT: ...`` (unassigned, so the dispatcher never runs it), and
-* a follow-up card for the next step, assigned like the current card, whose parents are the current card and the
-  gate.
-
-The worker then completes its own card normally. The plugin's ``on_kanban_dispatch_tick`` hook (gateway only)
-completes a gate when its condition is met (or its deadline passes) and writes the outcome as the gate's result.
-Stock Kanban then promotes the follow-up on the next tick and its worker sees the outcome under "Parent task
-results". Nothing is parked, nothing is unblocked, and no core code is patched.
-
-Only public kanban_db functions are used: create_task, get_task, complete_task, list_tasks-style SQL reads, and
-connect. GitHub is read with the plain ``gh`` CLI (catduckgnaf login); the plugin never writes to GitHub.
-Cancel a wait by archiving its gate card: archived parents count as satisfied, so the follow-up starts at once.
+Worker callers schedule their current card and create no additional cards. Chat callers
+create one scheduled continuation card. Wait records live in root plugin data and are
+atomically replaced under a file lock. The gateway checks existing conditions and posts
+the outcome plus continuation instructions before unblocking the card.
 """
 from __future__ import annotations
 
-import hashlib
+import fcntl
 import json
 import logging
 import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Optional
 
 log = logging.getLogger("advanced-kanban")
@@ -55,6 +47,56 @@ def _now() -> int:
 
 def _iso(ts: int) -> str:
     return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _database_file(conn) -> Optional[str]:
+    try:
+        row = conn.execute("PRAGMA database_list").fetchone()
+        value = row["file"] if hasattr(row, "keys") else row[2]
+        return str(value) if value else None
+    except (AttributeError, IndexError, TypeError, KeyError):
+        return None
+
+
+def _waits_path() -> Path:
+    try:
+        from hermes_constants import get_default_hermes_root
+        root = Path(get_default_hermes_root())
+    except Exception:
+        home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+        root = home.parent.parent if home.parent.name == "profiles" else home
+    return root / "plugin-data" / "advanced-kanban" / "waits.json"
+
+
+def _read_waits(path: Path) -> list[dict]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        waits = data.get("waits", []) if isinstance(data, dict) else []
+        return waits if isinstance(waits, list) else []
+    except FileNotFoundError:
+        return []
+
+
+def _update_waits(update) -> None:
+    path = _waits_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_suffix(".lock").open("a+") as lockfile:
+        fcntl.flock(lockfile.fileno(), fcntl.LOCK_EX)
+        waits = _read_waits(path)
+        waits = update(waits)
+        fd, tmp_name = tempfile.mkstemp(prefix="waits.", suffix=".tmp", dir=path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as tmp:
+                json.dump({"_doc": "Advanced Kanban wait records", "waits": waits}, tmp,
+                          ensure_ascii=False, indent=2)
+                tmp.write("\n")
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            os.replace(tmp_name, path)
+        finally:
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+        fcntl.flock(lockfile.fileno(), fcntl.LOCK_UN)
 
 
 def _parse_when(value: str) -> int:
@@ -99,13 +141,12 @@ def _describe(spec: dict) -> str:
 SCHEMA = {
     "name": "kanban_wait_then",
     "description": (
-        "Wait for something without parking or blocking any card: CI on a commit or PR head (ci), a workflow "
-        "run (run), a new review on a PR (review), a PR merging or closing (merged), or a time (time). Creates "
-        "a WAIT gate card and a follow-up card for the next step that starts automatically when the wait ends, "
-        "with the outcome (check results, review text, timeout) in its Parent task results. In a Kanban worker "
-        "the follow-up also depends on the current card and inherits its assignee and workspace: push your "
-        "work first, call this, then kanban_complete the current card saying what is done and that the next "
-        "step continues in the follow-up. Never use kanban_schedule or kanban_block to wait."),
+        "Wait for CI on a commit or PR head (ci), a workflow run (run), a new review on a PR (review), a PR "
+        "merging or closing (merged), or a time (time). In a Kanban worker, records the wait and schedules the "
+        "current card; it creates no gate or follow-up card. When the condition resolves or the deadline passes, "
+        "the gateway posts the outcome and these instructions as a comment, then returns the same card to Ready. "
+        "Do not complete the card while waiting. In chat, pass assignee to create one scheduled continuation card. "
+        "Cancel a wait by manually unblocking or archiving its scheduled card."),
     "parameters": {
         "type": "object",
         "properties": {
@@ -179,56 +220,60 @@ def _wait_then(args: Any, **_: Any) -> str:
         spec = _build_spec(args)
         from hermes_cli import kanban_db as kb
         from hermes_cli import kanban_db_connect as kbc
-
         task_id = (os.environ.get("HERMES_KANBAN_TASK") or "").strip() or None
         conn = kbc.connect(board=None)
         try:
             orig = kb.get_task(conn, task_id) if task_id else None
             if task_id and orig is None:
                 raise ValueError(f"current card {task_id} not found on this board")
+            if orig and orig.status not in ("ready", "running"):
+                raise ValueError(f"current card {task_id} must be ready or running, not {orig.status}")
             assignee = (args.get("assignee") or (orig.assignee if orig else "") or "").strip()
             if not assignee:
                 raise ValueError("assignee is required outside a Kanban worker")
-            key = hashlib.sha256(json.dumps([task_id, spec["kind"], spec.get("repo"), spec.get("pr"),
-                                             spec.get("sha"), spec.get("run_id"), spec.get("until"), then],
-                                            sort_keys=True).encode()).hexdigest()[:16]
             desc = _describe(spec)
-            origin = orig.created_by if orig else assignee
-            gate_body = (f"Waiting for {desc}. Closed automatically by Advanced Kanban when it happens, "
-                         f"or at {_iso(spec['deadline'])} at the latest. Archive this card to stop waiting and "
-                         f"start the follow-up now.\n\n{MARKER} {json.dumps(spec, sort_keys=True)}\n")
-            gate = kb.create_task(conn, title=(TITLE_PREFIX + desc)[:200], body=gate_body, assignee=None,
-                                  created_by=origin, tenant=orig.tenant if orig else None,
-                                  idempotency_key=f"advanced-kanban:gate:{key}", workspace_kind="scratch")
-            title = (args.get("title") or (f"Continue: {orig.title}" if orig else f"After {desc}")).strip()
-            body = then + (f"\n\nContinues {task_id} ({orig.title}) after {gate} ({desc}). The wait's outcome "
-                           f"is under Parent task results; re-check live state before acting."
-                           if orig else f"\n\nStarts after {gate} ({desc}); its outcome is under Parent task results.")
-            kwargs: dict[str, Any] = dict(title=title[:200], body=body, assignee=assignee, created_by=origin,
-                                          parents=[p for p in (task_id, gate) if p],
-                                          idempotency_key=f"advanced-kanban:next:{key}", creator_task_id=task_id)
+            created_by = (orig.created_by or assignee) if orig else assignee
             if orig:
-                kwargs.update(tenant=orig.tenant, priority=orig.priority, skills=orig.skills,
-                              max_runtime_seconds=orig.max_runtime_seconds, model_override=orig.model_override,
-                              provider_override=orig.provider_override, reasoning_effort=orig.reasoning_effort)
-                if orig.workspace_kind == "dir" and orig.workspace_path:
-                    kwargs.update(workspace_kind="dir", workspace_path=orig.workspace_path)
-                elif orig.workspace_kind == "worktree":
-                    kwargs.update(workspace_kind="worktree", branch_name=orig.branch_name,
-                                  project_id=orig.project_id)
-                else:
-                    kwargs.update(workspace_kind="scratch")  # scratch is removed when this card completes
-            follow = kb.create_task(conn, **kwargs)
+                waiting_id = task_id
+            else:
+                title = (args.get("title") or f"After {desc}").strip()[:200]
+                waiting_id = kb.create_task(conn, title=title,
+                    body=then + chr(10) * 2 + f"Scheduled continuation after waiting for {desc}.",
+                    assignee=assignee, created_by=created_by, workspace_kind="scratch")
+            if not waiting_id:
+                raise RuntimeError("could not determine the card ID for this wait")
+            record = {"task_id": waiting_id, "board_db": _database_file(conn),
+                      "board": os.environ.get("HERMES_KANBAN_BOARD") or "default",
+                      "kind": spec["kind"], "repo": spec.get("repo"), "pr": spec.get("pr"),
+                      "sha": spec.get("sha"), "run_id": spec.get("run_id"), "until": spec.get("until"),
+                      "deadline": spec["deadline"], "then": then, "created": spec["created"],
+                      "created_by": created_by}
+            scheduled = False
+            try:
+                if not kb.schedule_task(conn, waiting_id,
+                        reason=f"advanced-kanban wait: {desc} (deadline {_iso(spec['deadline'])})"):
+                    raise RuntimeError(f"could not schedule card {waiting_id}")
+                scheduled = True
+                _update_waits(lambda waits: [w for w in waits if w.get("task_id") != waiting_id] + [record])
+            except Exception:
+                try:  # best effort: a storage failure here must not skip the release below
+                    _update_waits(lambda waits: [w for w in waits if w.get("task_id") != waiting_id])
+                except Exception as cleanup_exc:
+                    log.warning("could not clear wait record for %s: %s", waiting_id, cleanup_exc)
+                if scheduled:
+                    if orig:
+                        kb.unblock_task(conn, waiting_id)
+                    else:
+                        kb.archive_task(conn, waiting_id)
+                elif not orig:
+                    kb.archive_task(conn, waiting_id)
+                raise
         finally:
             conn.close()
-        return json.dumps({
-            "ok": True, "gate": gate, "follow_up": follow, "waiting_for": desc,
-            "deadline": _iso(spec["deadline"]),
-            "next": (f"Now kanban_complete {task_id} with what is done and 'continues in {follow} after {gate}'. "
-                     "Do not wait, schedule or block." if task_id else
-                     f"Tell the user: {follow} starts after {gate} ({desc}). Do not poll GitHub in chat."),
-        })
-    except Exception as exc:  # report to the model, never raise into the agent loop
+        return json.dumps({"ok": True, "task_id": waiting_id, "waiting_for": desc,
+                           "deadline": _iso(spec["deadline"]),
+                           "next": "The current card is Scheduled. Do not complete it; the gateway will comment and return it to Ready."})
+    except Exception as exc:
         return json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
 
 
@@ -289,7 +334,66 @@ def _check(spec: dict) -> Optional[str]:
     return "\n".join(lines)
 
 
+def _process_waits(board: Optional[str]) -> None:
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    conn = kbc.connect(board=board)
+    try:
+        current_db = _database_file(conn)
+        current_board = board or os.environ.get("HERMES_KANBAN_BOARD") or "default"
+        waits = _read_waits(_waits_path())
+        for record in waits:
+            record_db = record.get("board_db")
+            record_board = record.get("board")
+            if record_db and current_db:
+                same_board = record_db == current_db
+            elif record_board:
+                same_board = record_board == current_board
+            else:
+                same_board = False
+            if not same_board:
+                continue
+            task_id = record.get("task_id")
+            if not isinstance(task_id, str) or not task_id:
+                continue
+            task = kb.get_task(conn, task_id)
+            if task is None or task.status != "scheduled":
+                _update_waits(lambda current: [w for w in current if w.get("task_id") != task_id])
+                continue
+            now = _now()
+            poll_key = f"{record.get('board_db') or record.get('board')}:{task_id}"
+            if record.get("kind") != "time" and now < record["deadline"] \
+                    and now - _last_gate_poll.get(poll_key, 0) < GITHUB_POLL_S:
+                continue
+            _last_gate_poll[poll_key] = now
+            spec = {key: value for key, value in record.items()
+                    if key not in ("task_id", "board_db", "board", "then", "created_by")}
+            try:
+                outcome = _check(spec)
+            except Exception as exc:
+                log.debug("%s check failed: %s", task_id, exc)
+                outcome = None
+            if outcome is None and now >= record["deadline"]:
+                outcome = (f"TIMED OUT at {_iso(record['deadline'])} waiting for {_describe(spec)}. "
+                           "Check the live state before acting.")
+            if outcome is None:
+                continue
+            body = f"Advanced Kanban wait outcome: {outcome}{chr(10) * 2}Then: {record['then']}"
+            try:
+                kb.add_comment(conn, task_id, "advanced-kanban", body)
+                if not kb.unblock_task(conn, task_id):
+                    log.warning("could not unblock scheduled card %s after wait", task_id)
+                    continue
+                _update_waits(lambda current: [w for w in current if w.get("task_id") != task_id])
+                _last_gate_poll.pop(poll_key, None)
+            except Exception as exc:
+                log.warning("could not release scheduled card %s: %s", task_id, exc)
+    finally:
+        conn.close()
+
+
 def _process_board(board: Optional[str]) -> None:
+    _process_waits(board)
     from hermes_cli import kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc
     conn = kbc.connect(board=board)

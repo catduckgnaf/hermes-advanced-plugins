@@ -25,19 +25,24 @@ def test_repo_segments_allow_normal_dots_and_hyphens():
     assert spec['repo'] == 'owner.name/repo-name.v2'
 
 
-def test_wait_gate_stays_unassigned_while_followup_uses_requested_profile(monkeypatch):
+def test_chat_wait_creates_one_scheduled_continuation(monkeypatch, tmp_path):
     from types import ModuleType, SimpleNamespace
     calls = []
     conn = SimpleNamespace(close=lambda: None)
     kb = ModuleType('kanban_db')
     kb.create_task = lambda conn, **kwargs: calls.append(kwargs) or f't_{len(calls)}'
     kb.get_task = lambda conn, task_id: None
+    kb.schedule_task = lambda conn, task_id, reason=None: calls.append({'scheduled': task_id, 'reason': reason}) or True
+    kb.archive_task = lambda conn, task_id: True
     kbc = ModuleType('kanban_db_connect')
     kbc.connect = lambda board=None: conn
     cli = ModuleType('hermes_cli')
     cli.kanban_db, cli.kanban_db_connect = kb, kbc
     monkeypatch.setitem(__import__('sys').modules, 'hermes_cli', cli)
-    result = ak._wait_then({'wait_for': 'time', 'until': '+10m', 'then': 'Continue safely', 'assignee': 'coding'})
-    assert json.loads(result)['ok'] is True
-    assert calls[0]['assignee'] is None
-    assert calls[1]['assignee'] == 'coding'
+    monkeypatch.setattr(ak, '_waits_path', lambda: tmp_path / 'waits.json')
+    result = json.loads(ak._wait_then({'wait_for': 'time', 'until': '+10m', 'then': 'Continue safely', 'assignee': 'coding'}))
+    assert result['ok'] is True
+    assert result['task_id'] == 't_1'
+    assert len([call for call in calls if 'scheduled' not in call]) == 1
+    assert calls[-1]['scheduled'] == 't_1'
+    assert 'gate' not in result and 'follow_up' not in result
