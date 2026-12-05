@@ -33,3 +33,11 @@ def test_skill_review_from_a_chat_needs_owner_ids(plugin, hermes):
     assert command("", source=stranger).startswith("Only the owner")
     assert command("list", source=owner) == "No skill proposals are waiting for review."
     assert command("list") == "No skill proposals are waiting for review."  # local CLI/TUI: no source
+
+
+def test_manifest_lists_every_registered_tool_and_command(plugin):
+    from pathlib import Path
+    from hermes_yaml import safe_load
+    manifest = safe_load((Path(__file__).resolve().parents[1] / "plugin.yaml").read_text(encoding="utf-8"))
+    assert set(plugin.ctx.tools) == set(manifest["provides_tools"])
+    assert set(plugin.ctx.hooks) == set(manifest["provides_hooks"])

@@ -20,6 +20,7 @@ description: >
 requires_hermes: ">=0.23.5"
 provides_tools:
   - skill_proposal_explain
+  - skill_proposal_retire
 hooks:
   - transform_tool_result
   - on_kanban_dispatch_tick
