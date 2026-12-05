@@ -173,3 +173,20 @@ def test_second_wait_on_same_card_creates_no_cards_and_returns_with_two_comments
     assert len(board.comments) == 2
     assert "second checks" in board.comments[1][2]
     assert json.loads(path.read_text())["waits"] == []
+
+
+def test_persistent_wait_storage_failure_returns_scheduled_card_to_ready(monkeypatch, tmp_path):
+    board = FakeBoard()
+    install_fake_core(monkeypatch, board)
+    monkeypatch.setattr(ak, "_waits_path", lambda: tmp_path / "waits.json")
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "card-1")
+
+    def broken_storage(_update):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ak, "_update_waits", broken_storage)
+    result = json.loads(ak._wait_then({"wait_for": "ci", "repo": "owner/repo", "sha": "abcdef0",
+                                      "then": "Continue after checks", "deadline_hours": .1}))
+    assert result["ok"] is False and "disk full" in result["error"]
+    assert board.tasks["card-1"].status == "ready"  # never left parked without a wait record
+    assert board.created == 0

@@ -256,7 +256,10 @@ def _wait_then(args: Any, **_: Any) -> str:
                 scheduled = True
                 _update_waits(lambda waits: [w for w in waits if w.get("task_id") != waiting_id] + [record])
             except Exception:
-                _update_waits(lambda waits: [w for w in waits if w.get("task_id") != waiting_id])
+                try:  # best effort: a storage failure here must not skip the release below
+                    _update_waits(lambda waits: [w for w in waits if w.get("task_id") != waiting_id])
+                except Exception as cleanup_exc:
+                    log.warning("could not clear wait record for %s: %s", waiting_id, cleanup_exc)
                 if scheduled:
                     if orig:
                         kb.unblock_task(conn, waiting_id)
