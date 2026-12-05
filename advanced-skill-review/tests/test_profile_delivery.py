@@ -10,11 +10,7 @@ def test_scan_delivers_with_each_proposal_owners_profile(plugin, hermes, monkeyp
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({'id': pid, 'created_at': 1}))
         (home / 'config.yaml').write_text(
-            f'platforms:
-  telegram:
-    extra:
-      allow_from: ["{owner}"]
-')
+            f'platforms:\n  telegram:\n    extra:\n      allow_from: ["{owner}"]\n')
     plugin.ctx.settings.update(all_profiles=True, kanban_card=False, explain_wait_minutes=0)
     # No PyYAML: each owner comes from core's hermes_yaml; each send goes out as its owning profile.
     monkeypatch.setitem(sys.modules, 'yaml', None)
