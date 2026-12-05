@@ -358,8 +358,13 @@ def _process_waits(board: Optional[str]) -> None:
                 _update_waits(lambda current: [w for w in current if w.get("task_id") != task_id])
                 continue
             now = _now()
+            poll_key = f"{record.get('board_db') or record.get('board')}:{task_id}"
+            if record.get("kind") != "time" and now < record["deadline"] \
+                    and now - _last_gate_poll.get(poll_key, 0) < GITHUB_POLL_S:
+                continue
+            _last_gate_poll[poll_key] = now
             spec = {key: value for key, value in record.items()
-                    if key not in ("task_id", "then", "created_by")}
+                    if key not in ("task_id", "board_db", "board", "then", "created_by")}
             try:
                 outcome = _check(spec)
             except Exception as exc:
@@ -377,7 +382,7 @@ def _process_waits(board: Optional[str]) -> None:
                     log.warning("could not unblock scheduled card %s after wait", task_id)
                     continue
                 _update_waits(lambda current: [w for w in current if w.get("task_id") != task_id])
-                _last_gate_poll.pop(task_id, None)
+                _last_gate_poll.pop(poll_key, None)
             except Exception as exc:
                 log.warning("could not release scheduled card %s: %s", task_id, exc)
     finally:

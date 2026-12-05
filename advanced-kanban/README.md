@@ -6,7 +6,7 @@ Part of [Advanced plugins by catduckgnaf](../README.md).
 
 Simple on purpose: one tool and one hook. A worker wait schedules the current card; it does not create a gate or a follow-up card.
 
-A worker that must wait on CI, a PR review, a merge or a time calls `kanban_wait_then`. The plugin records the condition, deadline, card ID and `then` instructions atomically under `<root home>/plugin-data/advanced-kanban/waits.json`, then parks that same card in Scheduled. On each gateway dispatcher tick it checks the condition using `gh` and existing `_check_*` logic. When met or timed out, it comments with the outcome and `then` instructions, unblocks that card back to Ready, and removes the wait record. The next worker reads the comment and continues the same card. Repeated waits on that card do not create more cards.
+A worker that must wait on CI, a PR review, a merge or a time calls `kanban_wait_then`. The plugin records the condition, deadline, card ID and `then` instructions atomically under `<root home>/plugin-data/advanced-kanban/waits.json`, then parks that same card in Scheduled. On each gateway dispatcher tick it checks GitHub waits at most every 2 minutes using `gh` and existing `_check_*` logic (time waits are checked every tick). When met or timed out, it comments with the outcome and `then` instructions, unblocks that card back to Ready, and removes the wait record. The next worker reads the comment and continues the same card. Repeated waits on that card do not create more cards.
 
 A chat caller has no current card, so it must pass `assignee`; the plugin creates exactly one continuation card and schedules it in the same way.
 
