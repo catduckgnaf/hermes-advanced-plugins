@@ -34,6 +34,7 @@ def test_gate_is_not_dispatchable_on_board_with_default_assignee(tmp_path, monke
                          capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr
     dispatch = json.loads(run.stdout)
+    print(run.stdout)
     assert result['gate'] in dispatch['skipped_unassigned'], dispatch
     assert result['gate'] not in [task['task_id'] for task in dispatch['spawned']], dispatch
     now = ak._now()
