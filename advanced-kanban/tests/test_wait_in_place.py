@@ -116,6 +116,41 @@ def test_archived_wait_is_dropped_without_comment_or_unblock(monkeypatch, tmp_pa
     assert json.loads(path.read_text())["waits"] == []
 
 
+def test_processor_keeps_wait_when_another_board_does_not_have_card(monkeypatch, tmp_path):
+    board = FakeBoard()
+    path = make_wait(monkeypatch, tmp_path, board)
+    data = json.loads(path.read_text())
+    data["waits"][0]["board"] = "other-board"
+    data["waits"][0]["board_db"] = "/other/kanban.db"
+    path.write_text(json.dumps(data))
+    monkeypatch.setattr(ak, "_check", lambda spec: "must not run")
+    ak._process_waits(None)
+    assert board.comments == []
+    assert len(json.loads(path.read_text())["waits"]) == 1
+
+
+def test_worker_wait_registers_only_after_card_is_scheduled(monkeypatch, tmp_path):
+    board = FakeBoard()
+    path = tmp_path / "plugin-data" / "advanced-kanban" / "waits.json"
+    install_fake_core(monkeypatch, board)
+    monkeypatch.setattr(ak, "_waits_path", lambda: path)
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "card-1")
+    original_schedule = board.schedule_task
+
+    def schedule_then_tick(conn, task_id, *, reason=None, expected_run_id=None):
+        result = original_schedule(conn, task_id, reason=reason, expected_run_id=expected_run_id)
+        assert not path.exists()
+        ak._process_waits(None)
+        assert board.tasks[task_id].status == "scheduled"
+        return result
+
+    board.schedule_task = schedule_then_tick
+    result = json.loads(ak._wait_then({"wait_for": "ci", "repo": "owner/repo", "sha": "abcdef0",
+                                      "then": "Continue safely", "deadline_hours": .1}))
+    assert result["ok"] is True
+    assert len(json.loads(path.read_text())["waits"]) == 1
+
+
 def test_second_wait_on_same_card_creates_no_cards_and_returns_with_two_comments(monkeypatch, tmp_path):
     board = FakeBoard()
     path = make_wait(monkeypatch, tmp_path, board)

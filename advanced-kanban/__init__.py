@@ -49,6 +49,15 @@ def _iso(ts: int) -> str:
     return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _database_file(conn) -> Optional[str]:
+    try:
+        row = conn.execute("PRAGMA database_list").fetchone()
+        value = row["file"] if hasattr(row, "keys") else row[2]
+        return str(value) if value else None
+    except (AttributeError, IndexError, TypeError, KeyError):
+        return None
+
+
 def _waits_path() -> Path:
     try:
         from hermes_constants import get_default_hermes_root
@@ -231,18 +240,29 @@ def _wait_then(args: Any, **_: Any) -> str:
                 waiting_id = kb.create_task(conn, title=title,
                     body=then + chr(10) * 2 + f"Scheduled continuation after waiting for {desc}.",
                     assignee=assignee, created_by=created_by, workspace_kind="scratch")
-            record = {"task_id": waiting_id, "kind": spec["kind"], "repo": spec.get("repo"),
-                      "pr": spec.get("pr"), "sha": spec.get("sha"), "run_id": spec.get("run_id"),
-                      "until": spec.get("until"), "deadline": spec["deadline"], "then": then,
-                      "created": spec["created"], "created_by": created_by}
-            _update_waits(lambda waits: [w for w in waits if w.get("task_id") != waiting_id] + [record])
+            if not waiting_id:
+                raise RuntimeError("could not determine the card ID for this wait")
+            record = {"task_id": waiting_id, "board_db": _database_file(conn),
+                      "board": os.environ.get("HERMES_KANBAN_BOARD") or "default",
+                      "kind": spec["kind"], "repo": spec.get("repo"), "pr": spec.get("pr"),
+                      "sha": spec.get("sha"), "run_id": spec.get("run_id"), "until": spec.get("until"),
+                      "deadline": spec["deadline"], "then": then, "created": spec["created"],
+                      "created_by": created_by}
+            scheduled = False
             try:
                 if not kb.schedule_task(conn, waiting_id,
                         reason=f"advanced-kanban wait: {desc} (deadline {_iso(spec['deadline'])})"):
                     raise RuntimeError(f"could not schedule card {waiting_id}")
+                scheduled = True
+                _update_waits(lambda waits: [w for w in waits if w.get("task_id") != waiting_id] + [record])
             except Exception:
                 _update_waits(lambda waits: [w for w in waits if w.get("task_id") != waiting_id])
-                if not orig:
+                if scheduled:
+                    if orig:
+                        kb.unblock_task(conn, waiting_id)
+                    else:
+                        kb.archive_task(conn, waiting_id)
+                elif not orig:
                     kb.archive_task(conn, waiting_id)
                 raise
         finally:
@@ -316,10 +336,24 @@ def _process_waits(board: Optional[str]) -> None:
     from hermes_cli import kanban_db_connect as kbc
     conn = kbc.connect(board=board)
     try:
+        current_db = _database_file(conn)
+        current_board = board or os.environ.get("HERMES_KANBAN_BOARD") or "default"
         waits = _read_waits(_waits_path())
         for record in waits:
+            record_db = record.get("board_db")
+            record_board = record.get("board")
+            if record_db and current_db:
+                same_board = record_db == current_db
+            elif record_board:
+                same_board = record_board == current_board
+            else:
+                same_board = False
+            if not same_board:
+                continue
             task_id = record.get("task_id")
-            task = kb.get_task(conn, task_id) if task_id else None
+            if not isinstance(task_id, str) or not task_id:
+                continue
+            task = kb.get_task(conn, task_id)
             if task is None or task.status != "scheduled":
                 _update_waits(lambda current: [w for w in current if w.get("task_id") != task_id])
                 continue
