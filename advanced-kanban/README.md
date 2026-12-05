@@ -24,7 +24,7 @@ Legacy `WAIT:` gate cards in Ready or Blocked continue to be closed when their c
 
 **Requires** Hermes Agent 0.23.5 or newer and the `gh` CLI logged in for the gateway's user.
 
-**Disclosure:** runs `gh` read-only from a short-lived background thread in the gateway after dispatcher ticks, writes current-card wait state only under `<root>/plugin-data/advanced-kanban/waits.json` (+ its lock file), and comments/unblocks the card on release. It creates no separate gate card. Legacy `WAIT:` gates continue to be completed by the existing compatibility path. No GitHub writes, credentials handled or telemetry.
+**Disclosure:** runs `gh` read-only from a short-lived background thread in the gateway after dispatcher ticks, writes current-card wait state only under `<root>/plugin-data/advanced-kanban/waits.json` (+ its lock file; an unreadable file is renamed to `waits.json.bad-<time>` with a logged warning), and comments/unblocks the card on release. It creates no separate gate card. Legacy `WAIT:` gates continue to be completed by the existing compatibility path. No GitHub writes, credentials handled or telemetry.
 
 **Design limits:** uses `hermes_cli.kanban_db` (`create_task`, `get_task`, `schedule_task`, `add_comment`, `unblock_task`, and legacy `complete_task`) and `kanban_db_connect.connect` directly; `hermes plugins validate` may flag private imports. If an update breaks those APIs, waits remain Scheduled until manually unblocked or archived. No core patch, no GitHub writes, no network besides `gh`.
 
