@@ -507,3 +507,34 @@ def test_revision_brief_follows_review_recommendation(plugin, hermes):
     assert "Reviewer options (verbatim): Add boundary tests" in brief
     assert "Owner pick: follow reviewer recommendation" in brief
     assert "state which reviewer points it addressed" in brief
+
+
+def test_concurrent_review_validation_and_save_are_one_transaction(plugin, hermes):
+    root, _ = hermes
+    key = "coding:duplicate-review"
+    barrier = Barrier(2)
+    accepted = []
+    rejected = []
+
+    def submit(index):
+        barrier.wait()
+
+        def reject_duplicate(current):
+            if current.get("review"):
+                raise ValueError("already reviewed")
+
+        try:
+            plugin.store.save_explanation(root, key, {"reviewed_by": "default", "why": str(index)},
+                                         review=True, validate=reject_duplicate)
+            accepted.append(index)
+        except ValueError:
+            rejected.append(index)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(submit, index) for index in range(2)]
+        for future in futures:
+            future.result()
+
+    assert len(accepted) == 1
+    assert len(rejected) == 1
+    assert plugin.store.load_explanation(root, key)["review"]["why"] == str(accepted[0])

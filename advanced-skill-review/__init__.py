@@ -197,16 +197,18 @@ def _explain(args: Any, **_: Any) -> str:
                 claimed = 0
             if rnd and claimed == rnd:  # only the card for the active round can answer it
                 exp["review_round"] = rnd
-        stored = store.load_explanation(root, rec["_key"]) or {}
         review = bool(reviewer and caller == reviewer)
-        previous_review = stored.get("review") or {}
-        same_review_round = (not exp.get("review_round") or
-                             previous_review.get("review_round") == exp.get("review_round"))
-        if review and previous_review and same_review_round:
-            raise ValueError(f"{reviewer} already reviewed this proposal; its review stands")
-        if not review and stored.get("review"):
-            raise ValueError(f"{reviewer or 'The reviewer'} already reviewed this proposal; the review stands")
-        store.save_explanation(root, rec["_key"], exp, review=review)
+
+        def validate_submission(stored: dict) -> None:
+            previous_review = stored.get("review") or {}
+            same_review_round = (not exp.get("review_round") or
+                                 previous_review.get("review_round") == exp.get("review_round"))
+            if review and previous_review and same_review_round:
+                raise ValueError(f"{reviewer} already reviewed this proposal; its review stands")
+            if not review and previous_review:
+                raise ValueError(f"{reviewer or 'The reviewer'} already reviewed this proposal; the review stands")
+
+        store.save_explanation(root, rec["_key"], exp, review=review, validate=validate_submission)
         note = _supersede(root, rec, str(args.get("supersedes") or "").strip())
         if reviewer and caller != reviewer:
             nxt = (f"Recorded. {reviewer} reviews it next and then the owner decides with /skill-review. Do not "

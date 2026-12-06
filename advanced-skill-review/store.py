@@ -8,7 +8,7 @@ import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 try:
     import fcntl
@@ -109,13 +109,16 @@ def explanation_lock(root: Path, key: str) -> Iterator[None]:
         yield
 
 
-def save_explanation(root: Path, key: str, exp: dict, *, review: bool = False) -> None:
+def save_explanation(root: Path, key: str, exp: dict, *, review: bool = False,
+                     validate: Optional[Callable[[dict], None]] = None) -> None:
     # Atomic replacement alone prevents partial JSON, not lost updates. Keep the lock
-    # around the complete read-normalize-update-write transaction.
+    # around the complete read-normalize-validate-update-write transaction.
     with explanation_lock(root, key):
         current = load_explanation(root, key) or {}
         if "author" not in current and "review" not in current:
             current = {"review": current} if current.get("reviewed_by") else {"author": current}
+        if validate:
+            validate(current)
         current["review" if review else "author"] = exp
         _atomic_write(explanation_path(root, key), current)
 
