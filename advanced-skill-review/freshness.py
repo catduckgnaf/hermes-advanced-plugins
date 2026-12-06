@@ -78,10 +78,44 @@ def _one(home: Path, op: dict) -> tuple[str, str]:
     return CURRENT, ""  # unknown operation: leave it to normal review
 
 
+def _staged(staged: dict[str, dict[str, str]], name: str, op: dict) -> tuple[str, str]:
+    """Check an op on a skill created earlier in the same batch against the batch's own files, and apply it."""
+    files, action = staged[name], str(op.get("action") or "")
+    rel = str(op.get("file_path") or "SKILL.md")
+    if action == "delete":
+        del staged[name]
+    elif action == "edit":
+        files["SKILL.md"] = str(op.get("content") or "")
+    elif action == "write_file":
+        files[rel] = str(op.get("file_content") or "")
+    elif action == "patch":
+        old, new = str(op.get("old_string") or ""), str(op.get("new_string") or "")
+        text = files.get(rel)
+        if text is None:
+            return STALE, f"{name}/{rel} is patched but this batch never writes it"
+        if not old or old not in text:
+            return STALE, f"{name}/{rel} as this batch writes it does not contain the text it changes: {' '.join(old.split())[:90]!r}"
+        files[rel] = text.replace(old, new, 1)
+    elif action == "create":
+        return STALE, f"{name} is created twice in this batch"
+    return CURRENT, ""
+
+
 def check(rec: dict) -> tuple[str, str]:
     """(status, one-line reason). Any stale operation makes the whole proposal stale."""
     home = Path(rec.get("_home") or ".")
-    results = [_one(home, op) for op in _ops(rec)]
+    results: list[tuple[str, str]] = []
+    staged: dict[str, dict[str, str]] = {}  # skills this batch creates: {name: {relative path: text}}
+    for op in _ops(rec):
+        name = str(op.get("name") or "")
+        if name in staged:
+            # No live copy exists yet: check the op against what earlier ops in this batch wrote.
+            results.append(_staged(staged, name, op))
+            continue
+        result = _one(home, op)
+        if str(op.get("action") or "") == "create" and result[0] == CURRENT:
+            staged[name] = {"SKILL.md": str(op.get("content") or "")}
+        results.append(result)
     if not results:
         return CURRENT, ""
     stale = list(dict.fromkeys(why for status, why in results if status == STALE))
