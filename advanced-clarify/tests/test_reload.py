@@ -119,7 +119,6 @@ def test_reload_of_the_same_profile_restarts_the_delivery_loop(monkeypatch):
             c1.factories[0](native, None)
         loop.run_until_complete(connect())
         assert len(c1.spawned) == 1
-        c1.spawned[0].finished = True  # the reload cancelled the old module's loop
 
         second, c2 = load("acl_reload_second"), Ctx()
         c2.profile_name = "profile-r"
@@ -128,6 +127,9 @@ def test_reload_of_the_same_profile_restarts_the_delivery_loop(monkeypatch):
 
         async def tick():
             c2.hooks["on_kanban_dispatch_tick"](board="default")
+        loop.run_until_complete(tick())
+        assert len(c2.spawned) == 0  # the old loop's cancellation has not finished: no second loop
+        c1.spawned[0].finished = True  # now it has
         loop.run_until_complete(tick())
         assert len(c2.spawned) == 1  # restarted once
         loop.run_until_complete(tick())

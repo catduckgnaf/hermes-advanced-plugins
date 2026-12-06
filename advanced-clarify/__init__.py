@@ -513,12 +513,13 @@ def _telegram_factory(native: Any, adapter: Any) -> None:
         _S["task"] = _S["ctx"].spawn_task(_loop(), name=f"{PLUGIN}:loop")
     except RuntimeError:
         log.warning("no running event loop at connect; delivery loop not started")
-    _runtime()[_S["profile"]] = {"app": native, "adapter": adapter, "loop": _S["loop"]}
+    _runtime()[_S["profile"]] = {"app": native, "adapter": adapter, "loop": _S["loop"], "task": _S["task"]}
 
 
 def _ensure_loop(**_: Any) -> None:
     """Restart the delivery loop when a plugin reload cancelled it. Runs on every Kanban dispatch tick,
-    a hook core re-registers on reload; does nothing before the gateway has connected or while the loop runs."""
+    a hook core re-registers on reload; does nothing before the gateway has connected or while any loop for
+    this profile, including the pre-reload one still finishing its cancellation, is running."""
     loop, task = _S.get("loop"), _S.get("task")
     if _S.get("app") is None or loop is None or loop.is_closed() or (task is not None and not task.done()):
         return
@@ -527,6 +528,8 @@ def _ensure_loop(**_: Any) -> None:
         current = _S.get("task")
         if current is None or current.done():
             _S["task"] = _S["ctx"].spawn_task(_loop(), name=f"{PLUGIN}:loop")
+            if shared := _runtime().get(_S["profile"]):
+                shared["task"] = _S["task"]
             log.info("delivery loop restarted after a plugin reload")
     try:
         running = asyncio.get_running_loop()
@@ -663,6 +666,7 @@ def register(ctx: Any) -> None:
     _S["ctx"], _S["profile"] = ctx, getattr(ctx, "profile_name", "default") or "default"
     if previous := _runtime().get(_S["profile"]):  # a reload: adopt this profile's connected client
         _S["app"], _S["adapter"], _S["loop"] = previous["app"], previous["adapter"], previous["loop"]
+        _S["task"] = previous.get("task")  # cancelled by the reload, maybe not finished yet: wait for it
     ctx.register_hook("on_kanban_dispatch_tick", _ensure_loop)
     ctx.register_tool(name="clarify_later", toolset="advanced-clarify", schema=SCHEMA, handler=_tool)
     ctx.register_cli_command(name="clarify", help="Questions for the owner from scripts, cron and Kanban",
