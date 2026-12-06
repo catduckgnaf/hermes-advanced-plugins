@@ -97,14 +97,22 @@ def explanation_path(root: Path, key: str) -> Path:
     return data_dir(root) / "explanations" / (key.replace(":", "-") + ".json")
 
 
-def save_explanation(root: Path, key: str, exp: dict) -> None:
-    _atomic_write(explanation_path(root, key), exp)
+def save_explanation(root: Path, key: str, exp: dict, *, review: bool = False) -> None:
+    current = load_explanation(root, key) or {}
+    if "author" not in current and "review" not in current:
+        current = {"review": current} if current.get("reviewed_by") else {"author": current}
+    current["review" if review else "author"] = exp
+    _atomic_write(explanation_path(root, key), current)
 
 
 def load_explanation(root: Path, key: str) -> Optional[dict]:
     try:
         data = json.loads(explanation_path(root, key).read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else None
+        if not isinstance(data, dict):
+            return None
+        if "author" in data or "review" in data:
+            return data
+        return {"review": data} if data.get("reviewed_by") else {"author": data}
     except (OSError, ValueError):
         return None
 
@@ -154,21 +162,52 @@ def _age(created: float) -> str:
     return f"{mins} min" if mins < 120 else f"{mins // 60} h" if mins < 2880 else f"{mins // 1440} days"
 
 
+def explanation_parts(exp: Optional[dict]) -> tuple[dict, dict]:
+    """Return author and reviewer records, accepting both normalized and legacy records."""
+    exp = exp or {}
+    if "author" in exp or "review" in exp:
+        return exp.get("author") or {}, exp.get("review") or {}
+    return ({}, exp) if exp.get("reviewed_by") else (exp, {})
+
+
+def decision_record(exp: Optional[dict]) -> dict:
+    """The reviewer's recommendation takes precedence; before review, use the author's options."""
+    author, review = explanation_parts(exp)
+    return review or author
+
+
+def recorded_review(exp: Optional[dict]) -> dict:
+    """Return review metadata when available, preserving legacy reviewed_by records."""
+    return explanation_parts(exp)[1]
+
+
 def describe(rec: dict, exp: Optional[dict], reviewer: str = "") -> str:
-    """The proposal in plain words: what, why, what changes, what to decide, options. With a configured
-    ``reviewer`` it also says whether that profile reviewed it."""
+    """Present the author's proposal and reviewer recommendation as distinct parts."""
+    exp = exp or {}
+    author, review = explanation_parts(exp)
     lines = [f"Skill proposal from {rec['_profile']}: {rec.get('action') or '?'} {skill_names(rec)}",
-             f"What: {rec.get('summary') or '(no summary)'}"]
-    if reviewer:
-        lines.append(f"Reviewed by {reviewer}." if (exp or {}).get("reviewed_by") == reviewer
-                     else f"Not reviewed by {reviewer} in time; check the diff yourself.")
-    if exp:
-        lines += [f"Why: {exp['why']}", f"Changes: {exp['changes']}", f"You decide: {exp['needed']}"]
-        for i, opt in enumerate(exp.get("options") or [], 1):
-            lines.append(f"Option {i}: {opt}")
-        lines.append(f"Recommended: {recommended_label(exp)}")
+             f"What: {rec.get('summary') or '(no summary)'}", f"Proposed by {rec['_profile']}"]
+    if author:
+        lines += [f"Why: {author.get('why', '(unknown)')}", f"Changes: {author.get('changes', '(unknown)')}"]
     else:
-        lines.append("Why: no reason given by the agent. Check the diff before approving.")
+        lines.append("Why: no reason given by the agent; author explanation unknown (legacy review record).")
+    if review:
+        lines += [f"Reviewer {review.get('reviewed_by') or reviewer or 'unknown'} recommends",
+                  f"Recommendation: {recommended_label(review)}"]
+        if review.get("why"):
+            lines.append(f"Reviewer notes: {review['why']}")
+        lines.append(f"What to check: {review.get('needed', '(not specified)')}")
+        for i, opt in enumerate(review.get('options') or [], 1):
+            lines.append(f"Option {i}: {opt}")
+    elif author:
+        lines += [f"You decide: {author.get('needed', '(not specified)')}"]
+        for i, opt in enumerate(author.get('options') or [], 1):
+            lines.append(f"Option {i}: {opt}")
+        lines.append(f"Recommended: {recommended_label(author)}")
+    else:
+        lines.append("Reviewer recommendation: not recorded.")
+    if reviewer:
+        lines.append(f"Review status: {'Reviewed by ' + reviewer if review else 'Not reviewed by ' + reviewer + ' in time'}.")
     lines.append(f"Staged {_age(rec.get('created_at'))} ago ({rec.get('origin') or 'foreground'}), id {rec['id']}.")
     return "\n".join(lines)
 
@@ -184,23 +223,23 @@ def _brief(text: Any, limit: int) -> str:
 
 
 def card(rec: dict, exp: Optional[dict], reviewer: str = "") -> str:
-    """The owner's view for a quick decision: a few short lines, no option list (the buttons are the
-    options). ``describe`` keeps the full text for agents and ``/skill-review list``."""
-    lines = [f"{skill_names(rec)} (from {rec['_profile']})"]
-    if exp:
-        lines.append(_brief(exp.get("changes"), 240))
-        lines.append("Why: " + _brief(exp.get("why"), 180))
-        needed = _brief(exp.get("needed"), 180)
-        if needed and needed.lower().rstrip(".") not in ("nothing special", "none", "nothing"):
-            lines.append("Check: " + needed)
-    else:
-        lines.append(_brief(rec.get("summary"), 180) or "(no summary)")
-        lines.append("No reason given by the agent. Check the diff before approving.")
-    if reviewer:
-        lines.append(f"Reviewed by {reviewer}." if (exp or {}).get("reviewed_by") == reviewer
-                     else f"Not reviewed by {reviewer} in time.")
-    if (exp or {}).get("options"):
-        lines.append("Revise = send it back to the agent with that change; nothing is applied yet.")
+    """Short owner decision card with distinct proposal and review labels."""
+    exp = exp or {}
+    author, review = explanation_parts(exp)
+    lines = [f"{skill_names(rec)} (from {rec['_profile']})", f"Proposed by {rec['_profile']}"]
+    lines.append(_brief((author or {}).get("changes") or rec.get("summary"), 180))
+    lines.append("Why: " + _brief((author or {}).get("why") or "author explanation unknown", 120))
+    if review:
+        lines += [f"Reviewer {review.get('reviewed_by') or reviewer or 'unknown'} recommends: " +
+                  _brief(recommended_label(review), 120)]
+        if review.get("why"):
+            lines.append("Reviewer notes: " + _brief(review["why"], 120))
+        if review.get("needed"):
+            lines.append("Check: " + _brief(review["needed"], 120))
+    elif reviewer:
+        lines.append(f"Reviewer {reviewer}: recommendation not recorded.")
+    if (review or author).get("options"):
+        lines.append("Revise = send it back to do the reviewer recommendation.")
     lines.append(f"id {rec['id']}, staged {_age(rec.get('created_at'))} ago")
     return "\n".join(lines)
 
