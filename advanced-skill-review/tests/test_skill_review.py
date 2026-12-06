@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
@@ -424,6 +426,28 @@ def test_telegram_target_uses_the_owning_profiles_allowlist(plugin, monkeypatch,
     monkeypatch.setitem(__import__('sys').modules, 'yaml', None)
     assert plugin.actions.telegram_target('', home) == 'telegram:321'
 
+
+
+def test_concurrent_author_and_review_saves_preserve_both(plugin, hermes):
+    root, _ = hermes
+    for index in range(20):
+        key = f"coding:concurrent-{index}"
+        barrier = Barrier(2)
+        author = {"why": "author", "changes": "author change"}
+        review = {"why": "review", "changes": "review change", "reviewed_by": "default"}
+
+        def save(exp, is_review):
+            barrier.wait()
+            plugin.store.save_explanation(root, key, exp, review=is_review)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            left = pool.submit(save, author, False)
+            right = pool.submit(save, review, True)
+            left.result()
+            right.result()
+        saved = plugin.store.load_explanation(root, key)
+        assert saved["author"]["why"] == "author"
+        assert saved["review"]["why"] == "review"
 
 
 def test_legacy_explanation_loads_as_author_or_review(plugin, hermes):

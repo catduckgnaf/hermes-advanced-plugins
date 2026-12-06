@@ -97,12 +97,27 @@ def explanation_path(root: Path, key: str) -> Path:
     return data_dir(root) / "explanations" / (key.replace(":", "-") + ".json")
 
 
+@contextmanager
+def explanation_lock(root: Path, key: str) -> Iterator[None]:
+    """Serialize each explanation's read-modify-write across plugin processes."""
+    path = explanation_path(root, key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_suffix(".lock")
+    with open(lock_path, "a+") as lock:
+        if fcntl:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def save_explanation(root: Path, key: str, exp: dict, *, review: bool = False) -> None:
-    current = load_explanation(root, key) or {}
-    if "author" not in current and "review" not in current:
-        current = {"review": current} if current.get("reviewed_by") else {"author": current}
-    current["review" if review else "author"] = exp
-    _atomic_write(explanation_path(root, key), current)
+    # Atomic replacement alone prevents partial JSON, not lost updates. Keep the lock
+    # around the complete read-normalize-update-write transaction.
+    with explanation_lock(root, key):
+        current = load_explanation(root, key) or {}
+        if "author" not in current and "review" not in current:
+            current = {"review": current} if current.get("reviewed_by") else {"author": current}
+        current["review" if review else "author"] = exp
+        _atomic_write(explanation_path(root, key), current)
 
 
 def load_explanation(root: Path, key: str) -> Optional[dict]:
