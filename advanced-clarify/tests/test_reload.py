@@ -1,4 +1,5 @@
 """Clarify handlers stay within their registered profile and do not modify core handler order."""
+import asyncio
 import importlib.util
 import sys
 import types
@@ -19,13 +20,16 @@ class Ctx:
     profile_name = "default"
 
     def __init__(self):
-        self.factories, self.spawned, self.toolsets = [], [], []
+        self.factories, self.spawned, self.toolsets, self.hooks = [], [], [], {}
 
     def register_telegram_handler(self, f):
         self.factories.append(f)
 
     def register_tool(self, name, toolset, **kwargs):
         self.toolsets.append((name, toolset))
+
+    def register_hook(self, name, callback):
+        self.hooks[name] = callback
 
     def spawn_task(self, coro, name=None):
         coro.close()
@@ -38,8 +42,10 @@ class Ctx:
 
 
 class Task:
+    finished = False
+
     def done(self):
-        return False
+        return self.finished
 
     def cancel(self):
         pass
@@ -96,3 +102,36 @@ def test_registering_another_profile_does_not_take_over_the_first_profile_client
     assert len(native.handlers) == 2
     assert not hasattr(native, "_advanced_clarify")
     assert len(c2.spawned) == 0
+    c2.hooks["on_kanban_dispatch_tick"](board="default")  # profile-b never connected: nothing to restart
+    assert len(c2.spawned) == 0
+
+
+def test_reload_of_the_same_profile_restarts_the_delivery_loop(monkeypatch):
+    install_telegram_stubs(monkeypatch)
+    monkeypatch.delitem(sys.modules, "_advanced_clarify_runtime", raising=False)
+    loop = asyncio.new_event_loop()
+    try:
+        first, c1, native = load("acl_reload_first"), Ctx(), Native()
+        c1.profile_name = "profile-r"
+        first.register(c1)
+
+        async def connect():
+            c1.factories[0](native, None)
+        loop.run_until_complete(connect())
+        assert len(c1.spawned) == 1
+        c1.spawned[0].finished = True  # the reload cancelled the old module's loop
+
+        second, c2 = load("acl_reload_second"), Ctx()
+        c2.profile_name = "profile-r"
+        second.register(c2)
+        assert second._S["app"] is native  # adopted without the factory running again
+
+        async def tick():
+            c2.hooks["on_kanban_dispatch_tick"](board="default")
+        loop.run_until_complete(tick())
+        assert len(c2.spawned) == 1  # restarted once
+        loop.run_until_complete(tick())
+        assert len(c2.spawned) == 1  # and not again while it runs
+        assert len(native.handlers) == 2  # handlers were not added twice
+    finally:
+        loop.close()

@@ -20,6 +20,7 @@ import socket
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 from typing import Any, Optional
 
@@ -29,6 +30,21 @@ log = logging.getLogger("advanced-clarify")
 PLUGIN = "advanced-clarify"
 _S: dict[str, Any] = {"ctx": None, "profile": "default", "app": None, "adapter": None, "task": None,
                       "loop": None}
+_RUNTIME = f"_{PLUGIN.replace('-', '_')}_runtime"
+
+
+def _runtime() -> dict[str, dict[str, Any]]:
+    """Each profile's connected Telegram client and event loop, kept across plugin reloads.
+
+    A reload re-runs this module and cancels the delivery task it spawned, but the gateway keeps the
+    same connected client and never calls the Telegram factory again. Keyed by profile, so one profile
+    never adopts another profile's client."""
+    holder = sys.modules.get(_RUNTIME)
+    if holder is None:
+        holder = sys.modules.setdefault(_RUNTIME, types.ModuleType(_RUNTIME))
+    if not hasattr(holder, "clients"):
+        holder.clients = {}
+    return holder.clients
 def _lease_holder() -> str:
     return f"{socket.gethostname()}:{os.getpid()}:{_S['profile']}"
 
@@ -484,8 +500,9 @@ def _reply_handler() -> Any:
 def _telegram_factory(native: Any, adapter: Any) -> None:
     """Register this profile's handlers when the gateway connects.
 
-    Plugin updates do not rewire an already-running Telegram client; restart the gateway to apply them.
-    This avoids modifying core's handler order or sharing clients between profiles.
+    Plugin updates do not rewire an already-running Telegram client: the handlers added here stay, and
+    ``_ensure_loop`` restarts the delivery loop a reload cancelled. This avoids modifying core's handler
+    order or sharing clients between profiles.
     """
     from telegram.ext import CallbackQueryHandler
     _S["app"], _S["adapter"] = native, adapter
@@ -496,6 +513,29 @@ def _telegram_factory(native: Any, adapter: Any) -> None:
         _S["task"] = _S["ctx"].spawn_task(_loop(), name=f"{PLUGIN}:loop")
     except RuntimeError:
         log.warning("no running event loop at connect; delivery loop not started")
+    _runtime()[_S["profile"]] = {"app": native, "adapter": adapter, "loop": _S["loop"]}
+
+
+def _ensure_loop(**_: Any) -> None:
+    """Restart the delivery loop when a plugin reload cancelled it. Runs on every Kanban dispatch tick,
+    a hook core re-registers on reload; does nothing before the gateway has connected or while the loop runs."""
+    loop, task = _S.get("loop"), _S.get("task")
+    if _S.get("app") is None or loop is None or loop.is_closed() or (task is not None and not task.done()):
+        return
+
+    def start() -> None:
+        current = _S.get("task")
+        if current is None or current.done():
+            _S["task"] = _S["ctx"].spawn_task(_loop(), name=f"{PLUGIN}:loop")
+            log.info("delivery loop restarted after a plugin reload")
+    try:
+        running = asyncio.get_running_loop()
+    except RuntimeError:
+        running = None
+    if running is loop:
+        start()
+    else:
+        loop.call_soon_threadsafe(start)
 
 
 # --------------------------------------------------------------------------- /clarify-review
@@ -621,6 +661,9 @@ def _cli(args: Any) -> None:
 
 def register(ctx: Any) -> None:
     _S["ctx"], _S["profile"] = ctx, getattr(ctx, "profile_name", "default") or "default"
+    if previous := _runtime().get(_S["profile"]):  # a reload: adopt this profile's connected client
+        _S["app"], _S["adapter"], _S["loop"] = previous["app"], previous["adapter"], previous["loop"]
+    ctx.register_hook("on_kanban_dispatch_tick", _ensure_loop)
     ctx.register_tool(name="clarify_later", toolset="advanced-clarify", schema=SCHEMA, handler=_tool)
     ctx.register_cli_command(name="clarify", help="Questions for the owner from scripts, cron and Kanban",
                              setup_fn=_cli_setup, handler_fn=_cli)
