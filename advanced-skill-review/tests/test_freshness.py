@@ -63,9 +63,20 @@ def test_check_reports_current_applied_and_stale(plugin, hermes, monkeypatch):
 def test_batch_that_creates_a_skill_and_writes_its_files_is_current(plugin, tmp_path):
     ops = [{"action": "create", "name": "new-s", "content": "---\nname: new-s\n---\n"},
            {"action": "write_file", "name": "new-s", "file_path": "references/a.md", "file_content": "A"},
-           {"action": "patch", "name": "new-s", "old_string": "x", "new_string": "y"}]
+           {"action": "patch", "name": "new-s", "file_path": "references/a.md", "old_string": "A", "new_string": "B"},
+           {"action": "patch", "name": "new-s", "old_string": "name: new-s", "new_string": "name: new-s\nversion: 1"}]
     rec = {"_home": str(tmp_path), "payload": {"action": "batch", "operations": ops}}
     assert plugin.freshness.check(rec) == ("current", "")
+
+
+def test_patch_after_create_is_checked_against_what_the_batch_writes(plugin, tmp_path):
+    ops = [{"action": "create", "name": "new-s", "content": "---\nname: new-s\n---\n"},
+           {"action": "patch", "name": "new-s", "old_string": "not in the created text", "new_string": "y"}]
+    rec = {"_home": str(tmp_path), "payload": {"action": "batch", "operations": ops}}
+    status, why = plugin.freshness.check(rec)
+    assert status == "stale" and "new-s/SKILL.md as this batch writes it" in why
+    ops[1] = {"action": "patch", "name": "new-s", "file_path": "references/never.md", "old_string": "a", "new_string": "b"}
+    assert plugin.freshness.check(rec) == ("stale", "new-s/references/never.md is patched but this batch never writes it")
 
 
 def test_write_to_a_missing_skill_without_a_create_is_still_stale(plugin, tmp_path):
