@@ -60,6 +60,20 @@ def test_check_reports_current_applied_and_stale(plugin, hermes, monkeypatch):
     assert plugin.freshness.check(rec) == ("stale", "skill 'demo-s' no longer exists")
 
 
+def test_batch_that_creates_a_skill_and_writes_its_files_is_current(plugin, tmp_path):
+    ops = [{"action": "create", "name": "new-s", "content": "---\nname: new-s\n---\n"},
+           {"action": "write_file", "name": "new-s", "file_path": "references/a.md", "file_content": "A"},
+           {"action": "patch", "name": "new-s", "old_string": "x", "new_string": "y"}]
+    rec = {"_home": str(tmp_path), "payload": {"action": "batch", "operations": ops}}
+    assert plugin.freshness.check(rec) == ("current", "")
+
+
+def test_write_to_a_missing_skill_without_a_create_is_still_stale(plugin, tmp_path):
+    ops = [{"action": "write_file", "name": "gone-s", "file_path": "references/a.md", "file_content": "A"}]
+    rec = {"_home": str(tmp_path), "payload": {"action": "batch", "operations": ops}}
+    assert plugin.freshness.check(rec) == ("stale", "skill 'gone-s' no longer exists")
+
+
 def test_short_replacement_is_not_taken_as_applied(plugin):
     rec = {"_home": "/nonexistent", "payload": {"action": "patch", "name": "x", "old_string": "a", "new_string": "b"}}
     assert plugin.freshness.check(rec)[0] == "stale"

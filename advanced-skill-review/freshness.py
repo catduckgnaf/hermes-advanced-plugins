@@ -81,7 +81,18 @@ def _one(home: Path, op: dict) -> tuple[str, str]:
 def check(rec: dict) -> tuple[str, str]:
     """(status, one-line reason). Any stale operation makes the whole proposal stale."""
     home = Path(rec.get("_home") or ".")
-    results = [_one(home, op) for op in _ops(rec)]
+    results, created = [], set()
+    for op in _ops(rec):
+        name = str(op.get("name") or "")
+        if name in created:
+            # An earlier op in this batch creates the skill, so there is no live copy to compare with:
+            # write_file/patch/edit act on what the create writes, not on a skill that "no longer exists".
+            results.append((CURRENT, ""))
+            continue
+        result = _one(home, op)
+        if str(op.get("action") or "") == "create" and result[0] == CURRENT:
+            created.add(name)
+        results.append(result)
     if not results:
         return CURRENT, ""
     stale = list(dict.fromkeys(why for status, why in results if status == STALE))
