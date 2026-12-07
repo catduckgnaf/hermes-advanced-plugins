@@ -1,4 +1,30 @@
-from test_background_approve import stage, run_review
+import json
+import os
+
+
+def stage(monkeypatch, home, name):
+    from tools.skill_manager_tool import skill_manage
+    old = os.environ['HERMES_HOME']
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    try:
+        result = skill_manage(action='create', name=name,
+                              content=f'---\nname: {name}\ndescription: Demo skill {name}\n---\n\n# {name}\n')
+    finally:
+        monkeypatch.setenv('HERMES_HOME', old)
+    data = json.loads(result)
+    assert data.get('staged') is True, result
+    return data['pending_id'], result
+
+
+def run_review(plugin, monkeypatch, answers, arg=''):
+    from hermes_cli.plugin_choices import bind_asker
+    asked = []
+    def asker(question, labels):
+        asked.append((question, labels))
+        want = answers.pop(0) if answers else None
+        return next((label for label in labels if want and label.lower().startswith(want.lower())), None)
+    with bind_asker(asker):
+        return plugin.ctx.commands['skill-review'](arg), asked
 
 
 def test_approve_all_skips_failure_and_continues(plugin, hermes, monkeypatch):
