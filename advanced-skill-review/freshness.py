@@ -45,9 +45,20 @@ def _read(path: Path) -> Optional[str]:
         return None
 
 
-def _one(home: Path, op: dict) -> tuple[str, str]:
+def shared_repo(root: Path, configured: str = "skills-repo") -> Path:
+    """Resolve the configured shared skills checkout relative to the Hermes root."""
+    path = Path(str(configured or "skills-repo")).expanduser()
+    return path if path.is_absolute() else Path(root) / path
+
+
+def _one(home: Path, op: dict, root: Optional[Path] = None,
+         publish_repo: str = "skills-repo") -> tuple[str, str]:
     action, name = str(op.get("action") or ""), str(op.get("name") or "")
-    d = skill_dir(home, name)
+    target = str(op.get("target_profile") or "")
+    target_home = (root / "profiles" / target) if root and target and target != "default" else (root if root and target == "default" else home)
+    d = skill_dir(target_home, name)
+    if d is None and root:
+        d = skill_dir(shared_repo(root, publish_repo), name)
     if action == "delete":
         return (APPLIED, f"{name} is already gone") if d is None else (CURRENT, "")
     if action == "create":
@@ -78,10 +89,45 @@ def _one(home: Path, op: dict) -> tuple[str, str]:
     return CURRENT, ""  # unknown operation: leave it to normal review
 
 
-def check(rec: dict) -> tuple[str, str]:
+def _staged(staged: dict[str, dict[str, str]], name: str, op: dict) -> tuple[str, str]:
+    """Check an op on a skill created earlier in the same batch against the batch's own files, and apply it."""
+    files, action = staged[name], str(op.get("action") or "")
+    rel = str(op.get("file_path") or "SKILL.md")
+    if action == "delete":
+        del staged[name]
+    elif action == "edit":
+        files["SKILL.md"] = str(op.get("content") or "")
+    elif action == "write_file":
+        files[rel] = str(op.get("file_content") or "")
+    elif action == "patch":
+        old, new = str(op.get("old_string") or ""), str(op.get("new_string") or "")
+        text = files.get(rel)
+        if text is None:
+            return STALE, f"{name}/{rel} is patched but this batch never writes it"
+        if not old or old not in text:
+            return STALE, f"{name}/{rel} as this batch writes it does not contain the text it changes: {' '.join(old.split())[:90]!r}"
+        files[rel] = text.replace(old, new, 1)
+    elif action == "create":
+        return STALE, f"{name} is created twice in this batch"
+    return CURRENT, ""
+
+
+def check(rec: dict, publish_repo: str = "skills-repo") -> tuple[str, str]:
     """(status, one-line reason). Any stale operation makes the whole proposal stale."""
     home = Path(rec.get("_home") or ".")
-    results = [_one(home, op) for op in _ops(rec)]
+    root = home.parent.parent if home.parent.name == "profiles" else home
+    results: list[tuple[str, str]] = []
+    staged: dict[str, dict[str, str]] = {}  # skills this batch creates: {name: {relative path: text}}
+    for op in _ops(rec):
+        name = str(op.get("name") or "")
+        if name in staged:
+            # No live copy exists yet: check the op against what earlier ops in this batch wrote.
+            results.append(_staged(staged, name, op))
+            continue
+        result = _one(home, op, root, publish_repo)
+        if str(op.get("action") or "") == "create" and result[0] == CURRENT:
+            staged[name] = {"SKILL.md": str(op.get("content") or "")}
+        results.append(result)
     if not results:
         return CURRENT, ""
     stale = list(dict.fromkeys(why for status, why in results if status == STALE))

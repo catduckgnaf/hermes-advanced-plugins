@@ -60,6 +60,57 @@ def test_check_reports_current_applied_and_stale(plugin, hermes, monkeypatch):
     assert plugin.freshness.check(rec) == ("stale", "skill 'demo-s' no longer exists")
 
 
+def test_configured_shared_repo_is_checked_for_missing_skill(plugin, tmp_path):
+    root = tmp_path / "hermes"
+    prof = root / "profiles" / "coding"
+    prof.mkdir(parents=True)
+    d = root / "custom-skills" / "skills" / "ops" / "demo-s"
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text(LIVE)
+    rec = {"_home": str(prof), "payload": {"action": "patch", "name": "demo-s",
+           "old_string": OLD, "new_string": NEW}}
+    assert plugin.freshness.check(rec, publish_repo="custom-skills") == ("current", "")
+
+
+def test_configured_shared_repo_changes_trigger_re_evaluation(plugin, tmp_path):
+    root = tmp_path / "hermes"
+    prof = root / "profiles" / "coding"
+    prof.mkdir(parents=True)
+    d = root / "custom-skills" / "skills" / "ops" / "demo-s"
+    d.mkdir(parents=True)
+    skill = d / "SKILL.md"
+    skill.write_text(LIVE)
+    rec = {"_home": str(prof), "payload": {"action": "patch", "name": "demo-s",
+           "old_string": OLD, "new_string": NEW}}
+    skill.touch()
+    assert plugin._skill_changed_after(rec, 0, publish_repo="custom-skills") is True
+
+
+def test_batch_that_creates_a_skill_and_writes_its_files_is_current(plugin, tmp_path):
+    ops = [{"action": "create", "name": "new-s", "content": "---\nname: new-s\n---\n"},
+           {"action": "write_file", "name": "new-s", "file_path": "references/a.md", "file_content": "A"},
+           {"action": "patch", "name": "new-s", "file_path": "references/a.md", "old_string": "A", "new_string": "B"},
+           {"action": "patch", "name": "new-s", "old_string": "name: new-s", "new_string": "name: new-s\nversion: 1"}]
+    rec = {"_home": str(tmp_path), "payload": {"action": "batch", "operations": ops}}
+    assert plugin.freshness.check(rec) == ("current", "")
+
+
+def test_patch_after_create_is_checked_against_what_the_batch_writes(plugin, tmp_path):
+    ops = [{"action": "create", "name": "new-s", "content": "---\nname: new-s\n---\n"},
+           {"action": "patch", "name": "new-s", "old_string": "not in the created text", "new_string": "y"}]
+    rec = {"_home": str(tmp_path), "payload": {"action": "batch", "operations": ops}}
+    status, why = plugin.freshness.check(rec)
+    assert status == "stale" and "new-s/SKILL.md as this batch writes it" in why
+    ops[1] = {"action": "patch", "name": "new-s", "file_path": "references/never.md", "old_string": "a", "new_string": "b"}
+    assert plugin.freshness.check(rec) == ("stale", "new-s/references/never.md is patched but this batch never writes it")
+
+
+def test_write_to_a_missing_skill_without_a_create_is_still_stale(plugin, tmp_path):
+    ops = [{"action": "write_file", "name": "gone-s", "file_path": "references/a.md", "file_content": "A"}]
+    rec = {"_home": str(tmp_path), "payload": {"action": "batch", "operations": ops}}
+    assert plugin.freshness.check(rec) == ("stale", "skill 'gone-s' no longer exists")
+
+
 def test_short_replacement_is_not_taken_as_applied(plugin):
     rec = {"_home": "/nonexistent", "payload": {"action": "patch", "name": "x", "old_string": "a", "new_string": "b"}}
     assert plugin.freshness.check(rec)[0] == "stale"
@@ -103,7 +154,7 @@ def test_retire_refuses_a_proposal_not_sent_back(plugin, hermes, monkeypatch):
     assert (prof / "pending/skills" / f"{pid}.json").exists()
 
 
-def test_failed_approve_on_moved_skill_sends_it_back(plugin, hermes, monkeypatch):
+def test_failed_approve_on_moved_skill_is_reported_not_sent_back(plugin, hermes, monkeypatch):
     root, prof = hermes
     skill = live_skill(prof)
     pid = stage_patch(monkeypatch, prof)
@@ -112,7 +163,10 @@ def test_failed_approve_on_moved_skill_sends_it_back(plugin, hermes, monkeypatch
     with bind_asker(lambda q, labels: next(l for l in labels if l.lower().startswith("approve"))):
         out = plugin.ctx.commands["skill-review"]("")
     assert "Applying in the background" in out  # the stale failure is found by the background apply
-    assert state(root)["proposals"][f"coding:{pid}"]["revision"]["stale"]
+    ent = state(root)["proposals"][f"coding:{pid}"]
+    assert "Could not find a match" in ent["apply_failure"]["reason"]
+    assert not ent.get("revision")
+    assert pid in plugin.ctx.commands["skill-review"]("")
 
 
 def test_send_back_choice_when_there_is_room(plugin):

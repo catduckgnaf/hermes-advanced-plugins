@@ -2,6 +2,7 @@
 explanations and the plugin's own state. Reads pending records; never writes them."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
@@ -70,6 +71,13 @@ def find(root: Path, pid: str, *, profile: Optional[str] = None, all_profiles: b
     matches = [r for r in pending(root, profile=profile, all_profiles=all_profiles)
                if pid and (r["id"] == pid or r["_key"] == pid)]
     return matches[0] if len(matches) == 1 else None
+
+
+def content_hash(rec: dict) -> str:
+    """Hash the proposal itself, not timestamps or transient discovery fields."""
+    value = {k: v for k, v in rec.items() if not k.startswith("_") and k not in ("created_at",)}
+    data = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
 
 def skill_names(rec: dict) -> str:
