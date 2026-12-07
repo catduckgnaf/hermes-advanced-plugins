@@ -331,6 +331,9 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
             ent.setdefault("names", publish.skill_names(rec))
             ent.setdefault("summary", str(rec.get("summary") or "")[:200])
             exp = store.load_explanation(root, rec["_key"])
+            fail = ent.get("apply_failure")
+            if fail and fail.get("content_hash") not in (None, store.content_hash(rec)):
+                ent.pop("apply_failure", None)  # the proposal was revised since it failed: it may be tried again
             if ent.get("resolved") or ent.get("apply_failure") or now - (ent.get("applying") or 0) < APPLYING_TTL:
                 continue
             status, why = freshness.check(rec)
@@ -601,7 +604,7 @@ def _approve_failed(root: Path, rec: dict, out: str) -> None:
     """Record and report a failed background approval without requesting a new review."""
     with store.locked_state(root) as state:
         ent = state["proposals"].setdefault(rec["_key"], {"first_seen": int(time.time()), "home": rec["_home"]})
-        ent["apply_failure"] = {"reason": out[:1000], "at": int(time.time())}
+        ent["apply_failure"] = {"reason": out[:1000], "at": int(time.time()), "content_hash": store.content_hash(rec)}
     ok, info = _tell_owner(root, f"{asker.KEY_PREFIX}failed:{rec['_key']}",
                            f"Approve failed: {store.skill_names(rec)}", asker.short(out, 300), rec["_profile"])
     if not ok:
@@ -696,6 +699,38 @@ def _request_revision(root: Path, rec: dict, option: str, stale: bool = False) -
     return f"{pid}: sent back for revision ({card}); it stays out of /skill-review until replaced or retired."
 
 
+def _clear_failures(root: Path, recs: list[dict], ids: Optional[list[str]] = None) -> list[str]:
+    """Recovery for a failed apply: the hold ends when the proposal content changed since the failure, or
+    when the owner asks for a retry (``ids``). Returns the ids cleared."""
+    cleared = []
+    with store.locked_state(root) as state:
+        for rec in recs:
+            ent = state["proposals"].get(rec["_key"]) or {}
+            fail = ent.get("apply_failure")
+            if not fail:
+                continue
+            changed = fail.get("content_hash") not in (None, store.content_hash(rec))
+            if changed or (ids is not None and (rec["id"] in ids or rec["_key"] in ids)):
+                ent.pop("apply_failure", None)
+                cleared.append(rec["id"])
+    return cleared
+
+
+def _announce_failures(root: Path, recs: list[dict]) -> list[str]:
+    """One line per failed apply the owner has not been shown in /skill-review yet; marked as shown."""
+    lines = []
+    with store.locked_state(root) as state:
+        for rec in recs:
+            ent = state["proposals"].get(rec["_key"]) or {}
+            fail = ent.get("apply_failure")
+            if fail and not fail.get("shown"):
+                fail["shown"] = int(time.time())
+                lines.append(f"{rec['id']}: approve failed, not sent back for review: "
+                             f"{' '.join(str(fail.get('reason') or '').split())[:200]} "
+                             f"Retry with /skill-review retry {rec['id']}, or reject it.")
+    return lines
+
+
 def _held(root: Path) -> set[str]:
     """Keys /skill-review should not ask about yet: sent back for revision recently, or out for a fresh
     review (``evaluate``) that has not come back and has not timed out."""
@@ -738,13 +773,16 @@ def _skill_changed_after(rec: dict, when: float, when_ns: Optional[int] = None) 
     nanoseconds, so an edit later in the same second still counts)."""
     when_ns = when_ns if when_ns is not None else int(when) * 1_000_000_000 + 999_999_999
     home = Path(rec["_home"])
+    root = home.parent.parent if home.parent.name == "profiles" else home
     for name in {n for n, _ in _targets(rec)}:
-        d = freshness.skill_dir(home, name)
-        if d is None:
-            continue
-        for f in d.rglob("*"):
-            if f.is_file() and "__pycache__" not in f.parts and f.stat().st_mtime_ns > when_ns:
-                return True
+        target = next((str(op.get("target_profile")) for op in freshness._ops(rec)
+                       if op.get("name") == name and op.get("target_profile")), "")
+        target_home = (root / "profiles" / target) if target and target != "default" else (root if target == "default" else home)
+        dirs = [freshness.skill_dir(target_home, name), freshness.skill_dir(root / "skills-repo", name)]
+        for d in {d for d in dirs if d is not None}:
+            for f in d.rglob("*"):
+                if f.is_file() and "__pycache__" not in f.parts and f.stat().st_mtime_ns > when_ns:
+                    return True
     return False
 
 
@@ -753,15 +791,23 @@ def _needs_evaluation(root: Path, rec: dict, recs: list[dict], now: float,
     """Reasons a proposal should be looked at again before the owner is asked; empty when it is fine.
     A proposal the reviewer re-checked after the last evaluate stays settled until its skill changes."""
     exp = store.load_explanation(root, rec["_key"]) or {}
-    if exp.get("reviewed_by") == _reviewer() and _reviewer():
-        previous = exp.get("content_hash")
-        if previous is None:  # pre-hash reviews: retain the recorded review as the baseline
-            exp["content_hash"] = store.content_hash(rec)
-            store.save_explanation(root, rec["_key"], exp)
-            return []
-        return [] if previous == store.content_hash(rec) else ["proposal content changed since review"]
     reviewed_at = exp.get("recorded_at") or rec.get("created_at") or 0
     reviewed_ns = exp.get("recorded_at_ns") if exp.get("recorded_at") else None
+    if exp.get("reviewed_by") == _reviewer() and _reviewer():
+        previous = exp.get("content_hash")
+        if previous is None:  # migrate once; request a single verifiable review, then retain its hash
+            exp["content_hash"] = store.content_hash(rec)
+            store.save_explanation(root, rec["_key"], exp)
+            return ["legacy review has no content hash"]
+        changed = [] if previous == store.content_hash(rec) else ["proposal content changed since review"]
+        if _skill_changed_after(rec, reviewed_at, reviewed_ns):
+            changed.append("the skill changed after it was reviewed")
+        if last_eval and _reviewed_since(root, rec["_key"], last_eval):
+            seen = set(last_eval.get("peers") or [])
+            new = [o["id"] for o in recs if o is not rec and _targets(o) & _targets(rec) and o["_key"] not in seen]
+            if new:
+                changed.append("overlaps " + ", ".join(new) + " (staged after the last review)")
+        return changed
     mine = _targets(rec)
     overlapping = [o for o in recs if o is not rec and _targets(o) & mine]
     if last_eval and _reviewed_since(root, rec["_key"], last_eval):
@@ -961,7 +1007,14 @@ def _command(raw_args: str = "", source: Any = None, **_: Any) -> str:
     if len(parts) >= 2 and parts[0] in ("approve", "reject") and parts[1] == "all":
         return _bulk(root, parts[0], parts[2:], source)
     recs = _proposals(root)
+    if parts and parts[0] == "retry":
+        done = _clear_failures(root, recs, parts[1:])
+        return (f"Retry allowed for {', '.join(done)}; decide it with /skill-review." if done
+                else "No held failed apply matches that id.")
+    _clear_failures(root, recs) if arg != "list" else None
     evaluated = []
+    failed_now = [] if arg == "list" else _announce_failures(root, recs)
+    evaluated = list(failed_now)
     # list stays read-only: evaluate_first never retires proposals or opens cards from it.
     if arg == "evaluate" or (arg != "list" and _flag(_setting("evaluate_first"))):
         busy0 = _applying(root)
@@ -970,7 +1023,7 @@ def _command(raw_args: str = "", source: Any = None, **_: Any) -> str:
             mine = [r for r in targets if arg in (r["id"], r["_key"])]
             touched = set().union(*(_targets(r) for r in mine)) if mine else set()
             targets = [r for r in targets if r in mine or _targets(r) & touched]
-        evaluated = _evaluate(root, targets)
+        evaluated = failed_now + _evaluate(root, targets)
         recs = _proposals(root)  # retired ones are gone
         if arg == "evaluate":
             held_now = _held(root)

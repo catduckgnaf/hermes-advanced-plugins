@@ -128,7 +128,7 @@ def test_retire_refuses_a_proposal_not_sent_back(plugin, hermes, monkeypatch):
     assert (prof / "pending/skills" / f"{pid}.json").exists()
 
 
-def test_failed_approve_on_moved_skill_sends_it_back(plugin, hermes, monkeypatch):
+def test_failed_approve_on_moved_skill_is_reported_not_sent_back(plugin, hermes, monkeypatch):
     root, prof = hermes
     skill = live_skill(prof)
     pid = stage_patch(monkeypatch, prof)
@@ -137,7 +137,10 @@ def test_failed_approve_on_moved_skill_sends_it_back(plugin, hermes, monkeypatch
     with bind_asker(lambda q, labels: next(l for l in labels if l.lower().startswith("approve"))):
         out = plugin.ctx.commands["skill-review"]("")
     assert "Applying in the background" in out  # the stale failure is found by the background apply
-    assert state(root)["proposals"][f"coding:{pid}"]["revision"]["stale"]
+    ent = state(root)["proposals"][f"coding:{pid}"]
+    assert "Could not find a match" in ent["apply_failure"]["reason"]
+    assert not ent.get("revision")
+    assert pid in plugin.ctx.commands["skill-review"]("")
 
 
 def test_send_back_choice_when_there_is_room(plugin):
