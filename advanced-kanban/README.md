@@ -28,6 +28,10 @@ Legacy `WAIT:` gate cards in Ready or Blocked continue to be closed when their c
 
 **Design limits:** uses `hermes_cli.kanban_db` (`create_task`, `get_task`, `schedule_task`, `add_comment`, `assign_task`, `unblock_task`, and legacy `complete_task`) and `kanban_db_connect.connect` directly; `hermes plugins validate` may flag private imports. If an update breaks those APIs, waits remain Scheduled until manually unblocked or archived. No core patch, no GitHub writes, no network besides `gh`.
 
+## Self-requeue guard
+
+A worker's `time` wait on its own card shorter than 10 minutes restarts the card in a fresh session that rereads the whole card. It is refused unless the current run has worked at least 20 minutes, and refused after two such requeues on the card within 3 hours, so a card cannot loop on zero-delay checkpoints.
+
 ## Install
 
 ```

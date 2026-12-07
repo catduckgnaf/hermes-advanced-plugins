@@ -33,6 +33,8 @@ jobs:
         run: |
           ../hermes-agent/.venv/bin/python -m pytest -q \
             advanced-kanban/tests/test_gate_board.py \
+            advanced-kanban/tests/test_self_requeue.py \
+            advanced-skill-review/tests/test_daily_batches.py \
             advanced-skill-review/tests/test_profile_delivery.py \
             advanced-skill-review/tests/test_review_regressions.py \
             advanced-skill-review/tests/test_evaluate_and_telegram.py \

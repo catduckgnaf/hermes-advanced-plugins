@@ -127,7 +127,32 @@ def note_batch(card: str, keys: list[str], *, board: Optional[str]) -> None:
         conn.close()
 
 
-def review_card(key: str, reviewer: str, title: str, body: str, *, board: Optional[str], round_: int = 0) -> str:
+def _hold(conn, card_id: str, hold: Optional[str]) -> None:
+    """Park a new batch in Scheduled until the daily open time (released by the plugin's scan)."""
+    if hold:
+        from hermes_cli import kanban_db as kb
+        kb.schedule_task(conn, card_id, reason=hold)
+
+
+def release_held_batches(*, board: Optional[str], opened_before: int) -> list[str]:
+    """Return this plugin's Scheduled batch cards created before ``opened_before`` to Ready."""
+    from hermes_cli import kanban_db as kb
+    conn = _conn(board)
+    try:
+        rows = conn.execute(
+            "SELECT id FROM tasks WHERE created_by = ? AND status = 'scheduled' AND created_at < ? "
+            "AND (title LIKE 'Skill review batch: %' OR title LIKE 'Skill proposals to revise: %')",
+            (CREATED_BY, opened_before)).fetchall()
+        released = [row["id"] for row in rows]
+        for card in released:
+            kb.unblock_task(conn, card)
+        return released
+    finally:
+        conn.close()
+
+
+def review_card(key: str, reviewer: str, title: str, body: str, *, board: Optional[str], round_: int = 0,
+                hold: Optional[str] = None) -> str:
     """Add a proposal to the reviewer's open batch, or create a new batch when none is open."""
     from hermes_cli import kanban_db as kb
     conn = _conn(board)
@@ -153,12 +178,14 @@ def review_card(key: str, reviewer: str, title: str, body: str, *, board: Option
                                      created_by=CREATED_BY, workspace_kind="scratch",
                                      idempotency_key=batch_key)
             _comment_once(conn, card_id, marker, f"{marker}\n\n{body}")
-            return card_id
+        _hold(conn, card_id, hold)
+        return card_id
     finally:
         conn.close()
 
 
-def revision_card(key: str, profile: str, title: str, body: str, *, board: Optional[str]) -> str:
+def revision_card(key: str, profile: str, title: str, body: str, *, board: Optional[str],
+                  hold: Optional[str] = None) -> str:
     """Add a proposal to its owner's open revision batch, or create a new batch."""
     from hermes_cli import kanban_db as kb
     conn = _conn(board)
@@ -180,7 +207,8 @@ def revision_card(key: str, profile: str, title: str, body: str, *, board: Optio
                                      assignee=profile, created_by=CREATED_BY, workspace_kind="scratch",
                                      idempotency_key=batch_key)
             _comment_once(conn, card_id, marker, f"{marker}\n\n{title}\n\n{body}")
-            return card_id
+        _hold(conn, card_id, hold)
+        return card_id
     finally:
         conn.close()
 
