@@ -60,6 +60,32 @@ def test_check_reports_current_applied_and_stale(plugin, hermes, monkeypatch):
     assert plugin.freshness.check(rec) == ("stale", "skill 'demo-s' no longer exists")
 
 
+def test_configured_shared_repo_is_checked_for_missing_skill(plugin, tmp_path):
+    root = tmp_path / "hermes"
+    prof = root / "profiles" / "coding"
+    prof.mkdir(parents=True)
+    d = root / "custom-skills" / "skills" / "ops" / "demo-s"
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text(LIVE)
+    rec = {"_home": str(prof), "payload": {"action": "patch", "name": "demo-s",
+           "old_string": OLD, "new_string": NEW}}
+    assert plugin.freshness.check(rec, publish_repo="custom-skills") == ("current", "")
+
+
+def test_configured_shared_repo_changes_trigger_re_evaluation(plugin, tmp_path):
+    root = tmp_path / "hermes"
+    prof = root / "profiles" / "coding"
+    prof.mkdir(parents=True)
+    d = root / "custom-skills" / "skills" / "ops" / "demo-s"
+    d.mkdir(parents=True)
+    skill = d / "SKILL.md"
+    skill.write_text(LIVE)
+    rec = {"_home": str(prof), "payload": {"action": "patch", "name": "demo-s",
+           "old_string": OLD, "new_string": NEW}}
+    skill.touch()
+    assert plugin._skill_changed_after(rec, 0, publish_repo="custom-skills") is True
+
+
 def test_batch_that_creates_a_skill_and_writes_its_files_is_current(plugin, tmp_path):
     ops = [{"action": "create", "name": "new-s", "content": "---\nname: new-s\n---\n"},
            {"action": "write_file", "name": "new-s", "file_path": "references/a.md", "file_content": "A"},
