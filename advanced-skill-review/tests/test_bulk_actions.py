@@ -95,3 +95,20 @@ def test_bulk_reject_closes_review_and_revision_batches_without_recreation(plugi
         assert {r['id'] for r in rows} == {review, revision}
     finally:
         conn.close()
+
+
+def test_bulk_scope_respects_all_profiles(plugin, hermes, monkeypatch):
+    root, prof = hermes
+    local, _ = stage(monkeypatch, prof, 'scope-local')
+    other, _ = stage(monkeypatch, root, 'scope-other')
+    plugin.ctx.settings['all_profiles'] = False
+    out = plugin.ctx.commands['skill-review']('reject all default --yes')
+    assert 'profile' in out.lower() and ('disabled' in out.lower() or 'not allowed' in out.lower())
+    assert (root / 'pending/skills' / f'{other}.json').exists()
+    out = plugin.ctx.commands['skill-review']('reject all --yes')
+    assert 'Rejected: 1' in out and local in out
+    assert (root / 'pending/skills' / f'{other}.json').exists()
+    plugin.ctx.settings['all_profiles'] = True
+    out = plugin.ctx.commands['skill-review']('reject all --yes')
+    assert 'Rejected: 1' in out and other in out
+    assert not (root / 'pending/skills' / f'{other}.json').exists()

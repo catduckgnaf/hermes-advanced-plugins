@@ -876,7 +876,13 @@ def _bulk(root: Path, action: str, args: list[str], source: Any) -> str:
     profile = rest[0] if rest else None
     if profile and profile not in store.profile_homes(root):
         return f"Unknown profile: {profile}."
-    recs = store.pending(root, profile=profile, all_profiles=profile is None)
+    all_profiles = bool(_setting("all_profiles"))
+    caller = _caller_profile()
+    if not all_profiles and profile and profile != caller:
+        return "Cross-profile decisions are disabled."
+    if not all_profiles:
+        profile = caller
+    recs = store.pending(root, profile=profile, all_profiles=all_profiles and profile is None)
     if not recs:
         return "No pending skill proposals."
     if not yes:
