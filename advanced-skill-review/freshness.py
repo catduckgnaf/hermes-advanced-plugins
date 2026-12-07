@@ -45,9 +45,20 @@ def _read(path: Path) -> Optional[str]:
         return None
 
 
-def _one(home: Path, op: dict) -> tuple[str, str]:
+def shared_repo(root: Path, configured: str = "skills-repo") -> Path:
+    """Resolve the configured shared skills checkout relative to the Hermes root."""
+    path = Path(str(configured or "skills-repo")).expanduser()
+    return path if path.is_absolute() else Path(root) / path
+
+
+def _one(home: Path, op: dict, root: Optional[Path] = None,
+         publish_repo: str = "skills-repo") -> tuple[str, str]:
     action, name = str(op.get("action") or ""), str(op.get("name") or "")
-    d = skill_dir(home, name)
+    target = str(op.get("target_profile") or "")
+    target_home = (root / "profiles" / target) if root and target and target != "default" else (root if root and target == "default" else home)
+    d = skill_dir(target_home, name)
+    if d is None and root:
+        d = skill_dir(shared_repo(root, publish_repo), name)
     if action == "delete":
         return (APPLIED, f"{name} is already gone") if d is None else (CURRENT, "")
     if action == "create":
@@ -101,9 +112,10 @@ def _staged(staged: dict[str, dict[str, str]], name: str, op: dict) -> tuple[str
     return CURRENT, ""
 
 
-def check(rec: dict) -> tuple[str, str]:
+def check(rec: dict, publish_repo: str = "skills-repo") -> tuple[str, str]:
     """(status, one-line reason). Any stale operation makes the whole proposal stale."""
     home = Path(rec.get("_home") or ".")
+    root = home.parent.parent if home.parent.name == "profiles" else home
     results: list[tuple[str, str]] = []
     staged: dict[str, dict[str, str]] = {}  # skills this batch creates: {name: {relative path: text}}
     for op in _ops(rec):
@@ -112,7 +124,7 @@ def check(rec: dict) -> tuple[str, str]:
             # No live copy exists yet: check the op against what earlier ops in this batch wrote.
             results.append(_staged(staged, name, op))
             continue
-        result = _one(home, op)
+        result = _one(home, op, root, publish_repo)
         if str(op.get("action") or "") == "create" and result[0] == CURRENT:
             staged[name] = {"SKILL.md": str(op.get("content") or "")}
         results.append(result)
