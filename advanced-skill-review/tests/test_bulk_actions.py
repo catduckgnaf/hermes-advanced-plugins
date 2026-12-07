@@ -27,6 +27,22 @@ def run_review(plugin, monkeypatch, answers, arg=''):
         return plugin.ctx.commands['skill-review'](arg), asked
 
 
+def test_failed_supersession_keeps_old_proposal_eligible(plugin, hermes, monkeypatch):
+    root, _ = hermes
+    old = {'_key': 'coding:old', '_profile': 'coding', 'id': 'old'}
+    replacement = {'_key': 'coding:new', '_profile': 'coding', 'id': 'new'}
+    with plugin.store.locked_state(root) as state:
+        state['proposals'][old['_key']] = {'revision': {'reason': 'revise'}}
+    monkeypatch.setattr(plugin.store, 'find', lambda *args, **kwargs: old)
+    monkeypatch.setattr(plugin, '_decide', lambda *args: (False, 'rejection failed'))
+
+    result = plugin._supersede(root, replacement, 'old')
+
+    assert 'Could not reject old' in result
+    with plugin.store.locked_state(root) as state:
+        assert 'superseded_by' not in state['proposals'][old['_key']]
+
+
 def test_approve_all_skips_failure_and_continues(plugin, hermes, monkeypatch):
     root, prof = hermes
     a, _ = stage(monkeypatch, prof, 'bulk-one')

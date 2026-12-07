@@ -283,9 +283,10 @@ def _supersede(root: Path, rec: dict, old_id: str) -> str:
     old = store.find(root, key, profile=rec["_profile"])
     if not wanted or old is None:
         return f" {old_id} was not waiting for a revision, so it stays pending."
-    with store.locked_state(root) as state:
-        state["proposals"][key]["superseded_by"] = rec["_key"]
     ok, out = _decide(root, old, "reject", f"Replaced by revision {rec['id']}.")
+    if ok:
+        with store.locked_state(root) as state:
+            state["proposals"][key]["superseded_by"] = rec["_key"]
     return f" Replaced {old_id}." if ok else f" Could not reject {old_id}: {out[:200]}"
 
 
