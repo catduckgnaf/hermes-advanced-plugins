@@ -189,6 +189,7 @@ def _explain(args: Any, **_: Any) -> str:
                "recorded_at_ns": time.time_ns()}
         if reviewer and caller == reviewer:
             exp["reviewed_by"] = reviewer
+            exp["content_hash"] = store.content_hash(rec)
             with store.locked_state(root) as state:
                 rnd = ((state["proposals"].get(rec["_key"]) or {}).get("evaluate") or {}).get("round")
             try:
@@ -327,7 +328,7 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
             ent.setdefault("names", publish.skill_names(rec))
             ent.setdefault("summary", str(rec.get("summary") or "")[:200])
             exp = store.load_explanation(root, rec["_key"])
-            if ent.get("resolved") or now - (ent.get("applying") or 0) < APPLYING_TTL:
+            if ent.get("resolved") or ent.get("apply_failure") or now - (ent.get("applying") or 0) < APPLYING_TTL:
                 continue
             status, why = freshness.check(rec)
             if status == freshness.CURRENT:
@@ -593,13 +594,10 @@ def _tell_owner(root: Path, key: str, title: str, text: str, profile: str) -> tu
 
 
 def _approve_failed(root: Path, rec: dict, out: str) -> None:
-    """Tell the owner a background approval did not land; send a stale one back for revision."""
-    if freshness.is_stale_failure(out):
-        try:
-            _request_revision(root, rec, " ".join(out.split())[:200], stale=True)
-            return
-        except Exception as exc:
-            out = f"{out}\nCould not send it back for revision: {exc}"
+    """Record and report a failed background approval without requesting a new review."""
+    with store.locked_state(root) as state:
+        ent = state["proposals"].setdefault(rec["_key"], {"first_seen": int(time.time()), "home": rec["_home"]})
+        ent["apply_failure"] = {"reason": out[:1000], "at": int(time.time())}
     ok, info = _tell_owner(root, f"{asker.KEY_PREFIX}failed:{rec['_key']}",
                            f"Approve failed: {store.skill_names(rec)}", asker.short(out, 300), rec["_profile"])
     if not ok:
@@ -703,6 +701,9 @@ def _held(root: Path) -> set[str]:
         for k, e in state["proposals"].items():
             if e.get("resolved"):
                 continue
+            if e.get("apply_failure"):
+                held.add(k)
+                continue
             if e.get("revision") and now - (e["revision"].get("at") or now) < REVISION_HOLD_DAYS * 86400:
                 held.add(k)
             ev = e.get("evaluate")
@@ -747,6 +748,13 @@ def _needs_evaluation(root: Path, rec: dict, recs: list[dict], now: float,
     """Reasons a proposal should be looked at again before the owner is asked; empty when it is fine.
     A proposal the reviewer re-checked after the last evaluate stays settled until its skill changes."""
     exp = store.load_explanation(root, rec["_key"]) or {}
+    if exp.get("reviewed_by") == _reviewer() and _reviewer():
+        previous = exp.get("content_hash")
+        if previous is None:  # pre-hash reviews: retain the recorded review as the baseline
+            exp["content_hash"] = store.content_hash(rec)
+            store.save_explanation(root, rec["_key"], exp)
+            return []
+        return [] if previous == store.content_hash(rec) else ["proposal content changed since review"]
     reviewed_at = exp.get("recorded_at") or rec.get("created_at") or 0
     reviewed_ns = exp.get("recorded_at_ns") if exp.get("recorded_at") else None
     mine = _targets(rec)
@@ -796,6 +804,9 @@ def _evaluate(root: Path, recs: list[dict]) -> list[str]:
     reviewer, now, report = _reviewer(), time.time(), []
     board = _setting("board") or "default"
     for rec in recs:
+        with store.locked_state(root) as state:
+            if (state["proposals"].get(rec["_key"]) or {}).get("apply_failure"):
+                continue
         status, fwhy = freshness.check(rec)
         if status == freshness.APPLIED:
             ok, _ = _decide(root, rec, "reject", f"Retired by evaluate: the live skill already contains it ({fwhy}).")
