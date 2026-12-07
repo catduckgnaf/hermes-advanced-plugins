@@ -117,6 +117,16 @@ def close_card(card: str, result: str, *, board: Optional[str]) -> bool:
         conn.close()
 
 
+def note_batch(card: str, keys: list[str], *, board: Optional[str]) -> None:
+    """Record decisions on a shared batch that still has pending work."""
+    from hermes_cli import kanban_db as kb
+    conn = _conn(board)
+    try:
+        kb.add_comment(conn, card, CREATED_BY, "Bulk decided: " + ", ".join(keys))
+    finally:
+        conn.close()
+
+
 def review_card(key: str, reviewer: str, title: str, body: str, *, board: Optional[str], round_: int = 0) -> str:
     """Add a proposal to the reviewer's open batch, or create a new batch when none is open."""
     from hermes_cli import kanban_db as kb

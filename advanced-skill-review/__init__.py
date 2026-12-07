@@ -283,6 +283,8 @@ def _supersede(root: Path, rec: dict, old_id: str) -> str:
     old = store.find(root, key, profile=rec["_profile"])
     if not wanted or old is None:
         return f" {old_id} was not waiting for a revision, so it stays pending."
+    with store.locked_state(root) as state:
+        state["proposals"][key]["superseded_by"] = rec["_key"]
     ok, out = _decide(root, old, "reject", f"Replaced by revision {rec['id']}.")
     return f" Replaced {old_id}." if ok else f" Could not reject {old_id}: {out[:200]}"
 
@@ -489,14 +491,15 @@ def _apply_answer(root: Path, rec: dict, picked: str, options: dict, exp: Option
         _request_revision(root, rec, ((exp or {}).get("options") or [])[int(choice[-1]) - 1])
 
 
-def _close(ent: dict, result: str, now: float) -> None:
+def _close(ent: dict, result: str, now: float, *, close_review: bool = True) -> None:
     ent["resolved"] = int(now)
     if ent.get("ask_key"):  # take the buttons off the Telegram question
         try:
             asker.clear(store.root_home(), ent["ask_key"])
         except Exception as exc:
             log.warning("could not clear %s: %s", ent["ask_key"], exc)
-    for card, board in ((ent.get("card"), ent.get("board")), (ent.get("review_card"), ent.get("review_board"))):
+    for card, board in ((ent.get("card"), ent.get("board")),
+                        (ent.get("review_card") if close_review else None, ent.get("review_board"))):
         if card:
             try:
                 actions.close_card(card, result, board=board)
@@ -637,7 +640,7 @@ def _approve_in_background(root: Path, rec: dict) -> str:
     return f"{rec['id']}: approved. Applying in the background; you hear back only if it fails."
 
 
-def _decide(root: Path, rec: dict, action: str, result_note: str = "") -> tuple[bool, str]:
+def _decide(root: Path, rec: dict, action: str, result_note: str = "", *, close_review: bool = True) -> tuple[bool, str]:
     """Every approve or reject goes through here, under the cross-gateway apply lock: applies share the
     skills repo's worktrees, pushes and syncs."""
     try:
@@ -651,7 +654,8 @@ def _decide(root: Path, rec: dict, action: str, result_note: str = "") -> tuple[
         queued = []
         with store.locked_state(root) as state:
             ent = state["proposals"].setdefault(rec["_key"], {"first_seen": int(time.time()), "home": rec["_home"]})
-            _close(ent, f"{PAST[action].capitalize()} via /skill-review. {result_note}".strip(), time.time())
+            _close(ent, f"{PAST[action].capitalize()} via /skill-review. {result_note}".strip(), time.time(),
+                   close_review=close_review)
             if action == "approve" and publish.enabled(root, _publish_cfg()):
                 queued = publish.queue(state, root, rec, "approved with /skill-review")
         if queued:
@@ -863,11 +867,81 @@ def _owner_may_review(source: Any) -> bool:
     return bool(ids) and "*" not in ids and str(getattr(source, "user_id", None)) in ids
 
 
+def _bulk(root: Path, action: str, args: list[str], source: Any) -> str:
+    yes = "--yes" in args
+    rest = [arg for arg in args if arg != "--yes"]
+    if len(rest) > 1 or args.count("--yes") > 1 or (yes and source is not None):
+        return "Usage: /skill-review approve|reject all [profile] [--yes] (--yes is local only)."
+    profile = rest[0] if rest else None
+    if profile and profile not in store.profile_homes(root):
+        return f"Unknown profile: {profile}."
+    recs = store.pending(root, profile=profile, all_profiles=profile is None)
+    if not recs:
+        return "No pending skill proposals."
+    if not yes:
+        try:
+            from hermes_cli.plugin_choices import asker_bound
+            if not asker_bound():
+                return f"Confirmation unavailable for {len(recs)} proposals; use an interactive session."
+            pick = _ctx.ask_choice(f"{action.capitalize()} all {len(recs)} pending skill proposals?",
+                                   [{"value": "yes", "label": "Yes"}, {"value": "no", "label": "No"}])
+        except Exception:
+            return "Confirmation unavailable; nothing changed."
+        if pick != "yes":
+            return "Canceled; nothing changed."
+    applied, rejected, skipped = [], [], []
+    busy = _applying(root)
+    with store.locked_state(root) as state:
+        superseded = {k for k, ent in state["proposals"].items() if ent.get("superseded_by")}
+    for rec in recs:
+        key = rec["_key"]
+        if action == "approve" and key in superseded:
+            skipped.append(f"{key} (superseded)")
+            continue
+        if key in busy:
+            skipped.append(f"{key} (already applying)")
+            continue
+        try:
+            ok, out = _decide(root, rec, action, close_review=False)
+        except Exception as exc:
+            ok, out = False, f"{type(exc).__name__}: {exc}"
+        if ok:
+            (applied if action == "approve" else rejected).append(key)
+        else:
+            skipped.append(f"{key} ({out or 'decision failed'})")
+    # Batch cards can contain proposals outside the selected profile or failed applies.
+    # Complete only batches with no remaining pending references.
+    with store.locked_state(root) as state:
+        entries = state["proposals"]
+        def cards(ent):
+            return {(card, board or "default") for card, board in (
+                (ent.get("review_card"), ent.get("review_board")),
+                ((ent.get("evaluate") or {}).get("card"), ent.get("review_board") or _setting("board") or "default"),
+                ((ent.get("revision") or {}).get("card"), _setting("board") or "default")) if card}
+        resolved_cards = set().union(*(cards(entries.get(k) or {}) for k in applied + rejected)) if applied or rejected else set()
+        pending_keys = {r["_key"] for r in store.pending(root, all_profiles=True)}
+        active_cards = set().union(*(cards(ent) for key, ent in entries.items() if key in pending_keys and not ent.get("resolved"))) if entries else set()
+        for card, board in resolved_cards - active_cards:
+            _close_card(card, board, "All proposals in this batch have been decided.")
+        for card, board in resolved_cards & active_cards:
+            keys = [key for key in applied + rejected if (card, board) in cards(entries.get(key) or {})]
+            try:
+                actions.note_batch(card, keys, board=board)
+            except Exception as exc:
+                log.warning("could not refresh batch %s: %s", card, exc)
+    def line(label, items):
+        return f"{label}: {len(items)}" + (f" ({'; '.join(items)})" if items else "")
+    return "\n".join((line("Applied", applied), line("Skipped", skipped), line("Rejected", rejected)))
+
+
 def _command(raw_args: str = "", source: Any = None, **_: Any) -> str:
     if not _owner_may_review(source):
         return "Only the owner can review skill proposals from a chat (plugin setting owner_ids)."
     root = store.root_home()
     arg = (raw_args or "").strip()
+    parts = arg.split()
+    if len(parts) >= 2 and parts[0] in ("approve", "reject") and parts[1] == "all":
+        return _bulk(root, parts[0], parts[2:], source)
     recs = _proposals(root)
     evaluated = []
     # list stays read-only: evaluate_first never retires proposals or opens cards from it.
@@ -946,5 +1020,5 @@ def register(ctx: Any) -> None:
     ctx.register_tool(name="skill_proposal_retire", toolset="skills", schema=RETIRE_SCHEMA, handler=_retire)
     ctx.register_hook("transform_tool_result", _on_tool_result)
     ctx.register_hook("on_kanban_dispatch_tick", _on_tick)
-    ctx.register_command("skill-review", _command, description="Review pending skill proposals one at a time",
-                         args_hint="[list|evaluate|<id>]")
+    ctx.register_command("skill-review", _command, description="Review pending skill proposals",
+                         args_hint="[list|evaluate|<id>|approve all [profile] [--yes]|reject all [profile] [--yes]]")

@@ -1,0 +1,55 @@
+from test_background_approve import stage, run_review
+
+
+def test_approve_all_skips_failure_and_continues(plugin, hermes, monkeypatch):
+    root, prof = hermes
+    a, _ = stage(monkeypatch, prof, 'bulk-one')
+    b, _ = stage(monkeypatch, prof, 'bulk-two')
+    real = plugin.actions.apply_decision
+    calls = []
+    def apply(root, profile, home, action, pid, script):
+        calls.append(pid)
+        return (False, 'Failed: conflict') if pid == a else real(root, profile, home, action, pid, script)
+    monkeypatch.setattr(plugin.actions, 'apply_decision', apply)
+    out, asked = run_review(plugin, monkeypatch, ['yes'], 'approve all')
+    assert len(asked) == 1 and '2' in asked[0][0]
+    assert calls == [a, b]
+    assert 'Applied: 1' in out and b in out and 'Skipped: 1' in out and a in out and 'conflict' in out
+    assert (prof / 'pending/skills' / f'{a}.json').exists()
+    assert not (prof / 'pending/skills' / f'{b}.json').exists()
+
+
+def test_reject_all_profile_and_confirmation(plugin, hermes, monkeypatch):
+    root, prof = hermes
+    a, _ = stage(monkeypatch, prof, 'bulk-three')
+    b, _ = stage(monkeypatch, root, 'bulk-four')
+    out, asked = run_review(plugin, monkeypatch, ['no'], 'reject all coding')
+    assert len(asked) == 1 and (prof / 'pending/skills' / f'{a}.json').exists()
+    out = plugin.ctx.commands['skill-review']('reject all coding --yes')
+    assert 'Rejected: 1' in out and a in out
+    assert not (prof / 'pending/skills' / f'{a}.json').exists()
+    assert (root / 'pending/skills' / f'{b}.json').exists()
+
+
+def test_bulk_reject_closes_review_and_revision_batches_without_recreation(plugin, hermes, monkeypatch):
+    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
+    root, prof = hermes
+    pid, _ = stage(monkeypatch, prof, 'bulk-cards')
+    plugin.ctx.settings.update(review_first='default', review_wait_hours=24, all_profiles=True,
+                               kanban_card=False, telegram_message=False)
+    plugin.scan(root)
+    rec = plugin.store.find(root, pid, profile='coding')
+    plugin._request_revision(root, rec, 'Clarify the instructions')
+    with plugin.store.locked_state(root) as state:
+        ent = state['proposals'][f'coding:{pid}']
+        review, revision = ent['review_card'], ent['revision']['card']
+    plugin.ctx.commands['skill-review']('reject all coding --yes')
+    plugin.scan(root)
+    conn = kbc.connect(board='default')
+    try:
+        assert kb.get_task(conn, review).status == 'done'
+        assert kb.get_task(conn, revision).status == 'done'
+        rows = conn.execute("SELECT id FROM tasks WHERE created_by = ?", ('advanced-skill-review',)).fetchall()
+        assert {r['id'] for r in rows} == {review, revision}
+    finally:
+        conn.close()
