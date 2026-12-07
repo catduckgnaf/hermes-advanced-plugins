@@ -35,7 +35,7 @@ log = logging.getLogger("advanced-skill-review")
 
 DEFAULTS = {"kanban_card": True, "telegram_message": True, "telegram_target": "", "explain_wait_minutes": 10,
             "scan_interval_seconds": 60, "board": "default", "card_assignee": "",
-            "apply_script": "", "all_profiles": False,
+            "apply_script": "", "all_profiles": False, "publish_repo": "skills-repo",
             # Optional: a profile (e.g. "default") that reviews every proposal before the owner hears of it.
             "review_first": "", "review_wait_hours": 24,
             # A proposal the live skill already contains is retired; one whose text is gone goes back for
@@ -336,7 +336,7 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
                 ent.pop("apply_failure", None)  # the proposal was revised since it failed: it may be tried again
             if ent.get("resolved") or ent.get("apply_failure") or now - (ent.get("applying") or 0) < APPLYING_TTL:
                 continue
-            status, why = freshness.check(rec)
+            status, why = freshness.check(rec, str(_setting("publish_repo") or "skills-repo"))
             if status == freshness.CURRENT:
                 ent.pop("fresh", None)
             else:
@@ -768,7 +768,8 @@ def _targets(rec: dict) -> set[tuple[str, str]]:
     return out
 
 
-def _skill_changed_after(rec: dict, when: float, when_ns: Optional[int] = None) -> bool:
+def _skill_changed_after(rec: dict, when: float, when_ns: Optional[int] = None,
+                         publish_repo: str = "skills-repo") -> bool:
     """True when a skill this proposal touches changed on disk after ``when`` (``when_ns`` when known:
     nanoseconds, so an edit later in the same second still counts)."""
     when_ns = when_ns if when_ns is not None else int(when) * 1_000_000_000 + 999_999_999
@@ -778,7 +779,7 @@ def _skill_changed_after(rec: dict, when: float, when_ns: Optional[int] = None) 
         target = next((str(op.get("target_profile")) for op in freshness._ops(rec)
                        if op.get("name") == name and op.get("target_profile")), "")
         target_home = (root / "profiles" / target) if target and target != "default" else (root if target == "default" else home)
-        dirs = [freshness.skill_dir(target_home, name), freshness.skill_dir(root / "skills-repo", name)]
+        dirs = [freshness.skill_dir(target_home, name), freshness.skill_dir(freshness.shared_repo(root, publish_repo), name)]
         for d in {d for d in dirs if d is not None}:
             for f in d.rglob("*"):
                 if f.is_file() and "__pycache__" not in f.parts and f.stat().st_mtime_ns > when_ns:
@@ -800,7 +801,7 @@ def _needs_evaluation(root: Path, rec: dict, recs: list[dict], now: float,
             store.save_explanation(root, rec["_key"], exp)
             return ["legacy review has no content hash"]
         changed = [] if previous == store.content_hash(rec) else ["proposal content changed since review"]
-        if _skill_changed_after(rec, reviewed_at, reviewed_ns):
+        if _skill_changed_after(rec, reviewed_at, reviewed_ns, str(_setting("publish_repo") or "skills-repo")):
             changed.append("the skill changed after it was reviewed")
         if last_eval and _reviewed_since(root, rec["_key"], last_eval):
             seen = set(last_eval.get("peers") or [])
@@ -815,7 +816,7 @@ def _needs_evaluation(root: Path, rec: dict, recs: list[dict], now: float,
         # Rounds from before "peers" was recorded saw no list, so every current overlap counts as new.
         seen = set(last_eval.get("peers") or [])
         new = [o["id"] for o in overlapping if o["_key"] not in seen]
-        why = ["the skill changed after it was reviewed"] if _skill_changed_after(rec, reviewed_at, reviewed_ns) else []
+        why = ["the skill changed after it was reviewed"] if _skill_changed_after(rec, reviewed_at, reviewed_ns, str(_setting("publish_repo") or "skills-repo")) else []
         return why + (["overlaps " + ", ".join(new) + " (staged after the last review)"] if new else [])
     why = []
     if not exp:
@@ -824,7 +825,7 @@ def _needs_evaluation(root: Path, rec: dict, recs: list[dict], now: float,
         why.append(f"not reviewed by {_reviewer()}")
     if now - reviewed_at > float(_setting("evaluate_after_hours")) * 3600:
         why.append(f"staged {store._age(rec.get('created_at') or now)} ago")
-    if _skill_changed_after(rec, reviewed_at, reviewed_ns):
+    if _skill_changed_after(rec, reviewed_at, reviewed_ns, str(_setting("publish_repo") or "skills-repo")):
         why.append("the skill changed after it was reviewed")
     others = [o["id"] for o in overlapping]
     if others:
@@ -858,7 +859,7 @@ def _evaluate(root: Path, recs: list[dict]) -> list[str]:
         with store.locked_state(root) as state:
             if (state["proposals"].get(rec["_key"]) or {}).get("apply_failure"):
                 continue
-        status, fwhy = freshness.check(rec)
+        status, fwhy = freshness.check(rec, str(_setting("publish_repo") or "skills-repo"))
         if status == freshness.APPLIED:
             ok, _ = _decide(root, rec, "reject", f"Retired by evaluate: the live skill already contains it ({fwhy}).")
             report.append(f"{rec['id']}: already in the live skill, retired." if ok else f"{rec['id']}: retire failed.")
