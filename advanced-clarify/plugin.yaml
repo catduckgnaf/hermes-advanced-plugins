@@ -1,7 +1,7 @@
 name: advanced-clarify
 label: Advanced Clarify
 kind: standalone
-version: 1.1.4
+version: 1.1.5
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-clarify
 description: >
@@ -11,8 +11,8 @@ description: >
   clarify_later tool or `hermes clarify ask`; the owner gets one Telegram message with buttons, repeats
   edit that message instead of sending new ones, and answers flow back (Kanban cards are commented and
   unblocked). Revise takes a typed reply when no button fits, and clarify_spool.py asks without Hermes
-  start-up. Runbooks explain each alert in one auditable file; check commands and TTLs close items by
-  themselves. One tool, one CLI command, one slash command, two narrowly scoped Telegram handlers
+  start-up. Runbooks explain each alert in one auditable file; TTLs, and check commands set only in
+  the owner's config, close items by themselves. One tool, one CLI command, one slash command, two narrowly scoped Telegram handlers
   (buttons, and replies to its own messages), and one Kanban dispatch tick hook that restarts
   delivery after a plugin reload.
 requires_hermes: ">=0.23.5"

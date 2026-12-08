@@ -12,8 +12,19 @@
 #   need         what is needed from the owner
 #   recommended  label of the option to star
 #   owner        profile that gets a Kanban card from a `does: kanban` option
-#   check        shell command run by the gateway user every 10 min (check_every); exit 0 = resolved.
-#                Only this file can hold commands; questions from tools and scripts never can.
+#
+# This file holds no commands. A check command that closes an item by itself (exit 0 = resolved) goes in
+# the plugin's settings in config.yaml, keyed by the same globs:
+#
+#   plugins:
+#     entries:
+#       advanced-clarify:
+#         settings:
+#           checks:
+#             "git:my-repo-dirty": "test -z \"$(git -C ~/src/my-repo status --porcelain)\""
+#
+# This file lives in the plugin's data directory, which Hermes' own file tools can write; a `check` here is
+# ignored (with a warning in the gateway log) so the model can never add a command that runs unapproved.
 #   ttl          resolve by itself when not seen again for this long (90m, 12h, 3d, 1w)
 #   options      buttons, used when the question brings none:
 #                  label   button text (max 40 chars)
@@ -24,11 +35,11 @@
 # Every message also gets Snooze 1d, Ack and Revise. Ack keeps the item but stops the noise: repeats only
 # edit the message. Revise takes the owner's typed reply as the answer `revise: <text>`; when the runbook has a
 # `does: kanban` option, the owner profile gets a card with that text instead of the option's own `text`.
-# A `hermes clarify clear --key KEY` from the script, a passing check or the ttl resolves it; if it
+# A `hermes clarify clear --key KEY` from the script, a passing owner check or the ttl resolves it; if it
 # happens again after that it reopens with a new message.
 #
 # The entries below are patterns to adapt. Paths, unit names and profiles are placeholders: replace them
-# with your own before relying on a `check`.
+# with your own.
 
 runbooks:
   # A backup script that asks on failure and clears on the next good run.
@@ -48,14 +59,13 @@ runbooks:
       - label: Seen
         does: ack
 
-  # A git clone that refuses to pull over local edits. The check resolves it once the tree is clean.
+  # A git clone that refuses to pull over local edits. An owner check in config can resolve it once the tree is clean.
   repo-pull:local-changes:
     title: Daily repo pull stopped
     why: The clone has uncommitted changes, so the pull stopped instead of overwriting them. It stays on
       the old version until this is sorted.
     need: Keep the changes (commit them) or move them out.
     owner: default
-    check: "test -z \"$(git -C ~/src/my-repo status --porcelain)\""
     recommended: Sort it out
     options:
       - label: Sort it out
@@ -66,13 +76,12 @@ runbooks:
         does: snooze
         for: 7d
 
-  # A disk check with a lower clear threshold than its alert threshold, so it does not flap.
+  # A disk alert. Pair it with an owner check in config whose clear threshold is lower than the alert's, so it does not flap.
   disk:root:
     title: Root disk filling up
     why: The root filesystem was at or above 80%. This clears once it drops below 75%.
     need: Find what is growing.
     owner: default
-    check: "python3 -c 'import os,sys; s=os.statvfs(\"/\"); sys.exit(100*(1-s.f_bavail/s.f_blocks) >= 75)'"
     options:
       - label: Look into it
         does: kanban

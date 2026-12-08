@@ -18,11 +18,12 @@ def test_chat_wait_creates_one_scheduled_card_then_releases_it(tmp_path, monkeyp
     (home / 'config.yaml').write_text('kanban:\n  auto_decompose: false\n')
     monkeypatch.setenv('HERMES_HOME', str(home))
     monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('HERMES_DISABLE_LAZY_INSTALLS', '1')  # Hermes 1.0 profile create fetches default plugins
     monkeypatch.delenv('HERMES_KANBAN_TASK', raising=False)
     monkeypatch.setattr(ak, '_waits_path', lambda: tmp_path / 'waits.json')
     create = subprocess.run([sys.executable, '-m', 'hermes_cli.main', 'profile', 'create',
                              'fixture', '--no-alias', '--no-credentials', '--no-skills'],
-                            capture_output=True, text=True, timeout=30)
+                            capture_output=True, text=True, timeout=90)
     assert create.returncode == 0, create.stderr
     result = json.loads(ak._wait_then({'wait_for': 'time', 'until': '+10m', 'then': 'Continue',
                                        'assignee': 'fixture'}))
@@ -53,12 +54,13 @@ def _fixture_board(tmp_path, monkeypatch):
     (home / 'config.yaml').write_text('kanban:\n  auto_decompose: false\n')
     monkeypatch.setenv('HERMES_HOME', str(home))
     monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('HERMES_DISABLE_LAZY_INSTALLS', '1')  # Hermes 1.0 profile create fetches default plugins
     monkeypatch.delenv('HERMES_KANBAN_TASK', raising=False)
     monkeypatch.setattr(ak, '_waits_path', lambda: tmp_path / 'waits.json')
     monkeypatch.setattr(ak, '_last_gate_poll', {})
     create = subprocess.run([sys.executable, '-m', 'hermes_cli.main', 'profile', 'create',
                              'fixture', '--no-alias', '--no-credentials', '--no-skills'],
-                            capture_output=True, text=True, timeout=30)
+                            capture_output=True, text=True, timeout=90)
     assert create.returncode == 0, create.stderr
 
 
@@ -99,9 +101,11 @@ def test_released_card_respects_cores_active_pr_guard_by_default(tmp_path, monke
     assert _released_guard(monkeypatch) == 'active_pr'
 
 
-def test_explicit_handoff_reason_resumes_the_same_pr(tmp_path, monkeypatch):
+def test_handoff_reason_no_longer_gets_past_the_guard(tmp_path, monkeypatch):
+    """Core deliberately refuses to count a same-profile re-assign as a handoff; the plugin no longer
+    writes one. Releasing a PR wait sooner is core's call (NousResearch/hermes-agent#146101)."""
     _fixture_board(tmp_path, monkeypatch)
-    assert _released_guard(monkeypatch, handoff_reason='fix red CI on owner/repo#7') is None
+    assert _released_guard(monkeypatch, handoff_reason='fix red CI on owner/repo#7') == 'active_pr'
 
 
 def _ready_card_with_runs(outcomes, ended_ago=30):

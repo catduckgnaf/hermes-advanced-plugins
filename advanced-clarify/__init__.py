@@ -75,12 +75,27 @@ def _setting(key: str, default: Any = None) -> Any:
         return default
 
 
+_WARNED: dict[str, Any] = {}
+
+
 def runbooks() -> dict:
     try:
         from hermes_yaml import safe_load as loader
     except Exception:
         loader = json.loads
-    return core.load_runbooks(data_dir() / "runbooks.yaml", loader)
+    books = core.load_runbooks(data_dir() / "runbooks.yaml", loader)
+    stale = tuple(core.runbook_commands(books))
+    if stale and stale != _WARNED.get("runbook_checks"):
+        _WARNED["runbook_checks"] = stale
+        log.warning("advanced-clarify ignores `check` in runbooks.yaml (%s); set check commands in the plugin "
+                    "setting `checks` instead (plugins.entries.%s.settings.checks)", ", ".join(stale), PLUGIN)
+    return books
+
+
+def owner_checks() -> dict:
+    """Check commands the owner set in config (``checks: {glob: command}``). The only source of commands:
+    runbooks.yaml sits in the plugin's data directory, which the agent's file tools can write."""
+    return core.load_checks(_setting("checks", {}))
 
 
 def store() -> core.Store:
@@ -357,19 +372,21 @@ def _markup(buttons: list) -> Any:
     return InlineKeyboardMarkup([[InlineKeyboardButton(t, callback_data=d) for t, d in row] for row in buttons])
 
 
-def housekeeping(st: core.Store, books: dict, run_check=None) -> None:
-    """Spool, snoozes, TTLs, runbook checks and Kanban follow-through. No Telegram here."""
+def housekeeping(st: core.Store, books: dict, run_check=None, checks: Optional[dict] = None) -> None:
+    """Spool, snoozes, TTLs, owner checks and Kanban follow-through. No Telegram here."""
     st.ingest_spool(data_dir())
     st.wake_snoozed()
     now = st.clock()
     check_every = core.parse_duration(_setting("check_every"), 600)
+    checks = owner_checks() if checks is None else checks
     for row in st.rows(core.ACTIVE):
         v = core.view(row, core.match_runbook(books, row["key"]))
+        cmd = core.match_check(checks, row["key"])
         if v["ttl"] and now - row["last_seen"] > v["ttl"]:
             st.act(row["key"], "resolve", note="not seen again within its ttl")
-        elif v["check"] and now - (row["checked_at"] or 0) >= check_every:
+        elif cmd and now - (row["checked_at"] or 0) >= check_every:
             st.set_fields(row["key"], checked_at=now)
-            if (run_check or _run_check)(v["check"]):
+            if (run_check or _run_check)(cmd):
                 st.act(row["key"], "resolve", note="check passed")
     for row in st.rows(("answered", "acked", "resolved"), "kanban IN ('pending','commented')"):
         if now - (row["kanban_at"] or 0) >= 300:

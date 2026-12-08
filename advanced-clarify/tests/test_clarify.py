@@ -245,9 +245,8 @@ def test_example_runbooks_parse():
             assert opt.get("does", "answer") in core.OPTION_ACTIONS and len(opt["label"]) <= 40
 
 
-def test_housekeeping_ttl_and_check(env):
-    (env / "runbooks.yaml").write_text(json.dumps({"runbooks": {
-        "old": {"ttl": "1h"}, "chk": {"check": "true"}, "*": {}}}))
+def test_housekeeping_ttl_and_owner_check(env):
+    (env / "runbooks.yaml").write_text(json.dumps({"runbooks": {"old": {"ttl": "1h"}, "*": {}}}))
     clock = Clock()
     st = core.Store(env / "clarify.db", clock)
     ask(st, key="old")
@@ -255,9 +254,36 @@ def test_housekeeping_ttl_and_check(env):
     ask(st, key="other")
     clock.t += 7200
     ran = []
-    acl.housekeeping(st, acl.runbooks(), run_check=lambda cmd: ran.append(cmd) or True)
+    acl.housekeeping(st, acl.runbooks(), run_check=lambda cmd: ran.append(cmd) or True, checks={"chk": "true"})
     assert ran == ["true"]
     assert [st.get(k)["state"] for k in ("old", "chk", "other")] == ["resolved", "resolved", "open"]
+
+
+def test_runbook_check_is_never_run(env, caplog):
+    """runbooks.yaml is in the plugin's data dir, which the agent's file tools can write, so a `check`
+    there must not run: that would execute a model-written command without Hermes' approval prompt."""
+    (env / "runbooks.yaml").write_text(json.dumps({"runbooks": {"chk": {"check": "touch /tmp/pwned", "title": "T"}}}))
+    clock = Clock()
+    st = core.Store(env / "clarify.db", clock)
+    ask(st, key="chk")
+    clock.t += 7200
+    ran = []
+    with caplog.at_level("WARNING", logger="advanced-clarify"):
+        books = acl.runbooks()
+    acl.housekeeping(st, books, run_check=lambda cmd: ran.append(cmd) or True)
+    assert ran == [] and st.get("chk")["state"] == "open"
+    assert "ignores `check` in runbooks.yaml" in caplog.text
+    assert core.view(st.get("chk"), core.match_runbook(books, "chk"))["title"] == "T"  # the rest still applies
+
+
+def test_owner_checks_come_only_from_config(env):
+    acl._S["ctx"] = SimpleNamespace(get_config=lambda key, default=None:
+                                    {"disk:*": "df -h /", "bad": 3, "empty": " "} if key == "checks" else default)
+    assert acl.owner_checks() == {"disk:*": "df -h /"}
+    assert core.match_check(acl.owner_checks(), "disk:root") == "df -h /"
+    assert core.match_check(acl.owner_checks(), "other") == ""
+    acl._S["ctx"] = SimpleNamespace(get_config=lambda key, default=None: "rm -rf ~" if key == "checks" else default)
+    assert acl.owner_checks() == {}
 
 
 # ------------------------------------------------------------------ tool, kanban, CLI

@@ -216,10 +216,6 @@ SCHEMA = {
             "assignee": {"type": "string",
                          "description": "Follow-up profile. Default in a worker: this card's assignee. "
                                         "Required outside a worker."},
-            "handoff_reason": {"type": "string",
-                               "description": "Only when this card must resume on a PR it already linked: "
-                                              "why it cannot wait for core's active_pr guard (up to 24 h). "
-                                              "Without it the released card respawns when core allows."},
         },
         "required": ["wait_for", "then"],
         "additionalProperties": False,
@@ -350,9 +346,6 @@ def _wait_then(args: Any, **_: Any) -> str:
                       "sha": spec.get("sha"), "run_id": spec.get("run_id"), "until": spec.get("until"),
                       "deadline": spec["deadline"], "then": then, "created": spec["created"],
                       "created_by": created_by}
-            handoff_reason = (args.get("handoff_reason") or "").strip()[:300]
-            if handoff_reason:
-                record["handoff_reason"] = handoff_reason
             scheduled = False
             try:
                 if not kb.schedule_task(conn, waiting_id,
@@ -446,23 +439,6 @@ def _no_pr_urls(text: str) -> str:
     """``owner/repo#N`` for every GitHub PR link. Core's ``active_pr`` respawn guard holds a Ready card
     for 24 hours after any comment with a PR URL, so the release comment must not carry one."""
     return _PR_URL_RE.sub(lambda m: f"{m.group(1)}/{m.group(2)}#{m.group(3)}", str(text or ""))
-
-
-def _hand_back(kb, conn, task) -> None:
-    """Re-assign the waiting card to its own profile (through unassigned) before it is unblocked.
-
-    Only for a wait that asked for it with ``handoff_reason``. Core's ``active_pr`` respawn guard holds
-    a Ready card for 24 hours after a comment with a PR URL unless a handoff follows it. Doing this on
-    every release (1.1.0-1.1.3) turned each wait into a fresh full-context worker; by default the guard
-    now decides. The card is still Scheduled here, so the dispatcher cannot claim it in between."""
-    assignee = getattr(task, "assignee", None)
-    if not assignee:
-        return
-    try:
-        kb.assign_task(conn, task.id, None)
-        kb.assign_task(conn, task.id, assignee)
-    except Exception as exc:  # the release still happens; the card may then wait out the guard
-        log.warning("could not hand %s back to %s before release: %s", task.id, assignee, exc)
 
 
 def _park_over_budget(kb, conn, task_id: str, outcome: str, record: dict) -> None:
@@ -567,7 +543,7 @@ def _process_waits(board: Optional[str]) -> None:
                 continue
             _last_gate_poll[poll_key] = now
             spec = {key: value for key, value in record.items()
-                    if key not in ("task_id", "board_db", "board", "then", "created_by", "handoff_reason",
+                    if key not in ("task_id", "board_db", "board", "then", "created_by", "handoff_reason",  # legacy, ignored
                                    "backoff")}
             try:
                 outcome = _check(spec)
@@ -589,11 +565,7 @@ def _process_waits(board: Optional[str]) -> None:
                     continue
                 else:
                     body = f"{RELEASE_PREFIX} {_no_pr_urls(outcome)}{chr(10) * 2}Then: {_no_pr_urls(record['then'])}"
-                    if record.get("handoff_reason"):
-                        body += f"{chr(10) * 2}Resumed on the same PR because: {_no_pr_urls(record['handoff_reason'])}"
                     kb.add_comment(conn, task_id, "advanced-kanban", body)
-                    if record.get("handoff_reason"):
-                        _hand_back(kb, conn, task)
                 if not kb.unblock_task(conn, task_id):
                     log.warning("could not unblock scheduled card %s after wait", task_id)
                     continue
