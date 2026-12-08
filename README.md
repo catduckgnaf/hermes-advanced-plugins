@@ -24,7 +24,7 @@ A scheduled backup can fail while I'm away. A plain message may tell me somethin
 
 I'd get a message asking me to type `approve skill 45763`. I had the number, but no idea what the skill did or what I was about to change. Those words and the number are an illustration, not a stock Hermes command or a real proposal ID.
 
-[Advanced Skill Review](advanced-skill-review/) asks the agent to explain a staged proposal, then the gateway can notify me and create a review card. In `/skill-review`, I can see the explanation of what the skill does, what would change, and why before choosing to approve, reject, or request a revision. The explanation depends on the agent providing it; if none is supplied, the notification says so.
+[Advanced Skill Review](advanced-skill-review/) asks the agent to explain a staged proposal in plain words, then sends me one digest a day listing everything waiting, across profiles. In `/skill-review` I see what the skill change does and why, and approve or reject it; that decision is final. The routine checks (already applied, duplicate, no longer applies) are plain code, and no model recommends what I should decide. The explanation depends on the agent providing it; if none is supplied, the digest says so.
 
 **Illustrative example:** A backup skill runs scheduled backups. A proposal would make it retry once after a timeout instead of failing immediately, because a temporary connection problem may clear on retry. I can review that reason and change before deciding.
 

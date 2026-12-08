@@ -34,5 +34,6 @@ def test_held_batches_open_once_a_day(plugin, monkeypatch):
     assert released == ['yesterday']
 
 
-def test_daily_batching_is_off_by_default(plugin):
-    assert plugin._batch_hold() is None
+def test_daily_batching_is_on_by_default(plugin):
+    assert plugin.DEFAULTS["batch_open_hour"] == 3 and plugin.DEFAULTS["max_batches_per_day"] == 1
+    assert plugin._batch_hold() is None  # the test context opts out; see conftest

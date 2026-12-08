@@ -28,7 +28,7 @@ def stage(monkeypatch, home, name):
 
 def explain(plugin, pid, **extra):
     args = {"pending_id": pid, "why": "It keeps failing the same way.", "changes": "Checks the port first.",
-            "needed": "Is checking the port fine?", "recommendation": "approve", **extra}
+            "notes": "The live skill has no port check yet.", **extra}
     return json.loads(plugin.ctx.tools["skill_proposal_explain"][2](args))
 
 
@@ -49,7 +49,8 @@ def sent(plugin, monkeypatch):
 
 
 def test_registers_tool_hooks_and_command(plugin):
-    assert plugin.ctx.tools["skill_proposal_explain"][0] == "skills"
+    assert plugin.ctx.tools["skill_proposal_explain"][0] == "advanced-skill-review"  # never core's `skills`
+    assert set(plugin.ctx.tools) == {"skill_proposal_explain"}
     assert set(plugin.ctx.hooks) == {"transform_tool_result", "on_kanban_dispatch_tick"}
     assert "skill-review" in plugin.ctx.commands
 
@@ -75,58 +76,37 @@ def test_explain_writes_outside_pending_and_validates(plugin, hermes, monkeypatc
     root, prof = hermes
     pid, _ = stage(monkeypatch, prof, "demo-b")
     assert explain(plugin, "nope")["ok"] is False
-    assert explain(plugin, pid, recommendation="option_2", options=["Only one"])["ok"] is False
-    res = explain(plugin, pid, options=["Drop the reboot step"], recommendation="option_1")
-    assert res["ok"] and res["profile"] == "coding"
+    assert explain(plugin, pid, changes="")["ok"] is False
+    res = explain(plugin, pid)
+    assert res["ok"] and res["profile"] == "coding" and "daily digest" in res["next"]
     saved = root / "plugin-data" / "advanced-skill-review" / "explanations" / f"coding-{pid}.json"
-    assert json.loads(saved.read_text())["author"]["options"] == ["Drop the reboot step"]
+    author = json.loads(saved.read_text())["author"]
+    assert author["notes"] == "The live skill has no port check yet."
+    assert "recommendation" not in author and "options" not in author
     assert sorted(p.name for p in (prof / "pending" / "skills").iterdir()) == [f"{pid}.json"]
 
 
-def test_scan_announces_once_then_closes_card(plugin, hermes, monkeypatch, sent):
+def test_scan_never_messages_or_cards_a_single_proposal(plugin, hermes, monkeypatch, sent):
     root, prof = hermes
     pid, _ = stage(monkeypatch, prof, "demo-c")
-    plugin.scan(root)  # no explanation yet, inside the wait window: nothing
-    assert sent == []
     explain(plugin, pid)
+    for later in (0, 11 * 60, 3600):
+        plugin.scan(root, now=time.time() + later)
+    ent = json.loads((root / "plugin-data/advanced-skill-review/state.json").read_text())["proposals"][f"coding:{pid}"]
+    assert sent == [] and not ent.get("card")  # the owner hears about it only in the daily digest
+
+
+def test_legacy_owner_card_closes_when_the_proposal_is_gone(plugin, hermes, monkeypatch):
+    root, prof = hermes
+    pid, _ = stage(monkeypatch, prof, "demo-legacy-card")
+    old = plugin.actions.open_card(f"coding:{pid}", "Skill review: coding/demo-legacy-card", "1.5.1 card",
+                                   board="default", assignee=None)
     plugin.scan(root)
-    plugin.scan(root)  # never repeats
-    assert len(sent) == 1 and "Why: It keeps failing" in sent[0][1] and "/skill-review" in sent[0][1]
-    state = json.loads((root / "plugin-data/advanced-skill-review/state.json").read_text())
-    ent = state["proposals"][f"coding:{pid}"]
-    task = card(ent["card"])
-    assert task.status == "blocked" and task.assignee is None and "demo-c" in task.title
+    with plugin.store.locked_state(root) as state:
+        state["proposals"][f"coding:{pid}"]["card"] = old
     (prof / "pending" / "skills" / f"{pid}.json").unlink()  # e.g. /skills reject in a chat
     plugin.scan(root)
-    assert card(ent["card"]).status == "done"
-
-
-def test_scan_notifies_without_reason_after_wait(plugin, hermes, monkeypatch, sent):
-    root, _ = hermes
-    stage(monkeypatch, root, "demo-d")
-    plugin.ctx.profile_name = "default"
-    plugin.scan(root)
-    plugin.scan(root, now=time.time() + 11 * 60)
-    assert len(sent) == 1 and "no reason given" in sent[0][1] and "from default" in sent[0][1]
-
-
-def test_kanban_card_off_sends_telegram_without_a_card(plugin, hermes, monkeypatch, sent):
-    root, prof = hermes
-    plugin.ctx.settings["kanban_card"] = False
-    pid, _ = stage(monkeypatch, prof, "demo-k")
-    explain(plugin, pid)
-    plugin.scan(root)
-    state = json.loads((root / "plugin-data/advanced-skill-review/state.json").read_text())
-    assert len(sent) == 1 and not state["proposals"][f"coding:{pid}"].get("card")
-
-
-def test_kanban_failure_does_not_stop_telegram(plugin, hermes, monkeypatch, sent):
-    root, prof = hermes
-    pid, _ = stage(monkeypatch, prof, "demo-e")
-    explain(plugin, pid)
-    monkeypatch.setattr(plugin.actions, "open_card", lambda *a, **k: (_ for _ in ()).throw(ImportError("gone")))
-    plugin.scan(root)
-    assert len(sent) == 1
+    assert card(old).status == "done"
 
 
 def test_scan_skips_when_another_process_holds_the_lock(plugin, hermes):
@@ -154,15 +134,14 @@ def test_review_approve_and_reject_through_core(plugin, hermes, monkeypatch, sen
     a, _ = stage(monkeypatch, prof, "demo-f")
     b, _ = stage(monkeypatch, root, "demo-g")
     plugin.ctx.settings["all_profiles"] = True
-    explain(plugin, a, options=["Drop the reboot step"])
+    explain(plugin, a)
     plugin.scan(root)
     out, asked = run_review(plugin, monkeypatch, ["approve", "reject"])
     assert f"{a}: approved." in out and f"{b}: rejected." in out
-    assert asked[0][1][0] == "Approve (recommended)" and "Revise: Drop the reboot step" in asked[0][1]
+    assert asked[0][1] == ["Approve", "Reject", "Skip for now"]  # no recommendation, no model options
+    assert "recommend" not in asked[0][0].lower()
     assert any(p.parent.name == "demo-f" for p in (prof / "skills").rglob("SKILL.md"))
     assert not list((prof / "pending" / "skills").glob("*.json")) and not list((root / "pending" / "skills").glob("*.json"))
-    state = json.loads((root / "plugin-data/advanced-skill-review/state.json").read_text())
-    assert card(state["proposals"][f"coding:{a}"]["card"]).status == "done"
     log = (root / "plugin-data/advanced-skill-review/log.jsonl").read_text().splitlines()
     assert [json.loads(l)["decision"] for l in log] == ["approve", "reject"]
 
@@ -176,12 +155,12 @@ def test_review_no_answer_stops_and_skip_moves_on(plugin, hermes, monkeypatch):
     assert len(list((prof / "pending" / "skills").glob("*.json"))) == 2
 
 
-def test_review_option_requests_revision_and_supersede_rejects_original(plugin, hermes, monkeypatch):
+def test_owner_revise_command_and_supersede_rejects_original(plugin, hermes, monkeypatch):
     root, prof = hermes
     a, _ = stage(monkeypatch, prof, "demo-j")
-    explain(plugin, a, options=["Drop the reboot step"], recommendation="option_1")
-    out, asked = run_review(plugin, monkeypatch, ["Drop the reboot step"])
-    assert asked[0][1][0] == "Revise: Drop the reboot step (recommended)" and "sent back for revision" in out
+    explain(plugin, a)
+    out = plugin.ctx.commands["skill-review"](f"revise {a} drop the reboot step")
+    assert "sent back for revision" in out
     state = json.loads((root / "plugin-data/advanced-skill-review/state.json").read_text())
     task = card(state["proposals"][f"coding:{a}"]["revision"]["card"])
     from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
@@ -190,7 +169,7 @@ def test_review_option_requests_revision_and_supersede_rejects_original(plugin, 
         comments = kb.list_comments(conn, task.id)
     finally:
         conn.close()
-    assert task.assignee == "coding" and any("Drop the reboot step" in comment.body for comment in comments)
+    assert task.assignee == "coding" and any("drop the reboot step" in comment.body for comment in comments)
     b, _ = stage(monkeypatch, prof, "demo-j2")
     assert "Replaced" in explain(plugin, b, supersedes=a)["next"]
     assert not (prof / "pending" / "skills" / f"{a}.json").exists()
@@ -229,7 +208,9 @@ def test_apply_failure_is_reported_not_raised(plugin, hermes, monkeypatch):
     monkeypatch.setattr(plugin.asker, "ask", lambda root, key, **kw: told.append(kw) or (True, "spooled"))
     out, _ = run_review(plugin, monkeypatch, ["approve"])
     assert "Applying in the background" in out  # the owner is not kept waiting
-    assert told and "ImportError: moved" in told[0]["text"]  # the failure is reported afterwards
+    assert not told  # no ad-hoc message: the failure waits for the digest
+    ent = json.loads((root / "plugin-data/advanced-skill-review/state.json").read_text())["proposals"]
+    assert "ImportError: moved" in next(iter(ent.values()))["apply_failure"]["reason"]
 
 
 def test_tick_is_rate_limited_and_skips_dry_run(plugin, monkeypatch):
@@ -253,9 +234,9 @@ def test_review_first_goes_to_reviewer_before_owner(plugin, hermes, monkeypatch,
     plugin.ctx.settings.update(review_first="default", review_wait_hours=24, all_profiles=True)
     pid, result = stage(monkeypatch, prof, "demo-r")
     hook = plugin.ctx.hooks["transform_tool_result"]
-    assert "reviews it automatically" in json.loads(hook(tool_name="skill_manage", result=result))["next_step"]
+    assert "explains it too" in json.loads(hook(tool_name="skill_manage", result=result))["next_step"]
     plugin.ctx.profile_name = "coding"
-    assert "reviews it next" in explain(plugin, pid)["next"]
+    assert "neutral explanation" in explain(plugin, pid)["next"]
     plugin.scan()
     ent = _entry(plugin, root, f"coding:{pid}")
     assert ent.get("review_card") and not ent.get("card") and not sent  # owner not told yet
@@ -267,19 +248,20 @@ def test_review_first_goes_to_reviewer_before_owner(plugin, hermes, monkeypatch,
     finally:
         conn.close()
     assert rc.assignee == "default" and rc.status == "ready"
-    assert any("Do NOT approve" in comment.body for comment in review_comments)
+    assert any("do NOT recommend" in comment.body for comment in review_comments)
+    assert f"coding:{pid}" in plugin._held(root)  # out of /skill-review until explained
     plugin.ctx.profile_name = "default"
-    assert explain(plugin, pid, why="Reviewed: safe and not a duplicate.")["ok"]
+    assert explain(plugin, pid, why="Adds a port check the skill lacks.")["ok"]
     plugin.ctx.profile_name = "coding"
-    assert not explain(plugin, pid)["ok"]  # the reviewer's review stands
+    assert not explain(plugin, pid)["ok"]  # the reviewer's explanation stands
     plugin.scan()
-    assert len(sent) == 1 and "Reviewed by default." in sent[0][1] and "Reviewed: safe" in sent[0][1]
-    assert _entry(plugin, root, f"coding:{pid}").get("card")
+    assert not sent and f"coding:{pid}" not in plugin._held(root)
+    assert "Adds a port check" in plugin.ctx.commands["skill-review"]("list")
 
 
 def test_review_first_batches_proposals_until_card_is_done(plugin, hermes, monkeypatch):
     root, prof = hermes
-    plugin.ctx.settings.update(review_first="default", all_profiles=True)
+    plugin.ctx.settings.update(review_first="default", all_profiles=True, explain_wait_minutes=0)
     ids = [stage(monkeypatch, prof, f"batch-{i}")[0] for i in range(5)]
     plugin.scan(root)
     entries = [_entry(plugin, root, f"coding:{pid}") for pid in ids]
@@ -377,9 +359,11 @@ def test_review_first_times_out_to_owner(plugin, hermes, monkeypatch, sent):
     pid, _ = stage(monkeypatch, prof, "demo-t")
     explain(plugin, pid)
     plugin.scan()
-    assert not sent
-    plugin.scan(now=time.time() + 2 * 3600)
-    assert len(sent) == 1 and "Not reviewed by default in time" in sent[0][1]
+    assert f"coding:{pid}" in plugin._held(root)
+    with plugin.store.locked_state(root) as state:
+        state["proposals"][f"coding:{pid}"]["review_requested"] -= 2 * 3600
+    assert f"coding:{pid}" not in plugin._held(root) and not sent
+    assert "Not explained by default yet" in plugin.ctx.commands["skill-review"]("list")
 
 
 def test_pending_and_command_are_scoped_to_the_active_profile(plugin, hermes):
@@ -480,33 +464,27 @@ def test_author_explanation_survives_review_and_both_views(plugin, hermes):
     assert loaded["author"]["why"] == "author why"
     assert loaded["review"]["why"] == "review why"
     for output in (plugin.store.describe(rec, loaded), plugin.store.card(rec, loaded)):
-        assert "Proposed by coding" in output and "Reviewer default recommends" in output
-        assert "author change" in output and "Add a boundary test" in output
+        assert "coding" in output and "author change" in output and "Verify the boundary" in output
+        # stored 1.5.1 verdicts and options are never shown to the owner
+        assert "recommend" not in output.lower() and "Add a boundary test" not in output
 
 
-def test_revision_brief_follows_review_recommendation(plugin, hermes):
+def test_revision_brief_carries_the_owner_words_only(plugin, hermes):
     root, _ = hermes
     rec = {"_key": "coding:revision", "_profile": "coding", "id": "revision", "action": "edit",
            "summary": "summary", "created_at": time.time(), "origin": "foreground", "skills": ["demo"], "_home": str(hermes[1])}
-    plugin.store.save_explanation(root, rec["_key"], {"why": "author", "changes": "change", "needed": "check",
-        "options": [], "recommendation": "approve"})
     plugin.store.save_explanation(root, rec["_key"], {"why": "review", "changes": "review", "needed": "Check all boundaries",
         "options": ["Add boundary tests"], "recommendation": "option_1", "reviewed_by": "default"}, review=True)
-    plugin._request_revision(root, rec, plugin.SEND_BACK)
+    plugin._request_revision(root, rec, "Keep step 2")
     entry = _entry(plugin, root, rec["_key"])
-    task = card(entry["revision"]["card"])
     from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
     conn = kbc.connect(board="default")
     try:
-        comments = kb.list_comments(conn, task.id)
+        brief = "\n".join(comment.body for comment in kb.list_comments(conn, entry["revision"]["card"]))
     finally:
         conn.close()
-    brief = "\n".join(comment.body for comment in comments)
-    assert "Proposal: coding:revision" in brief
-    assert "Reviewer recommendation (verbatim): Add boundary tests" in brief
-    assert "Reviewer options (verbatim): Add boundary tests" in brief
-    assert "Owner pick: follow reviewer recommendation" in brief
-    assert "state which reviewer points it addressed" in brief
+    assert "Proposal: coding:revision" in brief and "asked for this change: Keep step 2" in brief
+    assert "Add boundary tests" not in brief and "recommend" not in brief.lower()
 
 
 def test_concurrent_review_validation_and_save_are_one_transaction(plugin, hermes):

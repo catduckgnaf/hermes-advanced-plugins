@@ -40,9 +40,26 @@ def skill_dir(home: Path, name: str) -> Optional[Path]:
 
 def _read(path: Path) -> Optional[str]:
     try:
-        return path.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8-sig")  # as core's patch path reads it
     except (OSError, UnicodeDecodeError):
         return None
+
+
+def _fold(text: str, old: str, new: str, replace_all: Any = False) -> Optional[str]:
+    """``text`` with the patch applied by core's own matcher (``tools.fuzzy_match``, the one approve runs:
+    whitespace, indentation and escape drift are tolerated), or None when approve would fail. An exact
+    anchor is the fallback when core's matcher cannot be imported."""
+    try:
+        from tools.fuzzy_match import fuzzy_find_and_replace
+    except Exception:
+        if old and old in text:
+            return text.replace(old, new) if replace_all else text.replace(old, new, 1)
+        return None
+    try:
+        folded, count, _strategy, error = fuzzy_find_and_replace(text, old, new, bool(replace_all))
+    except Exception:
+        return None
+    return None if error or not count else folded
 
 
 def shared_repo(root: Path, configured: str = "skills-repo") -> Path:
@@ -79,8 +96,8 @@ def _one(home: Path, op: dict, root: Optional[Path] = None,
         old, new = str(op.get("old_string") or ""), str(op.get("new_string") or "")
         if text is None:
             return STALE, f"{name}/{rel} no longer exists"
-        if old and old in text:
-            return CURRENT, ""
+        if old and (old in text or _fold(text, old, new, op.get("replace_all")) is not None):
+            return CURRENT, ""  # approve's matcher still finds it: a whitespace or indent drift is no conflict
         if new.strip() and new in text:
             # The new text being somewhere in the file does not prove this patch put it there,
             # so never retire on it: send it back and let the owner check and retire it.
@@ -104,9 +121,10 @@ def _staged(staged: dict[str, dict[str, str]], name: str, op: dict) -> tuple[str
         text = files.get(rel)
         if text is None:
             return STALE, f"{name}/{rel} is patched but this batch never writes it"
-        if not old or old not in text:
+        folded = _fold(text, old, new, op.get("replace_all")) if old else None
+        if folded is None:
             return STALE, f"{name}/{rel} as this batch writes it does not contain the text it changes: {' '.join(old.split())[:90]!r}"
-        files[rel] = text.replace(old, new, 1)
+        files[rel] = folded
     elif action == "create":
         return STALE, f"{name} is created twice in this batch"
     return CURRENT, ""

@@ -137,7 +137,9 @@ def test_approve_publishes_merges_and_every_profile_adopts(plugin, fleet, monkey
     assert item["status"] == "adopted" and item["copies"] == 2, item
     assert "twice" in (root / "skills/devops/demo-skill/SKILL.md").read_text()  # root copy updated
     assert "local edits 0" in check(fleet)
-    assert len(msgs) == 1 and "published" in msgs[0] and fleet["sent"] == msgs
+    assert len(msgs) == 1 and "published" in msgs[0] and fleet["sent"] == []  # no ad-hoc message
+    with plugin.store.locked_state(root) as state:
+        assert state["notices"] == msgs  # listed in the next daily digest instead
     assert plugin._publish_now(root) == []  # nothing left to do, nothing said twice
 
 

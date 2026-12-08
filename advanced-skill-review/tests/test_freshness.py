@@ -1,4 +1,4 @@
-"""Stale and already-applied proposals never reach the owner; they are retired or sent back."""
+"""Already-applied proposals are retired; stale ones are shown to the owner, or sent back with revise_stale."""
 import json
 import os
 
@@ -72,20 +72,6 @@ def test_configured_shared_repo_is_checked_for_missing_skill(plugin, tmp_path):
     assert plugin.freshness.check(rec, publish_repo="custom-skills") == ("current", "")
 
 
-def test_configured_shared_repo_changes_trigger_re_evaluation(plugin, tmp_path):
-    root = tmp_path / "hermes"
-    prof = root / "profiles" / "coding"
-    prof.mkdir(parents=True)
-    d = root / "custom-skills" / "skills" / "ops" / "demo-s"
-    d.mkdir(parents=True)
-    skill = d / "SKILL.md"
-    skill.write_text(LIVE)
-    rec = {"_home": str(prof), "payload": {"action": "patch", "name": "demo-s",
-           "old_string": OLD, "new_string": NEW}}
-    skill.touch()
-    assert plugin._skill_changed_after(rec, 0, publish_repo="custom-skills") is True
-
-
 def test_batch_that_creates_a_skill_and_writes_its_files_is_current(plugin, tmp_path):
     ops = [{"action": "create", "name": "new-s", "content": "---\nname: new-s\n---\n"},
            {"action": "write_file", "name": "new-s", "file_path": "references/a.md", "file_content": "A"},
@@ -116,8 +102,30 @@ def test_short_replacement_is_not_taken_as_applied(plugin):
     assert plugin.freshness.check(rec)[0] == "stale"
 
 
+def test_whitespace_drift_is_not_stale(plugin, hermes, monkeypatch):
+    """Approve runs core's fuzzy matcher; a reflowed or re-indented anchor still applies, so it is no conflict."""
+    root, prof = hermes
+    skill = live_skill(prof)
+    pid = stage_patch(monkeypatch, prof)
+    skill.write_text(LIVE.replace(OLD, "Check the port   before restarting\n the service."))
+    assert plugin.freshness.check(rec_for(plugin, root, pid)) == ("current", "")
+
+
+def test_stale_proposal_is_shown_to_the_owner_by_default(plugin, hermes, monkeypatch, sent):
+    root, prof = hermes
+    skill = live_skill(prof)
+    pid = stage_patch(monkeypatch, prof)
+    skill.write_text(LIVE.replace(OLD, "Something else entirely now."))
+    plugin.scan(root)
+    ent = state(root)["proposals"][f"coding:{pid}"]
+    assert ent["fresh"]["status"] == "stale" and not ent.get("revision")  # no automatic model work
+    out = plugin.ctx.commands["skill-review"]("list")
+    assert pid in out and "Approving it will fail" in out
+
+
 def test_patch_whose_text_is_already_there_goes_back_not_retired(plugin, hermes, monkeypatch, sent):
     root, prof = hermes
+    plugin.ctx.settings["revise_stale"] = True
     live_skill(prof)  # stage against the old text, then the skill moves on to the same change
     pid = stage_patch(monkeypatch, prof)
     live_skill(prof, LIVE.replace(OLD, NEW))
@@ -126,32 +134,21 @@ def test_patch_whose_text_is_already_there_goes_back_not_retired(plugin, hermes,
     assert state(root)["proposals"][f"coding:{pid}"]["revision"]["stale"]
 
 
-def test_stale_proposal_goes_back_for_revision_then_retires(plugin, hermes, monkeypatch, sent):
+def test_stale_proposal_goes_back_once_per_round(plugin, hermes, monkeypatch, sent):
     root, prof = hermes
+    plugin.ctx.settings["revise_stale"] = True
     skill = live_skill(prof)
     pid = stage_patch(monkeypatch, prof)
     skill.write_text(LIVE.replace(OLD, "Something else entirely now."))
     plugin.scan(root)
     ent = state(root)["proposals"][f"coding:{pid}"]
-    assert ent["fresh"]["status"] == "stale" and ent["revision"]["stale"] and not ent.get("card") and not sent
+    assert ent["fresh"]["status"] == "stale" and ent["revision"]["stale"] and not sent
     out = plugin.ctx.commands["skill-review"]("")
     assert "No skill proposals are waiting" in out and pid in out  # held, named as sent back
-    monkeypatch.setattr(plugin, "_caller_profile", lambda: "default")
-    retire = plugin.ctx.tools["skill_proposal_retire"][2]
-    assert "only it or the reviewer" in json.loads(retire({"pending_id": pid, "reason": "x"}))["error"]
-    monkeypatch.setattr(plugin, "_caller_profile", lambda: "coding")
-    res = json.loads(retire({"pending_id": pid, "reason": "The live skill already checks health."}))
-    assert res["ok"], res
-    assert not (prof / "pending/skills" / f"{pid}.json").exists()
-
-
-def test_retire_refuses_a_proposal_not_sent_back(plugin, hermes, monkeypatch):
-    root, prof = hermes
-    live_skill(prof)
-    pid = stage_patch(monkeypatch, prof)
-    res = json.loads(plugin.ctx.tools["skill_proposal_retire"][2]({"pending_id": pid, "reason": "meh"}))
-    assert res["ok"] is False and "not sent back" in res["error"]
-    assert (prof / "pending/skills" / f"{pid}.json").exists()
+    plugin.scan(root)
+    rounds = state(root)["skills"]["coding:demo-s"]["rounds"]
+    assert len(rounds) == 1  # one round, not one per scan
+    assert "skill_proposal_retire" not in plugin.ctx.tools  # a model never rejects a queued proposal
 
 
 def test_failed_approve_on_moved_skill_is_reported_not_sent_back(plugin, hermes, monkeypatch):
@@ -165,12 +162,20 @@ def test_failed_approve_on_moved_skill_is_reported_not_sent_back(plugin, hermes,
     assert "Applying in the background" in out  # the stale failure is found by the background apply
     ent = state(root)["proposals"][f"coding:{pid}"]
     assert "Could not find a match" in ent["apply_failure"]["reason"]
+    assert not ent.get("revision") and ent["decision"]["action"] == "approve"
+    plugin.ctx.settings["revise_stale"] = True
+    plugin.scan(root)  # the owner decided: even stale, it is never sent back or asked again
+    ent = state(root)["proposals"][f"coding:{pid}"]
     assert not ent.get("revision")
-    assert pid in plugin.ctx.commands["skill-review"]("")
+    first = plugin.ctx.commands["skill-review"]("")
+    assert "approve failed" in first and "retry" in first
+    from hermes_cli.plugin_choices import bind_asker
+    asked = []
+    with bind_asker(lambda q, labels: asked.append(q)):
+        plugin.ctx.commands["skill-review"]("")
+    assert not asked
 
 
-def test_send_back_choice_when_there_is_room(plugin):
-    labels = [c["label"] for c in plugin._choices({"options": [], "recommendation": "approve"})]
-    assert labels == ["Approve (recommended)", "Reject", "Send back to improve", "Skip for now"]
-    labels = [c["label"] for c in plugin._choices({"options": ["Drop step 3"], "recommendation": "approve"})]
-    assert labels == ["Approve (recommended)", "Reject", "Revise: Drop step 3", "Skip for now"]
+def test_owner_choices_carry_no_recommendation(plugin):
+    labels = [c["label"] for c in plugin._choices({"options": ["Drop step 3"], "recommendation": "reject"})]
+    assert labels == ["Approve", "Reject", "Skip for now"]

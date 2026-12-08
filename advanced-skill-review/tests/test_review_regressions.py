@@ -1,60 +1,18 @@
 import json
 import sys
-import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_evaluate_and_telegram import stage, explain, _review_as, _state
+from test_evaluate_and_telegram import stage, explain, _state
 
 
-def test_old_review_does_not_open_new_round(plugin, hermes, monkeypatch):
-    root, prof = hermes
-    plugin.ctx.settings.update(review_first="default", all_profiles=True, evaluate_first=True)
-    cards = []
-    monkeypatch.setattr(plugin.actions, "review_card", lambda *a, **k: cards.append(a) or "t_new")
-    pid, _ = stage(monkeypatch, prof, "demo-old-review")
-    path = prof / "pending/skills" / (pid + ".json")
-    data = json.loads(path.read_text())
-    data["created_at"] = time.time() - 48 * 3600
-    path.write_text(json.dumps(data))
-    assert _review_as(plugin, pid, monkeypatch)["ok"]
-    exp_path = plugin.store.explanation_path(root, f"coding:{pid}")
-    exp = json.loads(exp_path.read_text())
-    exp["recorded_at"] = time.time() - 48 * 3600
-    exp_path.write_text(json.dumps(exp))
-    plugin.ctx.commands["skill-review"]("evaluate")
-    assert cards == []
-
-
-def test_changed_proposal_opens_new_review(plugin, hermes, monkeypatch):
-    root, prof = hermes
-    plugin.ctx.settings.update(review_first="default", all_profiles=True, evaluate_first=True)
-    cards = []
-    monkeypatch.setattr(plugin.actions, "review_card", lambda *a, **k: cards.append(a) or "t_new")
-    pid, _ = stage(monkeypatch, prof, "demo-changed-review")
-    assert _review_as(plugin, pid, monkeypatch)["ok"]
-    path = prof / "pending/skills" / (pid + ".json")
-    data = json.loads(path.read_text())
-    data["payload"]["content"] += "\nChanged.\n"
-    path.write_text(json.dumps(data))
-    plugin.ctx.commands["skill-review"]("evaluate")
-    assert len(cards) == 1
-
-
-def test_apply_failure_is_held_without_review_card(plugin, hermes, monkeypatch):
-    root, prof = hermes
-    plugin.ctx.settings.update(review_first="default", all_profiles=True, evaluate_first=True, telegram=False)
-    cards = []
-    monkeypatch.setattr(plugin.actions, "review_card", lambda *a, **k: cards.append(a) or "t_new")
-    pid, _ = stage(monkeypatch, prof, "demo-failed-apply")
-    assert _review_as(plugin, pid, monkeypatch)["ok"]
-    rec = plugin.store.find(root, pid)
-    plugin._approve_failed(root, rec, "skill not found: cannot apply")
-    plugin.ctx.commands["skill-review"]("evaluate")
-    ent = _state(root)["proposals"][f"coding:{pid}"]
-    assert "skill not found" in ent["apply_failure"]["reason"]
-    assert not cards
+def _review_as(plugin, pid, monkeypatch, **extra):
+    monkeypatch.setattr(plugin.ctx, "profile_name", "default", raising=False)
+    try:
+        return explain(plugin, pid, **extra)
+    finally:
+        plugin.ctx.profile_name = "coding"
 
 
 def test_shared_repo_skill_is_not_missing(plugin, hermes):
@@ -68,51 +26,45 @@ def test_shared_repo_skill_is_not_missing(plugin, hermes):
 
 def _fail_apply(plugin, root, prof, monkeypatch, name):
     pid, _ = stage(monkeypatch, prof, name)
-    assert _review_as(plugin, pid, monkeypatch)["ok"]
-    plugin._approve_failed(root, plugin.store.find(root, pid), "push rejected: network")
+    real = plugin.actions.apply_decision
+    plugin.actions.apply_decision = lambda *a, **k: (False, "push rejected: network")
+    try:
+        plugin._approve_in_background(root, plugin.store.find(root, pid))
+    finally:
+        plugin.actions.apply_decision = real
     return pid
 
 
-def test_failure_is_shown_once_then_retry_clears_it(plugin, hermes, monkeypatch):
+def test_failed_apply_is_held_without_review_card(plugin, hermes, monkeypatch):
     root, prof = hermes
-    plugin.ctx.settings.update(review_first="default", all_profiles=True, evaluate_first=True, telegram=False)
+    pid = _fail_apply(plugin, root, prof, monkeypatch, "demo-failed-apply")
+    plugin.ctx.settings.update(review_first="default", all_profiles=True, telegram=False, explain_wait_minutes=0)
     cards = []
     monkeypatch.setattr(plugin.actions, "review_card", lambda *a, **k: cards.append(a) or "t_new")
+    plugin.scan(root)
+    ent = _state(root)["proposals"][f"coding:{pid}"]
+    assert "push rejected" in ent["apply_failure"]["reason"] and not cards
+
+
+def test_failure_is_shown_once_then_retry_applies_it(plugin, hermes, monkeypatch):
+    root, prof = hermes
     pid = _fail_apply(plugin, root, prof, monkeypatch, "demo-failed-once")
+    plugin.ctx.settings.update(telegram=False)
     first = plugin.ctx.commands["skill-review"]("")
-    assert "approve failed, not sent back for review" in first and pid in first
+    assert "approve failed" in first and pid in first
     second = plugin.ctx.commands["skill-review"]("")
-    assert "approve failed" not in second and not cards
-    assert pid in plugin.ctx.commands["skill-review"]("retry " + pid)
-    assert "apply_failure" not in _state(root)["proposals"][f"coding:{pid}"]
-    assert not cards
+    assert "approve failed" not in second
+    out = plugin.ctx.commands["skill-review"]("retry " + pid)
+    assert "Applying in the background" in out
+    assert not (prof / "pending/skills" / f"{pid}.json").exists()
+    assert "No failed approval" in plugin.ctx.commands["skill-review"]("retry nope")
 
 
-def test_changed_content_ends_the_failure_hold(plugin, hermes, monkeypatch):
+def test_reviewer_explanation_is_neutral_and_final(plugin, hermes, monkeypatch):
     root, prof = hermes
-    plugin.ctx.settings.update(review_first="default", all_profiles=True, evaluate_first=True, telegram=False)
-    monkeypatch.setattr(plugin.actions, "review_card", lambda *a, **k: "t_new")
-    pid = _fail_apply(plugin, root, prof, monkeypatch, "demo-failed-edit")
-    path = prof / "pending/skills" / (pid + ".json")
-    data = json.loads(path.read_text())
-    data["payload"]["content"] += "\nRevised.\n"
-    path.write_text(json.dumps(data))
-    plugin.ctx.commands["skill-review"]("evaluate")
-    assert "apply_failure" not in _state(root)["proposals"][f"coding:{pid}"]
-
-
-def test_legacy_review_gets_one_migration_round(plugin, hermes, monkeypatch):
-    root, prof = hermes
-    plugin.ctx.settings.update(review_first="default", all_profiles=True, evaluate_first=True)
-    cards = []
-    monkeypatch.setattr(plugin.actions, "review_card", lambda *a, **k: cards.append(k) or f"t_{len(cards)}")
-    pid, _ = stage(monkeypatch, prof, "demo-legacy-review")
-    assert _review_as(plugin, pid, monkeypatch)["ok"]
-    exp_path = plugin.store.explanation_path(root, f"coding:{pid}")
-    exp = json.loads(exp_path.read_text())
-    (exp.get("review") or exp).pop("content_hash")  # 1.5.0 stores the review under "review"
-    exp_path.write_text(json.dumps(exp))
-    plugin.ctx.commands["skill-review"]("evaluate")
-    assert len(cards) == 1
-    plugin.ctx.commands["skill-review"]("evaluate")
-    assert len(cards) == 1
+    plugin.ctx.settings.update(review_first="default", all_profiles=True)
+    pid, _ = stage(monkeypatch, prof, "demo-neutral")
+    assert _review_as(plugin, pid, monkeypatch, notes="The live skill already restarts the port.")["ok"]
+    assert not _review_as(plugin, pid, monkeypatch)["ok"]
+    text = plugin.ctx.commands["skill-review"]("list")
+    assert "already restarts the port" in text and "recommend" not in text.lower()

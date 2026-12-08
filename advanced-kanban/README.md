@@ -49,7 +49,9 @@ ln -s ~/src/hermes-advanced-plugins/advanced-kanban ~/.hermes/plugins/advanced-k
 hermes plugins enable advanced-kanban          # and `hermes -p <profile> plugins enable advanced-kanban` for each worker profile
 ```
 
-Enable it in every profile whose workers should be able to wait, and in the profile that runs the gateway (the hook only runs there). Restart the gateway once. `gh` must be logged in for the gateway user to read the repos you wait on.
+Enable it in every profile whose workers should be able to wait, and in the profile that runs the gateway (the hook only runs there). Restart the gateway once.
+
+**Toolset.** `kanban_wait_then` is in its own toolset, `advanced-kanban`, and is shown exactly where core's Kanban tools are (dispatcher-spawned workers and platforms with the `kanban` toolset; never delegated children), using core's own check. `hermes plugins enable` adds `advanced-kanban` to every saved `platform_toolsets` list and `disable` removes only it. Up to 1.1.4 the tool was registered in core's `kanban` toolset, so `hermes plugins disable advanced-kanban` removed `kanban` from every saved list; update to 1.1.5 before disabling it. `gh` must be logged in for the gateway user to read the repos you wait on.
 
 Then tell your agents to use it, for example in a shared rules file:
 

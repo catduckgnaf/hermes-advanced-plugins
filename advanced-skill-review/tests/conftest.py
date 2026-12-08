@@ -76,7 +76,8 @@ def plugin(hermes):
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
-    ctx = FakeCtx({"apply_script": "", "explain_wait_minutes": 10})
+    # Batches open at once and without a daily budget unless a test asks for the defaults (test_daily_digest).
+    ctx = FakeCtx({"apply_script": "", "explain_wait_minutes": 10, "batch_open_hour": -1, "max_batches_per_day": 0})
     ctx.profile_name = "coding"
     mod.register(ctx)
     mod.ctx = ctx
