@@ -67,7 +67,7 @@ KEEP_DECIDED_DAYS = 365  # an owner decision blocks identical proposals this lon
 _ctx: Any = None
 _lock = threading.Lock()
 _busy = False
-_last_scan = 0.0
+_last_scan = float("-inf")  # monotonic() is uptime: 0.0 skipped the first scan on a freshly booted host
 _spawn = lambda fn: threading.Thread(target=fn, name="advanced-skill-review-publish", daemon=True).start()  # noqa: E731
 
 
