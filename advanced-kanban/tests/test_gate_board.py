@@ -62,22 +62,22 @@ def _fixture_board(tmp_path, monkeypatch):
     assert create.returncode == 0, create.stderr
 
 
-def _released_guard(monkeypatch, hand_back=True):
+def _released_guard(monkeypatch, handoff_reason=None):
     """A wait whose card already carries a PR link (as a worker's checkpoint comment does), released by
     the gateway; returns what core's real respawn guard says about the Ready card."""
     import time
     from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
     from hermes_cli.kanban_db_dispatch import check_respawn_guard
-    result = json.loads(ak._wait_then({'wait_for': 'time', 'until': '+10m', 'then': 'Continue',
-                                       'assignee': 'fixture'}))
+    args = {'wait_for': 'time', 'until': '+10m', 'then': 'Continue', 'assignee': 'fixture'}
+    if handoff_reason:
+        args['handoff_reason'] = handoff_reason
+    result = json.loads(ak._wait_then(args))
     assert result['ok'], result
     conn = kbc.connect(board=None)
     kb.add_comment(conn, result['task_id'], 'fixture',
                    'Checkpoint: opened https://github.com/owner/repo/pull/7, waiting for CI.')
     conn.close()
     time.sleep(1.1)  # core compares whole seconds and keeps a same-second tie guarded
-    if not hand_back:
-        monkeypatch.setattr(ak, '_hand_back', lambda *a, **k: None)
     now = ak._now()
     monkeypatch.setattr(ak, '_now', lambda: now + 601)
     ak._process_waits(None)
@@ -92,12 +92,78 @@ def _released_guard(monkeypatch, hand_back=True):
         conn.close()
 
 
-def test_released_card_is_not_held_by_cores_active_pr_guard(tmp_path, monkeypatch):
+def test_released_card_respects_cores_active_pr_guard_by_default(tmp_path, monkeypatch):
+    """1.1.0-1.1.3 handed every released card back to itself to get past this guard, so every wait
+    became a fresh full-context worker. The release now leaves core's guard in charge."""
     _fixture_board(tmp_path, monkeypatch)
-    assert _released_guard(monkeypatch) is None
+    assert _released_guard(monkeypatch) == 'active_pr'
 
 
-def test_without_the_handoff_core_would_hold_the_released_card(tmp_path, monkeypatch):
-    """Control: proves the test above exercises the real guard."""
+def test_explicit_handoff_reason_resumes_the_same_pr(tmp_path, monkeypatch):
     _fixture_board(tmp_path, monkeypatch)
-    assert _released_guard(monkeypatch, hand_back=False) == 'active_pr'
+    assert _released_guard(monkeypatch, handoff_reason='fix red CI on owner/repo#7') is None
+
+
+def _ready_card_with_runs(outcomes, ended_ago=30):
+    """A Ready card whose ended runs (oldest first) have ``outcomes``; the newest ended ``ended_ago`` s ago."""
+    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
+    conn = kbc.connect(board=None)
+    task_id = kb.create_task(conn, title='Rate limited', body='x', assignee='fixture', created_by='fixture')
+    now = ak._now()
+    for i, outcome in enumerate(outcomes):
+        ended = now - ended_ago - (len(outcomes) - 1 - i) * 1500
+        conn.execute("INSERT INTO task_runs (task_id, profile, status, started_at, ended_at, outcome, summary) "
+                     "VALUES (?, 'fixture', 'released', ?, ?, ?, ?)",
+                     (task_id, ended - 60, ended, outcome, None))
+    conn.commit()
+    assert kb.get_task(conn, task_id).status == 'ready'
+    conn.close()
+    return task_id
+
+
+def test_rate_limit_streak_parks_the_card_then_releases_it_without_a_comment(tmp_path, monkeypatch):
+    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
+    _fixture_board(tmp_path, monkeypatch)
+    task_id = _ready_card_with_runs(['completed', 'rate_limited', 'rate_limited', 'rate_limited'])
+    conn = kbc.connect(board=None)
+    ak._back_off_rate_limited(kb, conn, None)
+    assert kb.get_task(conn, task_id).status == 'scheduled'
+    conn.close()
+    [record] = json.loads((tmp_path / 'waits.json').read_text())['waits']
+    assert record['backoff'] is True and record['until'] - record['created'] == ak.RL_BACKOFF_BASE_S
+
+    now = ak._now()
+    monkeypatch.setattr(ak, '_now', lambda: now + ak.RL_BACKOFF_BASE_S + 1)
+    ak._process_waits(None)
+    conn = kbc.connect(board=None)
+    try:
+        assert kb.get_task(conn, task_id).status == 'ready'
+        assert kb.list_comments(conn, task_id) == []
+        # Released but no new run yet: the newest ended run is the backoff itself, so no second park.
+        ak._back_off_rate_limited(kb, conn, None)
+        assert kb.get_task(conn, task_id).status == 'ready'
+        assert ak._rate_limit_backoff(conn, task_id, ak._now()) is None
+    finally:
+        conn.close()
+
+
+def test_rate_limit_backoff_doubles_and_leaves_short_streaks_alone(tmp_path, monkeypatch):
+    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
+    _fixture_board(tmp_path, monkeypatch)
+    short = _ready_card_with_runs(['rate_limited', 'rate_limited'])
+    stale = _ready_card_with_runs(['rate_limited'] * 4, ended_ago=ak.RL_CATCH_WINDOW_S + 60)
+    conn = kbc.connect(board=None)
+    try:
+        now = ak._now()
+        assert ak._rate_limit_backoff(conn, short, now) is None
+        assert ak._rate_limit_backoff(conn, stale, now) is None  # core may already be respawning it
+        task_id = _ready_card_with_runs(['rate_limited'] * 3)
+        ak._back_off_rate_limited(kb, conn, None)
+        assert kb.get_task(conn, task_id).status == 'scheduled'
+        kb.unblock_task(conn, task_id)
+        conn.execute("INSERT INTO task_runs (task_id, profile, status, started_at, ended_at, outcome) "
+                     "VALUES (?, 'fixture', 'released', ?, ?, 'rate_limited')", (task_id, now, now + 1))
+        conn.commit()
+        assert ak._rate_limit_backoff(conn, task_id, now + 2) == 2 * ak.RL_BACKOFF_BASE_S
+    finally:
+        conn.close()

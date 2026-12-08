@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import sqlite3
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -11,8 +12,16 @@ ak = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ak)
 
 
+class _Conn(sqlite3.Connection):
+    def close(self):  # the plugin closes each connection; the fake board keeps its one
+        pass
+
+
 class FakeBoard:
     def __init__(self):
+        self.conn = sqlite3.connect(":memory:", factory=_Conn)
+        self.conn.execute("CREATE TABLE task_comments (task_id TEXT, author TEXT, body TEXT, created_at INTEGER)")
+        self.blocked = []
         self.tasks = {"card-1": SimpleNamespace(id="card-1", title="PR", body="", assignee="coding",
                                                 created_by="coding", status="running")}
         self.comments = []
@@ -35,6 +44,7 @@ class FakeBoard:
 
     def add_comment(self, conn, task_id, author, body):
         self.comments.append((task_id, author, body))
+        self.conn.execute("INSERT INTO task_comments VALUES (?, ?, ?, ?)", (task_id, author, body, ak._now()))
         return len(self.comments)
 
     def unblock_task(self, conn, task_id):
@@ -43,6 +53,13 @@ class FakeBoard:
 
     def archive_task(self, conn, task_id):
         self.tasks[task_id].status = "archived"
+        return True
+
+    def block_task(self, conn, task_id, *, reason=None, kind=None, expected_run_id=None):
+        if self.tasks[task_id].status not in ("ready", "running"):
+            return False
+        self.tasks[task_id].status = "blocked"
+        self.blocked.append((task_id, kind, reason))
         return True
 
     def assign_task(self, conn, task_id, profile):
@@ -54,10 +71,10 @@ class FakeBoard:
 def install_fake_core(monkeypatch, board):
     kb = ModuleType("kanban_db")
     for name in ("get_task", "create_task", "schedule_task", "add_comment", "unblock_task", "archive_task",
-                 "assign_task"):
+                 "assign_task", "block_task"):
         setattr(kb, name, getattr(board, name))
     kbc = ModuleType("kanban_db_connect")
-    kbc.connect = lambda board=None: SimpleNamespace(close=lambda: None)
+    kbc.connect = lambda *a, **k: board.conn
     cli = ModuleType("hermes_cli")
     cli.kanban_db, cli.kanban_db_connect = kb, kbc
     monkeypatch.setitem(__import__("sys").modules, "hermes_cli", cli)
@@ -218,38 +235,95 @@ def test_waits_work_without_fcntl(monkeypatch, tmp_path):
     assert json.loads(path.read_text())["waits"][0]["task_id"] == "card-1"
 
 
-def test_release_survives_cores_active_pr_guard(monkeypatch, tmp_path):
-    """The worker posted its PR link before waiting. Core holds a Ready card for 24 hours after a
-    comment with a PR URL unless a handoff follows it, so the release must (1) carry no PR URL itself
-    and (2) record a handoff back to the same profile while the card is still Scheduled."""
+def _review_wait(monkeypatch, tmp_path, board, **extra):
     monkeypatch.setattr(ak, "_last_gate_poll", {})
-    board = FakeBoard()
     install_fake_core(monkeypatch, board)
     path = tmp_path / "plugin-data" / "advanced-kanban" / "waits.json"
     monkeypatch.setattr(ak, "_waits_path", lambda: path)
     monkeypatch.setenv("HERMES_KANBAN_TASK", "card-1")
-    assert json.loads(ak._wait_then({"wait_for": "review", "repo": "owner/repo", "pr": 7,
-                                     "then": "Address https://github.com/owner/repo/pull/7 review",
-                                     "deadline_hours": 1}))["ok"]
+    result = json.loads(ak._wait_then({"wait_for": "review", "repo": "owner/repo", "pr": 7,
+                                      "then": "Address https://github.com/owner/repo/pull/7 review",
+                                      "deadline_hours": 1, **extra}))
     monkeypatch.setattr(ak, "_check", lambda spec: "owner/repo#7 review: APPROVED. https://github.com/owner/repo/pull/7")
+    return result, path
+
+
+def test_release_respects_cores_active_pr_guard_by_default(monkeypatch, tmp_path):
+    """1.1.0-1.1.3 re-assigned every released card to itself so core's active_pr guard would respawn
+    it at once; every wait became a fresh full-context worker. Without handoff_reason, no handoff."""
+    board = FakeBoard()
+    assert _review_wait(monkeypatch, tmp_path, board)[0]["ok"]
     ak._process_waits(None)
     [(_, _, body)] = board.comments
     assert "github.com" not in body and "owner/repo#7" in body
-    assert board.assigned == [("card-1", "coding", None, "scheduled"), ("card-1", None, "coding", "scheduled")]
+    assert board.assigned == []
     assert board.tasks["card-1"].status == "ready" and board.tasks["card-1"].assignee == "coding"
 
 
-def test_release_still_happens_when_the_handoff_fails(monkeypatch, tmp_path):
-    monkeypatch.setattr(ak, "_last_gate_poll", {})
+def test_handoff_reason_hands_the_card_back_while_still_scheduled(monkeypatch, tmp_path):
     board = FakeBoard()
+    result, path = _review_wait(monkeypatch, tmp_path, board,
+                                handoff_reason="Reviewer is waiting on https://github.com/owner/repo/pull/7")
+    assert result["ok"]
+    ak._process_waits(None)
+    [(_, _, body)] = board.comments
+    assert "Resumed on the same PR because: Reviewer is waiting on owner/repo#7" in body
+    assert "github.com" not in body
+    assert board.assigned == [("card-1", "coding", None, "scheduled"), ("card-1", None, "coding", "scheduled")]
+    assert board.tasks["card-1"].status == "ready"
+
+
+def _spend_budget(board, n=None):
+    for _ in range(ak.MAX_RELEASES if n is None else n):
+        board.add_comment(board.conn, "card-1", "advanced-kanban", f"{ak.RELEASE_PREFIX} earlier")
+
+
+def test_wait_is_refused_once_the_card_used_its_release_budget(monkeypatch, tmp_path):
+    board = FakeBoard()
+    install_fake_core(monkeypatch, board)
+    monkeypatch.setattr(ak, "_waits_path", lambda: tmp_path / "waits.json")
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "card-1")
+    _spend_budget(board)
+    board.add_comment(board.conn, "card-1", "coding", f"{ak.RELEASE_PREFIX} quoted by a worker, not counted")
+    result = json.loads(ak._wait_then({"wait_for": "ci", "repo": "owner/repo", "sha": "abcdef0",
+                                      "then": "Continue", "deadline_hours": .1}))
+    assert result["ok"] is False and f"{ak.MAX_RELEASES} times" in result["error"]
+    assert board.tasks["card-1"].status == "running"
+    assert not (tmp_path / "waits.json").exists()
+
+
+def test_old_releases_fall_out_of_the_budget_window(monkeypatch, tmp_path):
+    board = FakeBoard()
+    _spend_budget(board)
+    board.conn.execute("UPDATE task_comments SET created_at = created_at - ?", (ak.RELEASE_WINDOW_S + 1,))
+    make_wait(monkeypatch, tmp_path, board)
+
+
+def test_release_over_budget_leaves_the_card_blocked_with_a_comment(monkeypatch, tmp_path):
+    """A wait recorded before the budget filled (or before this version) still must not respawn."""
+    board = FakeBoard()
+    _spend_budget(board, ak.MAX_RELEASES - 1)
     path = make_wait(monkeypatch, tmp_path, board)
+    _spend_budget(board, 1)
+    monkeypatch.setattr(ak, "_last_gate_poll", {})
+    monkeypatch.setattr(ak, "_check", lambda spec: "CI finished: GREEN")
+    ak._process_waits(None)
+    body = board.comments[-1][2]
+    assert body.startswith(ak.BUDGET_PREFIX) and "CI finished: GREEN" in body and "Then: Continue" in body
+    assert board.tasks["card-1"].status == "blocked"
+    assert board.blocked == [("card-1", "needs_input", "advanced-kanban respawn budget spent")]
+    assert json.loads(path.read_text())["waits"] == []
+
+
+def test_release_still_happens_when_the_handoff_fails(monkeypatch, tmp_path):
+    board = FakeBoard()
 
     def refuse(conn, task_id, profile):
         raise RuntimeError("cannot reassign")
 
     board.assign_task = refuse
-    install_fake_core(monkeypatch, board)
-    monkeypatch.setattr(ak, "_check", lambda spec: "CI green")
+    result, path = _review_wait(monkeypatch, tmp_path, board, handoff_reason="reviewer waiting")
+    assert result["ok"]
     ak._process_waits(None)
     assert board.tasks["card-1"].status == "ready"
     assert json.loads(path.read_text())["waits"] == []
