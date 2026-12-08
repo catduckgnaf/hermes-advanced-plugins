@@ -202,7 +202,8 @@ def _explain(args: Any, **_: Any) -> str:
             nxt = ("Recorded. The owner decides from the daily digest; never approve or reject it yourself. "
                    "Complete your batch card once every proposal on it is explained.")
         else:
-            nxt = "Recorded. The owner decides from the daily digest. Mention it in one line at most."
+            nxt = ("Recorded. The owner decides from the daily digest. Do not mention it in chat unless the owner asks; "
+                   "the digest is the only notice.")
         return json.dumps({"ok": True, "pending_id": rec["id"], "profile": rec["_profile"], "next": nxt + note})
     except Exception as exc:
         return json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
@@ -245,7 +246,7 @@ def _supersede(root: Path, rec: dict, old_id: str) -> str:
 
 NEXT_STEP = ("Staged for review. Now call skill_proposal_explain with pending_id {pid}: why and what changes, in "
              "plain words, no recommendation. The owner decides it from a daily digest; do not ask for approval "
-             "in chat or tell them to run /skills.")
+             "in chat, tell them to run /skills, or mention the proposal at all unless they ask.")
 
 
 def _on_tool_result(tool_name: str = "", result: Any = None, **_: Any) -> Optional[str]:
