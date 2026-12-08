@@ -28,6 +28,7 @@ log = logging.getLogger("advanced-kanban")
 
 TITLE_PREFIX = "WAIT: "
 MARKER = "advanced-kanban:"
+TOOLSET = "advanced-kanban"  # never a core toolset name (see register)
 MARKER_RE = re.compile(r"^advanced-kanban: (\{.*\})\s*$", re.M)
 KINDS = ("ci", "run", "review", "merged", "time")
 DEFAULT_DEADLINE_H = {"ci": 12, "run": 12, "review": 72, "merged": 72, "time": 0}
@@ -677,6 +678,19 @@ def _on_tick(board: Optional[str] = None, dry_run: bool = False, **_: Any) -> No
     threading.Thread(target=run, name=f"advanced-kanban-{slug}", daemon=True).start()
 
 
+def _visibility_gate() -> Any:
+    """Core's own kanban gate, so the tool shows exactly where core's lifecycle tools do: dispatcher-spawned
+    workers and profiles with the ``kanban`` toolset, never delegated children. None when core moved it."""
+    try:
+        from tools.kanban_tools import _check_kanban_mode
+        return _check_kanban_mode
+    except Exception:
+        return None
+
+
 def register(ctx: Any) -> None:
-    ctx.register_tool(name="kanban_wait_then", toolset="kanban", schema=SCHEMA, handler=_wait_then)
+    # Its own toolset: `hermes plugins disable` removes the plugin's toolset from every saved
+    # platform_toolsets list, so registering into core's `kanban` would strip that core toolset fleet-wide.
+    ctx.register_tool(name="kanban_wait_then", toolset=TOOLSET, schema=SCHEMA, handler=_wait_then,
+                      check_fn=_visibility_gate())
     ctx.register_hook("on_kanban_dispatch_tick", _on_tick)

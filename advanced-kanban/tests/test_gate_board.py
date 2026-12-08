@@ -167,3 +167,41 @@ def test_rate_limit_backoff_doubles_and_leaves_short_streaks_alone(tmp_path, mon
         assert ak._rate_limit_backoff(conn, task_id, now + 2) == 2 * ak.RL_BACKOFF_BASE_S
     finally:
         conn.close()
+
+
+def test_tool_has_its_own_toolset_and_core_kanban_gate(tmp_path, monkeypatch):
+    """Disabling the plugin removes only its own toolset from saved platform_toolsets lists (core removes
+    the toolset of the plugin's first tool), and the tool is visible exactly where core's kanban tools are."""
+    from hermes_cli.plugins_cmd import _toggle_plugin_toolset
+    from hermes_cli.config import load_config
+    from tools.kanban_tools import _check_kanban_mode
+    registered = {}
+
+    class Ctx:
+        def register_tool(self, name, toolset, schema, handler, **kw):
+            registered[name] = (toolset, kw.get('check_fn'))
+
+        def register_hook(self, *a, **k):
+            pass
+
+    ak.register(Ctx())
+    toolset, gate = registered['kanban_wait_then']
+    assert toolset == 'advanced-kanban' and gate is _check_kanban_mode
+
+    home = tmp_path / '.hermes'
+    home.mkdir()
+    (home / 'config.yaml').write_text('platform_toolsets:\n  telegram: [kanban, skills, advanced-kanban]\n'
+                                      '  cli: [kanban, skills, terminal]\n')
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    _toggle_plugin_toolset('advanced-kanban', enable=False, toolset_key=toolset)
+    saved = load_config()['platform_toolsets']
+    assert saved['telegram'] == ['kanban', 'skills'] and saved['cli'] == ['kanban', 'skills', 'terminal']
+
+    from tools.kanban_toolset_context import scoped_kanban_toolset_selection
+    monkeypatch.delenv('HERMES_KANBAN_TASK', raising=False)
+    with scoped_kanban_toolset_selection(['skills', 'advanced-kanban']):
+        assert gate() is False  # a chat without core's kanban toolset: no schema, no tokens
+    with scoped_kanban_toolset_selection(['kanban', 'advanced-kanban']):
+        assert gate() is True
+    monkeypatch.setenv('HERMES_KANBAN_TASK', 't_x')
+    assert gate() is True  # a dispatcher-spawned worker

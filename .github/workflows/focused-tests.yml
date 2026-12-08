@@ -36,9 +36,5 @@ jobs:
             advanced-kanban/tests/test_self_requeue.py \
             advanced-kanban/tests/test_wait_in_place.py \
             advanced-kanban/tests/test_kanban.py \
-            advanced-skill-review/tests/test_daily_batches.py \
-            advanced-skill-review/tests/test_profile_delivery.py \
-            advanced-skill-review/tests/test_review_regressions.py \
-            advanced-skill-review/tests/test_evaluate_and_telegram.py \
-            advanced-skill-review/tests/test_freshness.py \
+            advanced-skill-review/tests \
             -p no:cacheprovider

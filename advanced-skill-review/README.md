@@ -4,30 +4,35 @@
 
 Part of [Advanced plugins by catduckgnaf](../README.md).
 
-Simple on purpose: one tool, two hooks, one command, and an optional publisher. With `skills.write_approval: true`, Hermes stages every skill change and tells nobody, and the staged record says only what changes, never why; this plugin makes each proposal reach you once, with the agent's reason, what you have to decide and a recommended answer.
+Simple on purpose: one tool, two hooks, one command, and an optional publisher. With `skills.write_approval: true`, Hermes stages every skill change and tells nobody, and the staged record says only what changes, never why. This plugin brings each proposal to you once a day, with the agent's plain-language reason, for a decision that is yours alone and final.
+
+## Rules it follows
+
+1. **One prompt a day.** You get a single daily digest (Telegram, plus one blocked Kanban card) listing every proposal waiting for you, across profiles. Nothing is sent per proposal, and nothing else is sent during the day: failed approvals and published changes are listed in the next digest.
+2. **Your decision is final.** Once you approve or reject a proposal, it is closed for good: never re-proposed, revised, re-reviewed or re-asked, even if it later stops applying. A new proposal with the same content (whitespace ignored) is closed automatically against your decision; a materially different proposal for the same skill reaches you normally.
+3. **No model in the routine path.** Discovery, dedupe, the staleness and rebase checks, batching, the digest and recording decisions are plain code. A model runs only where you put it: the optional `review_first` batch (at most once a day), and revisions you ask for (or, with `revise_stale` on, a capped number for proposals that no longer apply).
+4. **No model verdicts.** Explanations say what a proposal changes and why, and may note a factual conflict neutrally. No model recommends approve, reject or revise, and no model rejects a queued proposal.
 
 ## How it works
 
-1. **The agent explains.** When `skill_manage` returns a staged result, a `transform_tool_result` hook adds one `next_step` line to that result asking the agent to call `skill_proposal_explain`. The tool records why (problem or evidence), what changes, what you must decide, up to two alternative options (for example "Approve without the reboot step") and a recommendation. This works in chat, Kanban workers and cron, because it rides on the tool result, not on a person being at a prompt.
-2. **The gateway tells you once.** On Kanban dispatcher ticks (at most once a minute) the gateway scans `pending/skills/` in the gateway profile by default. Set `all_profiles: true` to opt into cross-profile discovery and decisions. For each new proposal it sends **one Telegram message** and opens **one blocked, unassigned Kanban card** (`Skill review: <profile>/<skill>`, block kind `needs_input`) on the default board. It waits up to 10 minutes for the explanation; with none, it still notifies and says "no reason given by the agent". The same proposal is never announced twice, and its card is closed as soon as the proposal leaves `pending/` by any route: `/skill-review`, `/skills approve|reject`, or a script.
-3. **You decide.** `/skill-review` asks one question per proposal, oldest first, with the surface's own clarify picker (buttons on Telegram, a picker in the CLI, TUI and Desktop): Approve, Reject, the agent's options, the recommended answer first, plus Skip when there is room (clarify shows at most four). No answer stops the walk and leaves the rest pending.
-   - **Approve / Reject** goes through `<root>/scripts/skill-proposal-act.sh <profile> approve|reject <id>` when that script exists (so owner-specific flows keep working), otherwise through Hermes' own `/skills approve|reject` handler with the owner profile's home bound, exactly as if you had typed it there.
-   - **Stale or already applied.** Every scan compares each proposal with the live skill it changes. If the live skill already says what it would write, it is retired (rejected with that reason) and never reaches you. If the text it changes is gone (the skill moved on after it was staged), it is not reviewed or announced; a card sends it back to its profile, which either stages a fresh proposal against the current text with `supersedes=<old id>` or retires it with `skill_proposal_retire`. An Approve that fails for the same reason sends it back the same way instead of leaving it pending. Proposals sent back stay out of `/skill-review` for 7 days or until replaced.
-   - **Send back to improve** directs the owner to implement the reviewer recommendation and address its checks. A typed `revise: ...` answer explicitly overrides that recommendation.
-   - **An option** (shown as "Revise: ...") leaves the proposal pending and adds it as a comment to the owning profile's open `Skill proposals to revise: <owner profile>` batch card, creating one if needed. When the revision is explained with `supersedes=<old id>`, the original is rejected through the same path. A `supersedes` for a proposal you did not send back for revision is ignored.
-
-4. **Approved changes are published (managed-copy hosts).** Some hosts keep every profile's skills as *managed copies* of one git checkout (`<root>/skills-repo`, kept by a `skills_sync.py` with its state in `<root>/state/skills-sync.json`). Approving a proposal writes only the owning profile's copy, which the sync then reports as a local edit and never overwrites. On such a host the plugin finishes the job by itself:
+1. **The agent explains.** When `skill_manage` returns a staged result, a `transform_tool_result` hook adds one `next_step` line asking the agent to call `skill_proposal_explain` with why and what changes (and optional neutral `notes`). This rides on the tool result of the agent that just staged the change, so it costs no extra model run.
+2. **The gateway keeps the books (deterministic).** On Kanban dispatcher ticks (at most once a minute) the gateway scans `pending/skills/` (the gateway profile, or every profile with `all_profiles: true`). For each proposal it:
+   - retires it (rejects it through the normal path, with the reason) when the live skill already contains it, when it is identical to another pending proposal, or when it is identical to a change you already decided;
+   - checks it against the live skill with the same fuzzy matcher approve uses, so whitespace or indentation drift is not a conflict. A proposal that no longer applies is marked and shown to you as such ("approving it will fail"); it is only sent back to its profile when `revise_stale` is on, at most `max_revision_rounds` revision cards per skill per week;
+   - with `review_first`, adds it to that profile's `Skill review batch: <reviewer>` card for a neutral explanation. Proposals that replace one you sent back skip this step;
+   - closes its cards once it leaves `pending/` by any route (`/skill-review`, `/skills approve|reject`, a script).
+3. **You get one digest a day.** At `digest_hour` (America/New_York), the gateway of `digest_profile` sends one Telegram message and opens one blocked `Skill review digest: <date>` card (the previous one is closed). Each proposal shows the skill, profile, id, what changes, why, any neutral notes, `[new]` if it was not in the previous digest, and a warning if it no longer applies. Proposals waiting for a `review_first` explanation (up to `review_wait_hours`) or sent back for revision are left out. With nothing to report, nothing is sent.
+4. **You decide.** `/skill-review` asks one question per proposal: Approve, Reject or Skip for now. Approve applies in the background; if it fails, the failure is listed once (and in the next digest) and `/skill-review retry <id>` applies it again without asking. `/skill-review revise <id> <what to change>` sends a proposal back to its profile with your words; when the revision is explained with `supersedes=<old id>`, the original is rejected. Approve and Reject go through `apply_script` when it exists, otherwise through Hermes' own `/skills approve|reject` handler with the owner profile's home bound.
+5. **Approved changes are published (managed-copy hosts).** Some hosts keep every profile's skills as *managed copies* of one git checkout (`<root>/skills-repo`, kept by a `skills_sync.py` with its state in `<root>/state/skills-sync.json`). Approving a proposal writes only the owning profile's copy, which the sync then reports as a local edit and never overwrites. On such a host the plugin finishes the job by itself:
    - **Approve** (in `/skill-review`, or by any other route the scan notices) queues each managed copy the proposal touched.
    - The publisher makes a throwaway worktree of `origin/main` (the main checkout is never touched), copies the profile's version of the skill folder in, pushes a branch `skill-review/<skill>-<id>` and opens a PR with `gh pr create` that names the proposal, the profile and the agent's reason. CI runs on it and the repo's own automerge lands it; the plugin never merges anything itself.
-   - It checks the PR on each tick. Once merged it syncs (`scripts/skills-repo-sync-now.sh` if present, else `git pull --ff-only`; then `scripts/skills_sync.py sync --apply` if present), so every profile holding the skill takes the new version and the editing profile adopts its own edit. You get one Telegram line: published, the PR, how many copies now carry it.
-   - **Reject** changes no copy, so nothing is published. A skill that is not a managed copy of the repo (a new profile-only skill, a copy of another folder) stays local.
-   - **Safety:** if the skill changed on `main` since the copy was last synced (and not by this plugin's own earlier PR), nothing is pushed: the item is marked a conflict and you get one message. A PR closed without merging, or still open after `publish_pr_wait_hours`, is reported the same way. An edit made while its PR is open is published again after that PR lands (at most 3 rounds). Only one publisher runs at a time across gateways.
+   - It checks the PR on each tick. Once merged it syncs (`scripts/skills-repo-sync-now.sh` if present, else `git pull --ff-only`; then `scripts/skills_sync.py sync --apply` if present), so every profile holding the skill takes the new version. The result is listed in the next digest.
+   - **Reject** changes no copy, so nothing is published. A skill that is not a managed copy of the repo stays local.
+   - **Safety:** if the skill changed on `main` since the copy was last synced (and not by this plugin's own earlier PR), nothing is pushed: the item is marked a conflict and listed in the digest. A PR closed without merging, or still open after `publish_pr_wait_hours`, is reported the same way. Only one publisher runs at a time across gateways.
 
-5. **Reviews and revisions are batched.** With `review_first`, each reviewer profile has at most one open `Skill review batch: <reviewer>` card. New proposals for that reviewer are added as comments with their ID, skill and diff summary. The reviewer records each review with `skill_proposal_explain` and completes the card only after every proposal on it has a recorded review. When a review batch is done, the next proposal opens a new batch. Revision and stale-proposal work follows the same pattern with one open `Skill proposals to revise: <owner profile>` card; each item is a comment, and a proposal already listed on an open card is not added again on rescans or supersedes.
+Review and revision batches are cards with one comment per proposal. New batches wait in Scheduled and open at `batch_open_hour`, and no title opens more than `max_batches_per_day` new batches in 24 hours, so each reviewer or author profile runs at most once a day by default.
 
-Discovery uses `on_kanban_dispatch_tick` rather than a loop started from the Telegram adapter: the tick is a documented observer hook that fires in the process that runs the dispatcher, keeps firing when Telegram is down (so Kanban cards still appear and Telegram is retried), needs no event loop, and does not restart on every adapter reconnect. The scan runs on its own short-lived thread so it never holds up the dispatcher, and a file lock keeps two gateways from announcing the same proposal.
-
-**Requires** Hermes Agent 0.23.5 or newer, `skills.write_approval: true`, and a gateway with the Kanban dispatcher running (for discovery). Telegram must be configured for the Telegram message. Publishing additionally needs `git` and an authenticated `gh` for the gateway's user, with push access to the skills repo.
+**Requires** Hermes Agent 0.23.5 or newer, `skills.write_approval: true`, and a gateway with the Kanban dispatcher running. Telegram must be configured for the Telegram digest. Publishing additionally needs `git` and an authenticated `gh` for the gateway's user, with push access to the skills repo.
 
 ## Install
 
@@ -36,60 +41,66 @@ hermes plugins install catduckgnaf/hermes-advanced-plugins#advanced-skill-review
 hermes -p <profile> plugins enable advanced-skill-review     # every profile that writes skills
 ```
 
-Enable it in every profile whose agents or Kanban workers stage skills and in the gateway profile. Discovery, commands and decisions are profile-local by default. For an existing root-wide setup, set `all_profiles: true` in the gateway profile before relying on it to review proposals from other profiles. Restart the gateway once.
+Enable it in every profile whose agents or Kanban workers stage skills and in the gateway profile. For one digest covering every profile, set `all_profiles: true` in the `digest_profile` (default `default`). Restart the gateway once.
+
+**Toolset.** The tool is registered in its own toolset, `advanced-skill-review`. `hermes plugins enable` adds it to every saved `platform_toolsets` list and `disable` removes only it. Versions up to 1.5.1 registered into core's `skills` toolset, so disabling them removed `skills` from every saved list; update the plugin before enabling or disabling it again, and check that `skills` is still in each list.
 
 ## Use
 
-- `/skill-review`: walk all open proposals, one question each.
+- `/skill-review`: walk all waiting proposals, one question each (Approve, Reject, Skip for now).
 - `/skill-review <id>`: just that one (`<id>` or `<profile>:<id>`).
 - `/skill-review list`: read-only list with the explanations. Surfaces that cannot ask a question get this list.
-- `/skill-review approve all [profile] [--yes]` and `/skill-review reject all [profile] [--yes]`: force a bulk decision across all profiles, or only the named profile. These bypass review and revision holds and evaluation. They ask once with the count; `--yes` skips confirmation only locally. Approval applies oldest first, skipping superseded, busy, or failed proposals and continuing; rejection tries every pending proposal. The summary lists applied, skipped and rejected IDs. Related batches close when no pending items remain, otherwise a comment records decided items.
-- From a messaging chat, every form needs the sender in `owner_ids` (see Configure); the local CLI and TUI need no id.
-- `/skill-review evaluate`: re-check every pending proposal before deciding anything. One the live skill already contains is retired; one whose text is gone goes back for revision; one that is unexplained, not reviewed by `review_first` (age counts only for these, via `evaluate_after_hours`), or overlaps another pending proposal for the same file gets a fresh `review_first` card. A proposal the reviewer already reviewed is never sent back because it is old: it gets a new round only when its content hash changed, a skill it touches changed (looked up in the target profile and the shared skills repo), a new overlapping proposal appeared, or its review predates content hashes (one migration round, then the hash is kept). A failed apply is recorded once, shown once in `/skill-review`, and held rather than sent back for review; `/skill-review retry <id>` or a revised proposal clears the hold. The reviewer confirms it, replaces it with one current proposal (merging overlaps) or retires it. Those proposals stay out of `/skill-review` until the review comes back (or `review_wait_hours` passes), so you only decide current, reviewed proposals.
+- `/skill-review revise <id> <what to change>`: send it back to its profile with your words.
+- `/skill-review retry <id>`: apply a failed approval again.
+- `/skill-review approve all [profile] [--yes]` and `/skill-review reject all [profile] [--yes]`: decide every pending proposal (or one profile's) at once. They ask once with the count; `--yes` skips that only locally. Approval applies oldest first, skipping superseded or busy proposals and continuing past failures. Related batch cards close when nothing on them is pending.
+- From a messaging chat, every form needs the sender in `owner_ids`; the local CLI and TUI need no id.
+- `/skill-review evaluate` was removed in 1.5.2 (it started model reviews); the scan's deterministic checks replace it.
 
 ## Configure
 
-All optional, under `plugins.entries.advanced-skill-review.settings` in the gateway profile's `config.yaml` (for example `hermes config set plugins.entries.advanced-skill-review.settings.kanban_card false`):
-
-Existing installs that relied on `scripts/skill-proposal-act.sh` must set `apply_script` to that path explicitly; the default is now empty and uses Hermes' own approve/reject handler.
+All optional, under `plugins.entries.advanced-skill-review.settings` in the gateway profile's `config.yaml` (for example `hermes config set plugins.entries.advanced-skill-review.settings.digest_hour 7`):
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `kanban_card` | `true` | open one blocked `Skill review: ...` card on the board for each proposal waiting on you (closed once it is decided). Review-first and revision cards are worker cards and are not affected. |
-| `telegram_message` | `true` | send one Telegram message for each proposal waiting on you. Publish notices are separate (`publish_notify`). With both keys false you are not announced anything, but proposals are still found, reviewed first and listed in `/skill-review`. The older `notify` (`both`, `telegram`, `kanban`, `none`) still works when neither key is set, with its old meaning: `none` turns discovery off, and without `telegram` there are no publish notices. |
-| `telegram_target` | empty | chat id or `telegram:<chat>[:<thread>]`; empty = the single Telegram owner in the proposal's owning profile, else that profile's Telegram home channel |
-| `all_profiles` | `false` | Scan, list and decide proposals only in the active profile. Set `true` in the gateway profile to explicitly enable shared cross-profile review. |
-| `explain_wait_minutes` | `10` | how long to wait for the agent's explanation before notifying without one |
-| `scan_interval_seconds` | `60` | minimum time between scans |
-| `board` | `default` | Kanban board for review and revision cards |
-| `telegram_via` | `clarify` | with [Advanced Clarify](../advanced-clarify/README.md) installed, each proposal is one short Telegram message (what changes, why) with buttons: Approve, Reject, the reviewer's options as "Revise: ...", and Clarify's Snooze, Ack and Revise (type what should change). The answer is applied on the next scan exactly like `/skill-review`, and the message loses its buttons once the proposal is decided by any route. Publish notices use it too. `send` keeps the old plain text. |
+| `digest_hour` | `8` | hour (0-23, America/New_York) of the one daily digest |
+| `digest_profile` | `default` | only this profile's gateway sends the digest |
+| `digest_max_items` | `15` | proposals listed in full; the rest are counted, see `/skill-review list` |
+| `kanban_card` | `true` | open one blocked `Skill review digest: <date>` card per digest (closed by the next one) |
+| `telegram_message` | `true` | send the digest on Telegram. The older `notify` (`both`, `telegram`, `kanban`, `none`) still works when neither key is set; `none` turns discovery off |
+| `telegram_target` | empty | chat id or `telegram:<chat>[:<thread>]`; empty = the single Telegram owner in the digest profile, else its Telegram home channel |
+| `telegram` | `true` | master switch: `false` sends nothing to Telegram from this plugin |
+| `all_profiles` | `false` | scan, list, digest and decide proposals of every profile, not only the active one |
+| `review_first` | empty (off) | a profile that writes a neutral explanation of each proposal in its daily `Skill review batch: <reviewer>` card before the digest lists it |
+| `review_wait_hours` | `24` | with `review_first`: list a proposal anyway after this long, marked "not explained yet" |
+| `batch_open_hour` | `3` | review and revision batches wait in Scheduled and open at this hour (America/New_York); `-1` opens them at once, still within `max_batches_per_day` |
+| `max_batches_per_day` | `1` | new batch cards per title (per reviewer or author profile) per 24 hours; more wait in Scheduled. `0` = no cap |
 | `retire_applied` | `true` | retire a proposal the live skill already contains |
-| `revise_stale` | `true` | send a proposal whose text is gone from the live skill back for revision instead of to you |
-| `card_assignee` | empty | assignee for review cards (empty = unassigned; blocked cards never run either way) |
-| `apply_script` | empty | Optional approve/reject script, relative to the root home; used only if the file exists. Empty uses Hermes' own handler. |
-| `review_first` | empty (off) | a profile that reviews every proposal before you hear about it, e.g. `default`. It gets one open `Skill review batch: <reviewer>` card; proposal IDs and diff summaries are added as comments. Every proposal must have a recorded review before the batch card is completed. |
-| `batch_open_hour` | `-1` | set to an hour (0-23) and new `Skill review batch` and `Skill proposals to revise` cards wait in Scheduled and open once a day at this hour (America/New_York); proposals arriving meanwhile are added to the waiting batch. `-1` opens batches immediately, as before |
-| `review_wait_hours` | `24` | with `review_first`: notify you anyway after this long, marked "not reviewed in time" |
-| `telegram` | `true` | master switch. `false` sends nothing to Telegram from this plugin: no proposal asks, no failure notices, no publish notices. Asks already sent lose their buttons on the next scan, so none are left stale there; decide in `/skill-review` (and the Kanban card, if `kanban_card` is on). Failures still go to the plugin log. |
-| `evaluate_first` | `false` | run `/skill-review evaluate` automatically at the start of every `/skill-review` (for `/skill-review <id>`, that proposal and any overlapping it), so you are only asked about proposals that are current and reviewed. Needs `review_first`. |
-| `evaluate_after_hours` | `24` | `evaluate` re-reviews an unreviewed proposal older than this; a proposal already reviewed by `review_first` is not re-reviewed for age |
-| `owner_ids` | empty | Telegram user ids allowed to run `/skill-review` from a chat; empty or `*` refuses every chat, the same rule as Advanced Clarify's buttons. The local `hermes` CLI and TUI are always allowed. |
+| `revise_stale` | `false` | send a proposal that no longer applies back to its profile (a model run) instead of only showing it to you |
+| `max_revision_rounds` | `2` | with `revise_stale`: revision cards per skill per 7 days; after that you see it as is |
+| `explain_wait_minutes` | `10` | with `review_first`: wait this long for the author's explanation before adding a proposal to the batch |
+| `scan_interval_seconds` | `60` | minimum time between scans |
+| `board` | `default` | Kanban board for digest, review and revision cards |
+| `card_assignee` | empty | assignee for the digest card (blocked cards never run) |
+| `apply_script` | empty | optional approve/reject script, relative to the root home; used only if the file exists. Empty uses Hermes' own handler |
+| `owner_ids` | empty | Telegram user ids allowed to run `/skill-review` from a chat; empty or `*` refuses every chat |
 | `publish` | `auto` | `auto` = publish approved managed-copy changes when `<root>/state/skills-sync.json` and a git `publish_repo` exist; `off` = never |
 | `publish_repo` | `skills-repo` | the skills checkout, relative to the root home or absolute |
 | `publish_github` | empty | `owner/name` for `gh`; empty = taken from the checkout's `origin` remote |
 | `publish_branch_prefix` | `skill-review/` | prefix of the PR branches |
 | `publish_sync_command` | empty | shell command run in the root home after a merge instead of the default pull + `skills_sync.py sync --apply` |
-| `publish_notify` | `all` | `all` = a line when a change is published and on problems; `problems` = only on problems |
+| `publish_notify` | `all` | `all` = list published changes and problems in the digest; `problems` = only problems |
 | `publish_pr_wait_hours` | `6` | report a PR that is still open after this long (once) |
+
+Removed in 1.5.2 (ignored if set): `evaluate_first`, `evaluate_after_hours`, `telegram_via`.
 
 ## Disclosure
 
-- **Reads:** `pending/skills/*.json` in the active profile by default; all profiles only when `all_profiles: true` (never `applied/` or memory proposals); the gateway profile's `config.yaml` (plugin settings) and the owning profile's `config.yaml` (its Telegram owner list), parsed with core's `hermes_yaml`.
-- **Writes** only under `<root home>/plugin-data/advanced-skill-review/`: `explanations/<profile>-<id>.json` (the agent's explanation), `state.json` (which proposals were announced, card ids, when resolved, and the publish queue; entries are deleted 30 days after they finish), `state.lock`, `publish.lock`, and `log.jsonl` (one line per decision, publish notice and its output). With publishing on it also creates and removes temporary git worktrees of the skills checkout under the system temp folder; the checkout's own working tree is never written. It never edits or deletes pending records, skill files, SOUL.md, MEMORY.md or USER.md itself; proposals are applied or removed only by the approve/reject path below.
-- **Runs:** `bash <root>/scripts/skill-proposal-act.sh <profile> approve|reject <id>` when that script exists and you answer Approve or Reject (or a requested revision arrives), otherwise Hermes' `handle_pending_subcommand("skills", ...)` in-process. With publishing on: `git fetch/worktree/commit/push` on the skills checkout (branches under `publish_branch_prefix` only, never `main`), `gh pr create` and `gh pr view` on that repo, and after a merge the sync commands above.
-- **Kanban:** creates only its own cards (idempotency keys use `advanced-skill-review:...`): one blocked review card per proposal, one open review batch per reviewer profile, and one open revision batch per owner profile. New batch items are comments, and duplicate proposals already listed on an open batch are ignored. The plugin completes only its own blocked owner review cards; reviewer and revision workers complete their batch cards after all listed proposals are handled.
-- **Telegram:** one message per proposal (and one per published change or publish problem), sent as the owning profile with `hermes -p <profile> send -t <target> -q -- <text>`, to the target above. Up to 5 attempts if sending fails. No other network use, no telemetry, no credentials handled.
-- **Private Hermes APIs:** `hermes_cli.kanban_db` / `kanban_db_connect`, `hermes_cli.write_approval_commands.handle_pending_subcommand`, `hermes_cli.plugin_choices.asker_bound`. `hermes plugins validate` warns about them. Each call is wrapped: if an update breaks one, that one feature fails with a logged warning or an error in the reply, and the rest keeps working.
+- **Reads:** `pending/skills/*.json` in the active profile by default; all profiles only when `all_profiles: true` (never `applied/` or memory proposals); the gateway profile's `config.yaml` (plugin settings) and the digest profile's `config.yaml` (its Telegram owner list), parsed with core's `hermes_yaml`.
+- **Writes** only under `<root home>/plugin-data/advanced-skill-review/`: `explanations/<profile>-<id>.json`, `state.json` (proposals seen, cards, decisions and their content hashes, revision rounds, the last digest, queued digest notices, the publish queue; proposal entries are deleted 30 days after they finish, decision hashes after a year), `state.lock`, `apply.lock`, `publish.lock`, and `log.jsonl`. With publishing on it also creates and removes temporary git worktrees of the skills checkout under the system temp folder. It never edits or deletes pending records, skill files, SOUL.md, MEMORY.md or USER.md itself.
+- **Runs:** `apply_script` (when it exists) or Hermes' `handle_pending_subcommand("skills", ...)` in-process, for your decisions and for the automatic retirements above. With publishing on: `git fetch/worktree/commit/push` on the skills checkout (branches under `publish_branch_prefix` only), `gh pr create` and `gh pr view`, and after a merge the sync commands above. No model calls of its own.
+- **Kanban:** creates only its own cards (idempotency keys use `advanced-skill-review:...`): one blocked digest card per day, review batches per reviewer profile and revision batches per author profile. It completes its own digest cards; workers complete their batch cards.
+- **Telegram:** one digest a day, sent as the digest profile with `hermes -p <profile> send -t <target> -q -- <text>`. A per-proposal question left by 1.5.1 (through Advanced Clarify) is read once for an answer you already gave, then its buttons are removed. No other network use, no telemetry, no credentials handled.
+- **Private Hermes APIs:** `hermes_cli.kanban_db` / `kanban_db_connect`, `hermes_cli.write_approval_commands.handle_pending_subcommand`, `hermes_cli.plugin_choices.asker_bound`, `tools.fuzzy_match.fuzzy_find_and_replace`. `hermes plugins validate` warns about them. Each call is wrapped: if an update breaks one, that one feature fails with a logged warning, and the rest keeps working.
 
 ## Development
 
@@ -98,11 +109,11 @@ cd advanced-skill-review
 HERMES_AGENT_REPO=~/src/hermes-agent python -m pytest -q
 ```
 
-The tests run against a real hermes-agent checkout: staging through `skill_manage`, approve/reject through `/skills`, real Kanban cards, and the clarify asker. The publishing tests use real git (a bare origin, a checkout, worktrees), the real `skills_sync.py` (`tests/fixtures/`) and a fake `gh` whose "automerge" fast-forwards the origin.
+The tests run against a real hermes-agent checkout: staging through `skill_manage`, approve/reject through `/skills`, real Kanban cards, and core's `plugins disable` toolset handling. The publishing tests use real git (a bare origin, a checkout, worktrees), the real `skills_sync.py` (`tests/fixtures/`) and a fake `gh` whose "automerge" fast-forwards the origin.
 
 ## Uninstall
 
-`hermes plugins disable advanced-skill-review` in each profile, then delete `<root home>/plugin-data/advanced-skill-review/` if you want the history gone. Pending proposals are untouched and stay reviewable with `/skills pending`. Open review cards stay blocked until you archive them.
+`hermes plugins disable advanced-skill-review` in each profile, then delete `<root home>/plugin-data/advanced-skill-review/` if you want the history gone. Pending proposals are untouched and stay reviewable with `/skills pending`. Open cards stay until you archive them.
 
 ## License
 

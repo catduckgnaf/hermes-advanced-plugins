@@ -7,6 +7,7 @@ import json
 import shutil
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 from typing import Optional
@@ -127,32 +128,58 @@ def note_batch(card: str, keys: list[str], *, board: Optional[str]) -> None:
         conn.close()
 
 
+BATCH_TITLES = ("Skill review batch: ", "Skill proposals to revise: ")
+
+
 def _hold(conn, card_id: str, hold: Optional[str]) -> None:
-    """Park a new batch in Scheduled until the daily open time (released by the plugin's scan)."""
+    """Park a new batch in Scheduled until it may open (released by the plugin's scan)."""
     if hold:
         from hermes_cli import kanban_db as kb
         kb.schedule_task(conn, card_id, reason=hold)
 
 
-def release_held_batches(*, board: Optional[str], opened_before: int) -> list[str]:
-    """Return this plugin's Scheduled batch cards created before ``opened_before`` to Ready."""
+def _opened_today(conn, title: str, now: float, *, skip: str = "") -> int:
+    """Batches with this title created in the last 24 h that are not waiting in Scheduled."""
+    row = conn.execute(
+        "SELECT COUNT(*) FROM tasks WHERE created_by = ? AND title = ? AND created_at > ? "
+        "AND status != 'scheduled' AND id != ?", (CREATED_BY, title, int(now) - 86400, skip)).fetchone()
+    return int(row[0])
+
+
+def budget_hold(conn, title: str, budget: int, now: Optional[float] = None) -> Optional[str]:
+    """A hold reason when this title already opened ``budget`` batches in the last 24 h (0 = no budget)."""
+    if budget <= 0 or _opened_today(conn, title, now or time.time()) < budget:
+        return None
+    return f"{CREATED_BY}: daily batch budget reached ({budget} per 24 h)"
+
+
+def release_held_batches(*, board: Optional[str], opened_before: Optional[int], budget: int = 0,
+                         now: Optional[float] = None) -> list[str]:
+    """Return this plugin's Scheduled batch cards to Ready: only those created before ``opened_before``
+    (the daily open time, None = any) and only while their title is under ``budget`` batches per 24 h."""
     from hermes_cli import kanban_db as kb
+    now = now or time.time()
     conn = _conn(board)
     try:
         rows = conn.execute(
-            "SELECT id FROM tasks WHERE created_by = ? AND status = 'scheduled' AND created_at < ? "
-            "AND (title LIKE 'Skill review batch: %' OR title LIKE 'Skill proposals to revise: %')",
-            (CREATED_BY, opened_before)).fetchall()
-        released = [row["id"] for row in rows]
-        for card in released:
-            kb.unblock_task(conn, card)
+            "SELECT id, title, created_at FROM tasks WHERE created_by = ? AND status = 'scheduled' "
+            "AND (title LIKE 'Skill review batch: %' OR title LIKE 'Skill proposals to revise: %') "
+            "ORDER BY created_at ASC", (CREATED_BY,)).fetchall()
+        released = []
+        for row in rows:
+            if opened_before is not None and row["created_at"] >= opened_before:
+                continue
+            if budget > 0 and _opened_today(conn, row["title"], now, skip=row["id"]) >= budget:
+                continue
+            kb.unblock_task(conn, row["id"])
+            released.append(row["id"])
         return released
     finally:
         conn.close()
 
 
 def review_card(key: str, reviewer: str, title: str, body: str, *, board: Optional[str], round_: int = 0,
-                hold: Optional[str] = None) -> str:
+                hold: Optional[str] = None, budget: int = 0) -> str:
     """Add a proposal to the reviewer's open batch, or create a new batch when none is open."""
     from hermes_cli import kanban_db as kb
     conn = _conn(board)
@@ -169,10 +196,12 @@ def review_card(key: str, reviewer: str, title: str, body: str, *, board: Option
             if batches:
                 _comment_once(conn, batches[0].id, marker, f"{marker}\n\n{body}")
                 return batches[0].id
-            batch_body = (f"Review every skill proposal added to this batch before completing the card. "
-                          f"For each proposal, inspect its diff and record the review with skill_proposal_explain. "
-                          f"Do NOT approve or reject proposals; the owner decides. Complete this card only after "
-                          f"every proposal listed in its comments has a recorded review.")
+            batch_body = (f"Explain every skill proposal added to this batch before completing the card. "
+                          f"For each proposal, inspect its diff and record a neutral explanation with "
+                          f"skill_proposal_explain: what it changes and why, and any factual conflict. Do NOT "
+                          f"recommend, approve, reject or revise anything; the owner decides. Complete this card "
+                          f"only after every proposal listed in its comments has a recorded review.")
+            hold = hold or budget_hold(conn, batch_title, budget)
             batch_key = f"{CREATED_BY}:review:{reviewer}:batch:{uuid.uuid4().hex}"
             card_id = kb.create_task(conn, title=batch_title, body=batch_body, assignee=reviewer,
                                      created_by=CREATED_BY, workspace_kind="scratch",
@@ -185,7 +214,7 @@ def review_card(key: str, reviewer: str, title: str, body: str, *, board: Option
 
 
 def revision_card(key: str, profile: str, title: str, body: str, *, board: Optional[str],
-                  hold: Optional[str] = None) -> str:
+                  hold: Optional[str] = None, budget: int = 0) -> str:
     """Add a proposal to its owner's open revision batch, or create a new batch."""
     from hermes_cli import kanban_db as kb
     conn = _conn(board)
@@ -200,10 +229,12 @@ def revision_card(key: str, profile: str, title: str, body: str, *, board: Optio
             if batches:
                 _comment_once(conn, batches[0].id, marker, f"{marker}\n\n{title}\n\n{body}")
                 return batches[0].id
+            hold = hold or budget_hold(conn, batch_title, budget)
             batch_key = f"{CREATED_BY}:revise:{profile}:batch:{uuid.uuid4().hex}"
             card_id = kb.create_task(conn, title=batch_title,
                                      body="Revise every proposal listed in the comments. Do not complete this card "
-                                          "until all listed proposals have been revised or retired.",
+                                          "until each listed proposal has been revised, or you found nothing "
+                                          "left to do for it (say so in one line; the owner decides it).",
                                      assignee=profile, created_by=CREATED_BY, workspace_kind="scratch",
                                      idempotency_key=batch_key)
             _comment_once(conn, card_id, marker, f"{marker}\n\n{title}\n\n{body}")

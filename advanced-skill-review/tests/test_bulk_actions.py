@@ -34,7 +34,7 @@ def test_failed_supersession_keeps_old_proposal_eligible(plugin, hermes, monkeyp
     with plugin.store.locked_state(root) as state:
         state['proposals'][old['_key']] = {'revision': {'reason': 'revise'}}
     monkeypatch.setattr(plugin.store, 'find', lambda *args, **kwargs: old)
-    monkeypatch.setattr(plugin, '_decide', lambda *args: (False, 'rejection failed'))
+    monkeypatch.setattr(plugin, '_decide', lambda *args, **kwargs: (False, 'rejection failed'))
 
     result = plugin._supersede(root, replacement, 'old')
 
@@ -78,7 +78,7 @@ def test_bulk_reject_closes_review_and_revision_batches_without_recreation(plugi
     root, prof = hermes
     pid, _ = stage(monkeypatch, prof, 'bulk-cards')
     plugin.ctx.settings.update(review_first='default', review_wait_hours=24, all_profiles=True,
-                               kanban_card=False, telegram_message=False)
+                               kanban_card=False, telegram_message=False, explain_wait_minutes=0)
     plugin.scan(root)
     rec = plugin.store.find(root, pid, profile='coding')
     plugin._request_revision(root, rec, 'Clarify the instructions')

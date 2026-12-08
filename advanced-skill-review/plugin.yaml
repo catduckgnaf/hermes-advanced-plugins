@@ -1,26 +1,22 @@
 name: advanced-skill-review
 label: Advanced Skill Review
 kind: standalone
-version: 1.5.1
+version: 1.5.2
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-skill-review
 description: >
-  By default, proposal discovery, review commands and decisions stay in the active profile; `all_profiles`
-  opts into shared review. The apply script defaults empty. With skills.write_approval on, the agent explains
-  each proposal with
-  skill_proposal_explain (why, what changes, what you decide, up to two
-  options, a recommendation); the gateway sends one Telegram message and opens
-  one blocked Kanban card per proposal, and closes the card when it is
-  resolved; reviewer and revision work is batched into one open card per
-  reviewer or owner profile, with proposals added as comments. /skill-review asks one question per proposal and applies the
-  answer through the stock approve/reject path. On hosts that keep profile
-  skills as managed copies of a git checkout (skills_sync.py), an approved
-  change is published to that repo as a PR, merged by the repo's automerge
-  and synced into every profile that holds the skill. No core patch.
+  With skills.write_approval on, every staged skill proposal reaches its owner once, explained, for a final
+  decision. The agent explains each proposal with skill_proposal_explain (why and what changes, no
+  recommendation). A deterministic gateway scan, with no model calls, retires proposals the live skill
+  already contains, duplicates, and changes identical to one the owner already decided, and marks ones
+  that no longer apply. The owner gets one digest a day (Telegram and one Kanban card) and decides with
+  /skill-review; approve or reject is final. An optional review_first profile adds neutral explanations
+  in one held daily batch. On hosts that keep profile skills as managed copies of a git checkout
+  (skills_sync.py), an approved change is published to that repo as a PR and synced. Tools live in their
+  own advanced-skill-review toolset. No core patch.
 requires_hermes: ">=0.23.5"
 provides_tools:
   - skill_proposal_explain
-  - skill_proposal_retire
 hooks:
   - transform_tool_result
   - on_kanban_dispatch_tick

@@ -80,6 +80,23 @@ def content_hash(rec: dict) -> str:
     return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
 
+def _squash(value: Any) -> Any:
+    if isinstance(value, str):
+        return " ".join(value.split())
+    if isinstance(value, dict):
+        return {k: _squash(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_squash(v) for v in value]
+    return value
+
+
+def payload_hash(rec: dict) -> str:
+    """What the proposal would write, whatever its id or staging time: two proposals with this hash are the
+    same change (whitespace differences ignored). Used to keep the owner's decision on that content final."""
+    data = json.dumps(_squash(rec.get("payload") or {}), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
 def skill_names(rec: dict) -> str:
     payload = rec.get("payload") or {}
     names = [payload.get("name")] + [op.get("name") for op in payload.get("operations") or [] if isinstance(op, dict)]
@@ -207,33 +224,31 @@ def recorded_review(exp: Optional[dict]) -> dict:
     return explanation_parts(exp)[1]
 
 
-def describe(rec: dict, exp: Optional[dict], reviewer: str = "") -> str:
-    """Present the author's proposal and reviewer recommendation as distinct parts."""
-    exp = exp or {}
+def _notes(part: dict) -> str:
+    """Neutral notes: ``notes`` (1.5.2+) or the older ``needed``. Recommendations and options are never shown."""
+    return str(part.get("notes") or part.get("needed") or "").strip()
+
+
+def describe(rec: dict, exp: Optional[dict], reviewer: str = "", fresh: Optional[dict] = None) -> str:
+    """The proposal as the agent explained it, plus a reviewer's neutral notes. No verdicts: the owner decides."""
     author, review = explanation_parts(exp)
     lines = [f"Skill proposal from {rec['_profile']}: {rec.get('action') or '?'} {skill_names(rec)}",
-             f"What: {rec.get('summary') or '(no summary)'}", f"Proposed by {rec['_profile']}"]
+             f"What: {rec.get('summary') or '(no summary)'}"]
     if author:
         lines += [f"Why: {author.get('why', '(unknown)')}", f"Changes: {author.get('changes', '(unknown)')}"]
+        if _notes(author):
+            lines.append(f"Notes: {_notes(author)}")
     else:
-        lines.append("Why: no reason given by the agent; author explanation unknown (legacy review record).")
+        lines.append("Why: no reason given by the agent.")
     if review:
-        lines += [f"Reviewer {review.get('reviewed_by') or reviewer or 'unknown'} recommends",
-                  f"Recommendation: {recommended_label(review)}"]
-        if review.get("why"):
-            lines.append(f"Reviewer notes: {review['why']}")
-        lines.append(f"What to check: {review.get('needed', '(not specified)')}")
-        for i, opt in enumerate(review.get('options') or [], 1):
-            lines.append(f"Option {i}: {opt}")
-    elif author:
-        lines += [f"You decide: {author.get('needed', '(not specified)')}"]
-        for i, opt in enumerate(author.get('options') or [], 1):
-            lines.append(f"Option {i}: {opt}")
-        lines.append(f"Recommended: {recommended_label(author)}")
-    else:
-        lines.append("Reviewer recommendation: not recorded.")
-    if reviewer:
-        lines.append(f"Review status: {'Reviewed by ' + reviewer if review else 'Not reviewed by ' + reviewer + ' in time'}.")
+        who = review.get("reviewed_by") or reviewer or "reviewer"
+        lines.append(f"Explained by {who}: {review.get('changes') or ''} {review.get('why') or ''}".rstrip())
+        if _notes(review):
+            lines.append(f"{who} notes: {_notes(review)}")
+    elif reviewer:
+        lines.append(f"Not explained by {reviewer} yet.")
+    if fresh and fresh.get("status") == "stale":
+        lines.append(f"Does not apply to the live skill any more: {fresh.get('why')}. Approving it will fail.")
     lines.append(f"Staged {_age(rec.get('created_at'))} ago ({rec.get('origin') or 'foreground'}), id {rec['id']}.")
     return "\n".join(lines)
 
@@ -248,24 +263,17 @@ def _brief(text: Any, limit: int) -> str:
     return (cut[:end + 1] if end > limit // 2 else cut.rsplit(" ", 1)[0]) + " …"
 
 
-def card(rec: dict, exp: Optional[dict], reviewer: str = "") -> str:
-    """Short owner decision card with distinct proposal and review labels."""
-    exp = exp or {}
+def card(rec: dict, exp: Optional[dict], reviewer: str = "", fresh: Optional[dict] = None) -> str:
+    """Short owner decision card: what changes and why, neutral notes, no recommendation."""
     author, review = explanation_parts(exp)
-    lines = [f"{skill_names(rec)} (from {rec['_profile']})", f"Proposed by {rec['_profile']}"]
-    lines.append(_brief((author or {}).get("changes") or rec.get("summary"), 180))
-    lines.append("Why: " + _brief((author or {}).get("why") or "author explanation unknown", 120))
-    if review:
-        lines += [f"Reviewer {review.get('reviewed_by') or reviewer or 'unknown'} recommends: " +
-                  _brief(recommended_label(review), 120)]
-        if review.get("why"):
-            lines.append("Reviewer notes: " + _brief(review["why"], 120))
-        if review.get("needed"):
-            lines.append("Check: " + _brief(review["needed"], 120))
-    elif reviewer:
-        lines.append(f"Reviewer {reviewer}: recommendation not recorded.")
-    if (review or author).get("options"):
-        lines.append("Revise = send it back to do the reviewer recommendation.")
+    lines = [f"{skill_names(rec)} (from {rec['_profile']})",
+             _brief(author.get("changes") or rec.get("summary"), 180),
+             "Why: " + _brief(author.get("why") or "no reason given by the agent", 120)]
+    for who, part in (("Notes", author), (f"{review.get('reviewed_by') or reviewer or 'Reviewer'} notes", review)):
+        if _notes(part):
+            lines.append(f"{who}: " + _brief(_notes(part), 120))
+    if fresh and fresh.get("status") == "stale":
+        lines.append("Does not apply to the live skill any more; approving it will fail.")
     lines.append(f"id {rec['id']}, staged {_age(rec.get('created_at'))} ago")
     return "\n".join(lines)
 

@@ -1,4 +1,5 @@
-"""Telegram asks go through Advanced Clarify: short text, buttons, answers applied like /skill-review."""
+"""Per-proposal Telegram asks are gone (1.5.2): answers already given to one are honoured, the rest lose
+their buttons, and no new ask is ever made."""
 import json
 import os
 from pathlib import Path
@@ -19,19 +20,6 @@ def stage(monkeypatch, home, name):
     return data["pending_id"]
 
 
-def explain(plugin, pid, **extra):
-    args = {"pending_id": pid, "why": "It keeps failing the same way. " * 20, "changes": "Checks the port first.",
-            "needed": "Is checking the port fine?", "recommendation": "approve", **extra}
-    return json.loads(plugin.ctx.tools["skill_proposal_explain"][2](args))
-
-
-@pytest.fixture
-def sent(plugin, monkeypatch):
-    out = []
-    monkeypatch.setattr(plugin.actions, "send_telegram", lambda target, text, **_: out.append((target, text)) or (True, ""))
-    return out
-
-
 @pytest.fixture
 def clarify(plugin, monkeypatch):
     box = {"asks": [], "answers": {}, "cleared": []}
@@ -39,52 +27,52 @@ def clarify(plugin, monkeypatch):
     monkeypatch.setattr(plugin.asker, "ask", lambda root, key, **kw: box["asks"].append((key, kw)) or (True, "spooled"))
     monkeypatch.setattr(plugin.asker, "answer", lambda root, key: box["answers"].get(key))
     monkeypatch.setattr(plugin.asker, "clear", lambda root, key: box["cleared"].append(key))
+    monkeypatch.setattr(plugin.actions, "send_telegram", lambda *a, **k: (True, ""))
     return box
 
 
-def test_one_short_ask_with_buttons_instead_of_text(plugin, hermes, monkeypatch, sent, clarify):
+def legacy_ask(plugin, root, pid, options=None):
+    key = f"skill-review:coding:{pid}"
+    with plugin.store.locked_state(root) as state:
+        state["proposals"][f"coding:{pid}"] = {"first_seen": 1, "home": str(root / "profiles/coding"),
+                                               "ask_key": key, "ask_options": options or {"Approve": "approve",
+                                                                                         "Reject": "reject"}}
+    return key
+
+
+def test_no_new_asks_are_made(plugin, hermes, monkeypatch, clarify):
     root, prof = hermes
-    pid = stage(monkeypatch, prof, "demo-t")
-    explain(plugin, pid, options=["Drop the reboot step"], recommendation="option_1")
-    plugin.ctx.settings["kanban_card"] = False
+    stage(monkeypatch, prof, "demo-t")
     plugin.scan(root)
     plugin.scan(root)
-    assert not sent and len(clarify["asks"]) == 1
-    key, kw = clarify["asks"][0]
-    assert key == f"skill-review:coding:{pid}" and kw["title"] == "Skill change: demo-t (coding)"
-    assert kw["options"] == ["Approve", "Reject", "Revise: Drop the reboot step"]
-    assert kw["recommended"] == "Revise: Drop the reboot step"
-    assert len(kw["why"]) <= 200 and kw["text"] == "Checks the port first."
+    assert clarify["asks"] == []
 
 
-def test_button_approve_is_applied_and_buttons_cleared(plugin, hermes, monkeypatch, sent, clarify):
+def test_legacy_approve_answer_is_applied(plugin, hermes, monkeypatch, clarify):
     root, prof = hermes
     pid = stage(monkeypatch, prof, "demo-u")
-    explain(plugin, pid)
-    plugin.ctx.settings["kanban_card"] = False
-    plugin.scan(root)
-    clarify["answers"][f"skill-review:coding:{pid}"] = "Approve"
+    key = legacy_ask(plugin, root, pid)
+    clarify["answers"][key] = "Approve"
     plugin.scan(root)
     assert not (prof / "pending/skills" / f"{pid}.json").exists()
-    assert f"skill-review:coding:{pid}" in clarify["cleared"]
+    assert key in clarify["cleared"]
 
 
-def test_typed_revise_sends_it_back_with_the_owner_words(plugin, hermes, monkeypatch, sent, clarify):
+def test_unanswered_legacy_ask_loses_its_buttons(plugin, hermes, monkeypatch, clarify):
     root, prof = hermes
     pid = stage(monkeypatch, prof, "demo-v")
-    explain(plugin, pid)
-    plugin.ctx.settings["kanban_card"] = False
+    key = legacy_ask(plugin, root, pid)
     plugin.scan(root)
-    clarify["answers"][f"skill-review:coding:{pid}"] = "revise: keep the reboot step but ask first"
     plugin.scan(root)
-    state = json.loads((root / "plugin-data/advanced-skill-review/state.json").read_text())
-    assert state["proposals"][f"coding:{pid}"]["revision"]["option"] == "keep the reboot step but ask first"
+    assert clarify["cleared"] == [key] and clarify["asks"] == []
     assert (prof / "pending/skills" / f"{pid}.json").exists()
 
 
-def test_without_clarify_falls_back_to_plain_text(plugin, hermes, monkeypatch, sent):
+def test_legacy_typed_revise_sends_it_back_with_the_owner_words(plugin, hermes, monkeypatch, clarify):
     root, prof = hermes
-    stage(monkeypatch, prof, "demo-w")
-    plugin.ctx.settings.update(kanban_card=False, explain_wait_minutes=0)
+    pid = stage(monkeypatch, prof, "demo-w")
+    key = legacy_ask(plugin, root, pid)
+    clarify["answers"][key] = "revise: keep the reboot step but ask first"
     plugin.scan(root)
-    assert len(sent) == 1
+    state = json.loads((root / "plugin-data/advanced-skill-review/state.json").read_text())
+    assert state["proposals"][f"coding:{pid}"]["revision"]["option"] == "keep the reboot step but ask first"

@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.5.2
+
+The owner's rules: one prompt a day, final owner decisions, no model in the routine path, no model verdicts.
+
+- One daily digest (Telegram and one blocked Kanban card) at `digest_hour`, from `digest_profile` only, replaces the per-proposal Telegram asks and Kanban cards. Failed approvals and publish results are listed in it instead of being sent at once. Unanswered 1.5.1 asks lose their buttons; answers already given are applied.
+- The owner's approve or reject is final: the proposal is never sent back, re-reviewed or re-asked (even if it goes stale), and a later proposal with the same content (whitespace ignored) is retired against that decision. Identical pending duplicates are retired too.
+- Staleness uses core's fuzzy matcher, the one approve runs, so whitespace or indentation drift no longer sends proposals back. Stale proposals are shown to the owner; `revise_stale` now defaults to `false` and, when on, is capped at `max_revision_rounds` (2) revision cards per skill per week.
+- No model verdicts: `skill_proposal_explain` takes why, changes and neutral `notes` (no `recommendation` or `options`), owner choices are Approve, Reject and Skip, and `skill_proposal_retire` is removed. Owner revisions use `/skill-review revise <id> <text>`.
+- `/skill-review evaluate`, `evaluate_first` and `evaluate_after_hours` are removed; `telegram_via` is ignored.
+- Review and revision batches open once a day by default (`batch_open_hour: 3`) and at most `max_batches_per_day` (1) new batches per title per 24 h. A revision the owner asked for skips `review_first`.
+- The tool moves from core's `skills` toolset to its own `advanced-skill-review` toolset, so `hermes plugins disable` can no longer remove `skills` from saved `platform_toolsets` lists.
+
 ## 1.5.1
 
 - New `batch_open_hour` setting: review and revision batches wait in Scheduled and open once a day at that hour (America/New_York), collecting proposals meanwhile. Default `-1` keeps opening them immediately.
