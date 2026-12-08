@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.3
+
+- Staging a proposal is silent: the agent is told not to mention it in chat unless the owner asks. The daily digest is the only notice.
+- The first scan after a host boot is no longer skipped (the rate limit compared against uptime).
+
 ## 1.5.2
 
 The owner's rules: one prompt a day, final owner decisions, no model in the routine path, no model verdicts.
