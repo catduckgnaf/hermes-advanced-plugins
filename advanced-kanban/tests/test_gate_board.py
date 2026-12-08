@@ -18,11 +18,12 @@ def test_chat_wait_creates_one_scheduled_card_then_releases_it(tmp_path, monkeyp
     (home / 'config.yaml').write_text('kanban:\n  auto_decompose: false\n')
     monkeypatch.setenv('HERMES_HOME', str(home))
     monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('HERMES_DISABLE_LAZY_INSTALLS', '1')  # Hermes 1.0 profile create fetches default plugins
     monkeypatch.delenv('HERMES_KANBAN_TASK', raising=False)
     monkeypatch.setattr(ak, '_waits_path', lambda: tmp_path / 'waits.json')
     create = subprocess.run([sys.executable, '-m', 'hermes_cli.main', 'profile', 'create',
                              'fixture', '--no-alias', '--no-credentials', '--no-skills'],
-                            capture_output=True, text=True, timeout=30)
+                            capture_output=True, text=True, timeout=90)
     assert create.returncode == 0, create.stderr
     result = json.loads(ak._wait_then({'wait_for': 'time', 'until': '+10m', 'then': 'Continue',
                                        'assignee': 'fixture'}))
@@ -53,12 +54,13 @@ def _fixture_board(tmp_path, monkeypatch):
     (home / 'config.yaml').write_text('kanban:\n  auto_decompose: false\n')
     monkeypatch.setenv('HERMES_HOME', str(home))
     monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('HERMES_DISABLE_LAZY_INSTALLS', '1')  # Hermes 1.0 profile create fetches default plugins
     monkeypatch.delenv('HERMES_KANBAN_TASK', raising=False)
     monkeypatch.setattr(ak, '_waits_path', lambda: tmp_path / 'waits.json')
     monkeypatch.setattr(ak, '_last_gate_poll', {})
     create = subprocess.run([sys.executable, '-m', 'hermes_cli.main', 'profile', 'create',
                              'fixture', '--no-alias', '--no-credentials', '--no-skills'],
-                            capture_output=True, text=True, timeout=30)
+                            capture_output=True, text=True, timeout=90)
     assert create.returncode == 0, create.stderr
 
 
