@@ -45,6 +45,30 @@ MAX_SHORT_REQUEUES = 2               # per card within REQUEUE_WINDOW_S
 REQUEUE_WINDOW_S = 3 * 3600
 _UNTIL_RE = re.compile(r"advanced-kanban wait: until (\S+?)Z")
 
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return max(0, int(os.environ.get(name, default)))
+    except (TypeError, ValueError):
+        return default
+
+
+# Every release returns the card to Ready, where core spawns a fresh worker that rereads the whole
+# card (a kanban_show was 20-56k chars on 2026-12-06). 2026-12-05..07: 27, 63 and 42 runs a day ended
+# in a plugin wait. Each card gets this many plugin releases per RELEASE_WINDOW_S; after that a wait is
+# refused, and a release that would exceed it leaves the card blocked for a human instead.
+MAX_RELEASES = _env_int("HERMES_ADVANCED_KANBAN_MAX_RELEASES", 4)
+RELEASE_WINDOW_S = 24 * 3600
+RELEASE_PREFIX = "Advanced Kanban wait outcome:"
+BUDGET_PREFIX = "Advanced Kanban respawn budget spent:"
+# Core requeues a worker that exits rate-limited without counting a failure and retries it every
+# cooldown forever (2026-12-07: 34 runs on 5 cards overnight). After this many consecutive
+# rate-limited runs the plugin parks the card in Scheduled, doubling the pause each time. 0 = off.
+RL_STREAK = _env_int("HERMES_ADVANCED_KANBAN_RATE_LIMIT_STREAK", 3)
+RL_BACKOFF_BASE_S = 3600
+RL_BACKOFF_MAX_S = 6 * 3600
+BACKOFF_REASON = "advanced-kanban backoff"
+
 _last_board_run: dict[str, float] = {}
 _last_gate_poll: dict[str, float] = {}
 _busy: set[str] = set()
@@ -191,6 +215,10 @@ SCHEMA = {
             "assignee": {"type": "string",
                          "description": "Follow-up profile. Default in a worker: this card's assignee. "
                                         "Required outside a worker."},
+            "handoff_reason": {"type": "string",
+                               "description": "Only when this card must resume on a PR it already linked: "
+                                              "why it cannot wait for core's active_pr guard (up to 24 h). "
+                                              "Without it the released card respawns when core allows."},
         },
         "required": ["wait_for", "then"],
         "additionalProperties": False,
@@ -262,6 +290,24 @@ def _short_requeue_refusal(conn, task, spec: dict) -> Optional[str]:
     return None
 
 
+def _recent_releases(conn, task_id: str, now: int) -> int:
+    """Plugin releases of ``task_id`` within RELEASE_WINDOW_S, counted from the board's own comments so
+    the budget survives gateway restarts and plugin reloads. Rate-limit backoff releases post none."""
+    row = conn.execute(
+        "SELECT COUNT(*) FROM task_comments WHERE task_id = ? AND author = 'advanced-kanban' "
+        "AND body LIKE ? AND created_at > ?", (task_id, RELEASE_PREFIX + "%", now - RELEASE_WINDOW_S)).fetchone()
+    return int(row[0] if row else 0)
+
+
+def _budget_refusal(conn, task_id: str, now: int) -> Optional[str]:
+    used = _recent_releases(conn, task_id, now)
+    if used < MAX_RELEASES:
+        return None
+    return (f"refused: advanced-kanban already released this card {used} times in the last "
+            f"{RELEASE_WINDOW_S // 3600} h (limit {MAX_RELEASES}); each release starts a fresh full-context "
+            "worker. Finish in this session, complete the card with what is done, or block it needs_input.")
+
+
 def _wait_then(args: Any, **_: Any) -> str:
     try:
         args = args if isinstance(args, dict) else json.loads(args or "{}")
@@ -279,7 +325,8 @@ def _wait_then(args: Any, **_: Any) -> str:
                 raise ValueError(f"current card {task_id} not found on this board")
             if orig and orig.status not in ("ready", "running"):
                 raise ValueError(f"current card {task_id} must be ready or running, not {orig.status}")
-            refusal = _short_requeue_refusal(conn, orig, spec) if orig else None
+            refusal = (_short_requeue_refusal(conn, orig, spec)
+                       or _budget_refusal(conn, task_id, spec["created"])) if orig else None
             if refusal:
                 raise ValueError(refusal)
             assignee = (args.get("assignee") or (orig.assignee if orig else "") or "").strip()
@@ -302,6 +349,9 @@ def _wait_then(args: Any, **_: Any) -> str:
                       "sha": spec.get("sha"), "run_id": spec.get("run_id"), "until": spec.get("until"),
                       "deadline": spec["deadline"], "then": then, "created": spec["created"],
                       "created_by": created_by}
+            handoff_reason = (args.get("handoff_reason") or "").strip()[:300]
+            if handoff_reason:
+                record["handoff_reason"] = handoff_reason
             scheduled = False
             try:
                 if not kb.schedule_task(conn, waiting_id,
@@ -400,11 +450,10 @@ def _no_pr_urls(text: str) -> str:
 def _hand_back(kb, conn, task) -> None:
     """Re-assign the waiting card to its own profile (through unassigned) before it is unblocked.
 
-    The worker that scheduled this card already posted its PR link, so core's ``active_pr`` respawn
-    guard would hold the released card in Ready for up to 24 hours: it only re-spawns a card with a
-    recent PR comment after a handoff (an ``assigned`` event to a different assignee). Continuing that
-    same PR on the same card is the case the handoff exception is for, so the release records one.
-    The card is still Scheduled here, so the dispatcher cannot claim it between the two writes."""
+    Only for a wait that asked for it with ``handoff_reason``. Core's ``active_pr`` respawn guard holds
+    a Ready card for 24 hours after a comment with a PR URL unless a handoff follows it. Doing this on
+    every release (1.1.0-1.1.3) turned each wait into a fresh full-context worker; by default the guard
+    now decides. The card is still Scheduled here, so the dispatcher cannot claim it in between."""
     assignee = getattr(task, "assignee", None)
     if not assignee:
         return
@@ -413,6 +462,75 @@ def _hand_back(kb, conn, task) -> None:
         kb.assign_task(conn, task.id, assignee)
     except Exception as exc:  # the release still happens; the card may then wait out the guard
         log.warning("could not hand %s back to %s before release: %s", task.id, assignee, exc)
+
+
+def _park_over_budget(kb, conn, task_id: str, outcome: str, record: dict) -> None:
+    """The wait resolved but the card has used its release budget: leave it blocked for a human."""
+    body = (f"{BUDGET_PREFIX} released {MAX_RELEASES} times in {RELEASE_WINDOW_S // 3600} h, so this card "
+            f"stays blocked instead of starting another worker. Unblock it to continue.{chr(10) * 2}"
+            f"Wait outcome: {_no_pr_urls(outcome)}{chr(10) * 2}Then: {_no_pr_urls(record['then'])}")
+    kb.add_comment(conn, task_id, "advanced-kanban", body)
+    if not kb.unblock_task(conn, task_id):
+        raise RuntimeError(f"could not leave Scheduled for {task_id}")
+    if not kb.block_task(conn, task_id, reason="advanced-kanban respawn budget spent", kind="needs_input"):
+        log.warning("%s is over its release budget but could not be blocked; it may respawn", task_id)
+
+
+# A rate-limited run is caught only this soon after it ended, while core's own 5-minute
+# ``rate_limit_cooldown`` still holds the card, so the dispatcher cannot claim it under us.
+RL_CATCH_WINDOW_S = 240
+
+
+def _rate_limit_backoff(conn, task_id: str, now: int) -> Optional[int]:
+    """Seconds to park ``task_id`` when its runs end in a rate-limit streak, else None."""
+    streak = backoffs = 0
+    latest = True
+    for outcome, summary, ended in conn.execute(
+            "SELECT outcome, summary, ended_at FROM task_runs WHERE task_id = ? AND ended_at IS NOT NULL "
+            "ORDER BY ended_at DESC, id DESC LIMIT 50", (task_id,)):
+        if latest:
+            latest = False
+            try:
+                fresh = now - int(ended) <= RL_CATCH_WINDOW_S
+            except (TypeError, ValueError):
+                fresh = False
+            if outcome != "rate_limited" or not fresh:
+                return None
+        if outcome == "rate_limited":
+            streak += 1
+        elif outcome == "scheduled" and str(summary or "").startswith(BACKOFF_REASON):
+            backoffs += 1
+        else:
+            break
+    if not RL_STREAK or streak < RL_STREAK:
+        return None
+    return min(RL_BACKOFF_BASE_S * 2 ** backoffs, RL_BACKOFF_MAX_S)
+
+
+def _back_off_rate_limited(kb, conn, board: Optional[str]) -> None:
+    """Park Ready cards whose workers keep exiting rate-limited, released later by a time wait."""
+    if not RL_STREAK:
+        return
+    now = _now()
+    for row in conn.execute("SELECT id FROM tasks WHERE status = 'ready' AND current_run_id IS NULL").fetchall():
+        task_id = row[0]
+        pause = _rate_limit_backoff(conn, task_id, now)
+        if pause is None:
+            continue
+        until = now + pause
+        reason = f"{BACKOFF_REASON}: provider rate-limited repeatedly; retry at {_iso(until)}"
+        if not kb.schedule_task(conn, task_id, reason=reason):
+            continue
+        record = {"task_id": task_id, "board_db": _database_file(conn),
+                  "board": board or os.environ.get("HERMES_KANBAN_BOARD") or "default",
+                  "kind": "time", "until": until, "deadline": until, "created": now, "then": "",
+                  "created_by": "advanced-kanban", "backoff": True}
+        try:
+            _update_waits(lambda waits: [w for w in waits if w.get("task_id") != task_id] + [record])
+            log.info("rate-limit backoff: %s parked until %s", task_id, _iso(until))
+        except Exception as exc:
+            log.warning("could not record backoff for %s (%s); returning it to Ready", task_id, exc)
+            kb.unblock_task(conn, task_id)
 
 
 def _process_waits(board: Optional[str]) -> None:
@@ -448,7 +566,8 @@ def _process_waits(board: Optional[str]) -> None:
                 continue
             _last_gate_poll[poll_key] = now
             spec = {key: value for key, value in record.items()
-                    if key not in ("task_id", "board_db", "board", "then", "created_by")}
+                    if key not in ("task_id", "board_db", "board", "then", "created_by", "handoff_reason",
+                                   "backoff")}
             try:
                 outcome = _check(spec)
             except Exception as exc:
@@ -459,11 +578,21 @@ def _process_waits(board: Optional[str]) -> None:
                            "Check the live state before acting.")
             if outcome is None:
                 continue
-            body = (f"Advanced Kanban wait outcome: {_no_pr_urls(outcome)}{chr(10) * 2}"
-                    f"Then: {_no_pr_urls(record['then'])}")
             try:
-                kb.add_comment(conn, task_id, "advanced-kanban", body)
-                _hand_back(kb, conn, task)
+                if record.get("backoff"):
+                    pass  # a rate-limit pause: nothing new for the next worker to read
+                elif _recent_releases(conn, task_id, now) >= MAX_RELEASES:
+                    _park_over_budget(kb, conn, task_id, outcome, record)
+                    _update_waits(lambda current: [w for w in current if w.get("task_id") != task_id])
+                    _last_gate_poll.pop(poll_key, None)
+                    continue
+                else:
+                    body = f"{RELEASE_PREFIX} {_no_pr_urls(outcome)}{chr(10) * 2}Then: {_no_pr_urls(record['then'])}"
+                    if record.get("handoff_reason"):
+                        body += f"{chr(10) * 2}Resumed on the same PR because: {_no_pr_urls(record['handoff_reason'])}"
+                    kb.add_comment(conn, task_id, "advanced-kanban", body)
+                    if record.get("handoff_reason"):
+                        _hand_back(kb, conn, task)
                 if not kb.unblock_task(conn, task_id):
                     log.warning("could not unblock scheduled card %s after wait", task_id)
                     continue
@@ -481,6 +610,10 @@ def _process_board(board: Optional[str]) -> None:
     from hermes_cli import kanban_db_connect as kbc
     conn = kbc.connect(board=board)
     try:
+        try:
+            _back_off_rate_limited(kb, conn, board)
+        except Exception as exc:
+            log.warning("rate-limit backoff pass failed: %s", exc)
         rows = conn.execute(
             "SELECT id, body FROM tasks WHERE status IN ('ready', 'blocked') AND (assignee IS NULL OR assignee = '') "
             "AND title LIKE ?", (TITLE_PREFIX + "%",)).fetchall()
