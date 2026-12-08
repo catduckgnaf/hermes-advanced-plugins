@@ -198,9 +198,18 @@ def _explain(args: Any, **_: Any) -> str:
                 claimed = 0
             if rnd and claimed == rnd:  # only the card for the active round can answer it
                 exp["review_round"] = rnd
-        elif reviewer and (store.load_explanation(root, rec["_key"]) or {}).get("reviewed_by"):
-            raise ValueError(f"{reviewer} already reviewed this proposal; its review stands")
-        store.save_explanation(root, rec["_key"], exp)
+        review = bool(reviewer and caller == reviewer)
+
+        def validate_submission(stored: dict) -> None:
+            previous_review = stored.get("review") or {}
+            same_review_round = (not exp.get("review_round") or
+                                 previous_review.get("review_round") == exp.get("review_round"))
+            if review and previous_review and same_review_round:
+                raise ValueError(f"{reviewer} already reviewed this proposal; its review stands")
+            if not review and previous_review:
+                raise ValueError(f"{reviewer or 'The reviewer'} already reviewed this proposal; the review stands")
+
+        store.save_explanation(root, rec["_key"], exp, review=review, validate=validate_submission)
         note = _supersede(root, rec, str(args.get("supersedes") or "").strip())
         if reviewer and caller != reviewer:
             nxt = (f"Recorded. {reviewer} reviews it next and then the owner decides with /skill-review. Do not "
@@ -374,7 +383,7 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
                     except Exception as exc:
                         log.warning("review card for %s failed: %s", rec["_key"], exc)
                     ent["review_requested"] = int(now)
-                reviewed = bool(exp and exp.get("reviewed_by") == reviewer)
+                reviewed = bool(store.recorded_review(exp).get("reviewed_by") == reviewer)
                 if not reviewed and now - ent.get("review_requested", now) < review_wait:
                     continue
             elif exp is None and now - ent["first_seen"] < wait:
@@ -461,14 +470,16 @@ def _ask_owner(root: Path, rec: dict, exp: Optional[dict], ent: dict) -> tuple[b
     """One short Telegram question with buttons: Approve, Reject, the reviewer's options as Revise: ...,
     plus Advanced Clarify's own Snooze, Ack and Revise (typed)."""
     exp = exp or {}
+    decision = store.decision_record(exp)
+    author, review = store.explanation_parts(exp)
     options = {"Approve": "approve", "Reject": "reject"}
-    for i, o in enumerate(exp.get("options") or [], 1):
+    for i, o in enumerate(decision.get("options") or [], 1):
         options[asker.short(o if o.lower().startswith("revise") else f"Revise: {o}", 48)] = f"option_{i}"
-    best = exp.get("recommendation") or ""
+    best = decision.get("recommendation") or ""
     key = asker.KEY_PREFIX + rec["_key"]
     ok, out = asker.ask(root, key, title=f"Skill change: {store.skill_names(rec)} ({rec['_profile']})",
-                        text=asker.short(exp.get("changes") or rec.get("summary") or "", 260),
-                        why=asker.short(exp.get("why") or "", 200), options=list(options),
+                        text=asker.short((author or {}).get("changes") or rec.get("summary") or "", 260),
+                        why=asker.short((author or {}).get("why") or "", 200), options=list(options),
                         recommended=next((label for label, v in options.items() if v == best), ""),
                         profile=rec["_profile"])
     if ok:
@@ -493,7 +504,7 @@ def _apply_answer(root: Path, rec: dict, picked: str, options: dict, exp: Option
                         f"{choice.capitalize()} failed: {store.skill_names(rec)}", asker.short(out, 300),
                         rec["_profile"])
     elif choice.startswith("option_"):
-        _request_revision(root, rec, ((exp or {}).get("options") or [])[int(choice[-1]) - 1])
+        _request_revision(root, rec, (store.decision_record(exp).get("options") or [])[int(choice[-1]) - 1])
 
 
 def _close(ent: dict, result: str, now: float, *, close_review: bool = True) -> None:
@@ -684,10 +695,22 @@ def _request_revision(root: Path, rec: dict, option: str, stale: bool = False) -
                 + RETIRE_HOW.format(pid=pid))
         title = f"Update stale skill proposal: {store.skill_names(rec)}"
     else:
-        ask = ("bring it up to date with the live skill and improve it, using the review notes"
-               if option == SEND_BACK else option)
-        body = (f"The owner reviewed skill proposal {pid} and chose: {ask}\n\n{desc}\n\n"
-                f"Stage a revised proposal with skill_manage that does exactly that, then call "
+        exp = store.load_explanation(root, rec["_key"]) or {}
+        review = exp.get("review") or {}
+        review_text = (f"Reviewer recommendation (verbatim): {store.recommended_label(review)}\n"
+                       f"Reviewer options (verbatim): {', '.join(review.get('options') or []) or '(none)'}")
+        if option == SEND_BACK:
+            ask = "Do the reviewer recommendation and address its stated checks."
+            owner_pick = "Owner pick: follow reviewer recommendation."
+        elif option.lower().startswith("revise:"):
+            ask = option.split(":", 1)[1].strip()
+            owner_pick = f"Owner override of reviewer: {ask}"
+        else:
+            ask = option
+            owner_pick = f"Owner pick: {ask}"
+        body = (f"The owner reviewed skill proposal {pid}.\n{review_text}\n{owner_pick}\n\n{desc}\n\n"
+                f"Stage a revised proposal with skill_manage that does exactly that. In its changes explanation, "
+                f"state which reviewer points it addressed, then call "
                 f"skill_proposal_explain for the new id with supersedes={pid}; the original is then "
                 f"rejected automatically. " + RETIRE_HOW.format(pid=pid))
         title = f"Revise skill proposal: {store.skill_names(rec)}"
@@ -757,7 +780,8 @@ def _held(root: Path) -> set[str]:
 def _reviewed_since(root: Path, key: str, ev: dict) -> bool:
     """The reviewer answered this evaluate round (rounds, not clocks: both can land in one second)."""
     exp = store.load_explanation(root, key) or {}
-    return bool(exp.get("reviewed_by")) and exp.get("review_round") == ev.get("round")
+    review = exp.get("review") or {}
+    return bool(review.get("reviewed_by")) and review.get("review_round") == ev.get("round")
 
 
 def _targets(rec: dict) -> set[tuple[str, str]]:
@@ -792,13 +816,14 @@ def _needs_evaluation(root: Path, rec: dict, recs: list[dict], now: float,
     """Reasons a proposal should be looked at again before the owner is asked; empty when it is fine.
     A proposal the reviewer re-checked after the last evaluate stays settled until its skill changes."""
     exp = store.load_explanation(root, rec["_key"]) or {}
-    reviewed_at = exp.get("recorded_at") or rec.get("created_at") or 0
-    reviewed_ns = exp.get("recorded_at_ns") if exp.get("recorded_at") else None
-    if exp.get("reviewed_by") == _reviewer() and _reviewer():
-        previous = exp.get("content_hash")
+    review = store.recorded_review(exp)
+    decision = review or store.explanation_parts(exp)[0]
+    reviewed_at = decision.get("recorded_at") or rec.get("created_at") or 0
+    reviewed_ns = decision.get("recorded_at_ns") if decision.get("recorded_at") else None
+    if review.get("reviewed_by") == _reviewer() and _reviewer():
+        previous = review.get("content_hash")
         if previous is None:  # migrate once; request a single verifiable review, then retain its hash
-            exp["content_hash"] = store.content_hash(rec)
-            store.save_explanation(root, rec["_key"], exp)
+            store.save_explanation(root, rec["_key"], {**review, "content_hash": store.content_hash(rec)}, review=True)
             return ["legacy review has no content hash"]
         changed = [] if previous == store.content_hash(rec) else ["proposal content changed since review"]
         if _skill_changed_after(rec, reviewed_at, reviewed_ns, str(_setting("publish_repo") or "skills-repo")):
@@ -821,7 +846,7 @@ def _needs_evaluation(root: Path, rec: dict, recs: list[dict], now: float,
     why = []
     if not exp:
         why.append("never explained")
-    elif _reviewer() and not exp.get("reviewed_by"):
+    elif _reviewer() and not store.recorded_review(exp).get("reviewed_by"):
         why.append(f"not reviewed by {_reviewer()}")
     if now - reviewed_at > float(_setting("evaluate_after_hours")) * 3600:
         why.append(f"staged {store._age(rec.get('created_at') or now)} ago")
@@ -903,9 +928,12 @@ def _evaluate(root: Path, recs: list[dict]) -> list[str]:
 def _choices(exp: Optional[dict]) -> list[dict]:
     base = [{"value": "approve", "label": "Approve"}, {"value": "reject", "label": "Reject"}]
     # Options are revision requests; a label that starts "Approve ..." read like approval, so say so.
+    exp = exp or {}
+    review = exp.get("review")
+    decisions = store.decision_record(exp)
     base += [{"value": f"option_{i}", "label": o if o.lower().startswith("revise") else f"Revise: {o}"}
-             for i, o in enumerate((exp or {}).get("options") or [], 1)]
-    best = (exp or {}).get("recommendation")
+             for i, o in enumerate(decisions.get("options") or [], 1)]
+    best = decisions.get("recommendation")
     base.sort(key=lambda c: c["value"] != best)
     if best:
         base[0]["label"] += " (recommended)"
@@ -1077,7 +1105,7 @@ def _command(raw_args: str = "", source: Any = None, **_: Any) -> str:
             note = " Publishing it to the skills repo as a PR." if ok and "Publishing to the skills repo" in out else ""
             report.append(f"{rec['id']}: {PAST[pick]}.{note}" if ok else f"{rec['id']}: {pick} failed: {out[:400]}")
         else:
-            option = SEND_BACK if pick == "revise" else (exp or {}).get("options", [])[int(pick[-1]) - 1]
+            option = SEND_BACK if pick == "revise" else store.decision_record(exp).get("options", [])[int(pick[-1]) - 1]
             try:
                 report.append(_request_revision(root, rec, option))
             except Exception as exc:

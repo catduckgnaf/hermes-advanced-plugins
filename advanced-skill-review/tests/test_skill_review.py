@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
@@ -77,7 +79,7 @@ def test_explain_writes_outside_pending_and_validates(plugin, hermes, monkeypatc
     res = explain(plugin, pid, options=["Drop the reboot step"], recommendation="option_1")
     assert res["ok"] and res["profile"] == "coding"
     saved = root / "plugin-data" / "advanced-skill-review" / "explanations" / f"coding-{pid}.json"
-    assert json.loads(saved.read_text())["options"] == ["Drop the reboot step"]
+    assert json.loads(saved.read_text())["author"]["options"] == ["Drop the reboot step"]
     assert sorted(p.name for p in (prof / "pending" / "skills").iterdir()) == [f"{pid}.json"]
 
 
@@ -423,3 +425,116 @@ def test_telegram_target_uses_the_owning_profiles_allowlist(plugin, monkeypatch,
     # Hermes does not ship PyYAML: the lookup must work with it absent, through core's hermes_yaml.
     monkeypatch.setitem(__import__('sys').modules, 'yaml', None)
     assert plugin.actions.telegram_target('', home) == 'telegram:321'
+
+
+
+def test_concurrent_author_and_review_saves_preserve_both(plugin, hermes):
+    root, _ = hermes
+    for index in range(20):
+        key = f"coding:concurrent-{index}"
+        barrier = Barrier(2)
+        author = {"why": "author", "changes": "author change"}
+        review = {"why": "review", "changes": "review change", "reviewed_by": "default"}
+
+        def save(exp, is_review):
+            barrier.wait()
+            plugin.store.save_explanation(root, key, exp, review=is_review)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            left = pool.submit(save, author, False)
+            right = pool.submit(save, review, True)
+            left.result()
+            right.result()
+        saved = plugin.store.load_explanation(root, key)
+        assert saved["author"]["why"] == "author"
+        assert saved["review"]["why"] == "review"
+
+
+def test_legacy_explanation_loads_as_author_or_review(plugin, hermes):
+    root, _ = hermes
+    key = "coding:legacy-author"
+    path = plugin.store.explanation_path(root, key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"why": "author reason", "changes": "author changes", "needed": "check"}))
+    assert plugin.store.load_explanation(root, key)["author"]["why"] == "author reason"
+    key = "coding:legacy-review"
+    path = plugin.store.explanation_path(root, key)
+    path.write_text(json.dumps({"reviewed_by": "default", "why": "review reason", "changes": "review changes",
+                               "needed": "check the edge case", "recommendation": "option_1",
+                               "options": ["Handle the edge case"]}))
+    loaded = plugin.store.load_explanation(root, key)
+    assert loaded["review"]["why"] == "review reason" and "author" not in loaded
+
+
+def test_author_explanation_survives_review_and_both_views(plugin, hermes):
+    root, _ = hermes
+    rec = {"_key": "coding:both", "_profile": "coding", "id": "both", "action": "edit",
+           "summary": "summary", "created_at": time.time(), "origin": "foreground", "skills": ["demo"], "_home": str(hermes[1])}
+    author = {"why": "author why", "changes": "author change", "needed": "owner check", "options": [],
+              "recommendation": "approve"}
+    review = {"why": "review why", "changes": "review change", "needed": "Verify the boundary",
+              "options": ["Add a boundary test"], "recommendation": "option_1", "reviewed_by": "default"}
+    plugin.store.save_explanation(root, rec["_key"], author)
+    plugin.store.save_explanation(root, rec["_key"], review, review=True)
+    loaded = plugin.store.load_explanation(root, rec["_key"])
+    assert loaded["author"]["why"] == "author why"
+    assert loaded["review"]["why"] == "review why"
+    for output in (plugin.store.describe(rec, loaded), plugin.store.card(rec, loaded)):
+        assert "Proposed by coding" in output and "Reviewer default recommends" in output
+        assert "author change" in output and "Add a boundary test" in output
+
+
+def test_revision_brief_follows_review_recommendation(plugin, hermes):
+    root, _ = hermes
+    rec = {"_key": "coding:revision", "_profile": "coding", "id": "revision", "action": "edit",
+           "summary": "summary", "created_at": time.time(), "origin": "foreground", "skills": ["demo"], "_home": str(hermes[1])}
+    plugin.store.save_explanation(root, rec["_key"], {"why": "author", "changes": "change", "needed": "check",
+        "options": [], "recommendation": "approve"})
+    plugin.store.save_explanation(root, rec["_key"], {"why": "review", "changes": "review", "needed": "Check all boundaries",
+        "options": ["Add boundary tests"], "recommendation": "option_1", "reviewed_by": "default"}, review=True)
+    plugin._request_revision(root, rec, plugin.SEND_BACK)
+    entry = _entry(plugin, root, rec["_key"])
+    task = card(entry["revision"]["card"])
+    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
+    conn = kbc.connect(board="default")
+    try:
+        comments = kb.list_comments(conn, task.id)
+    finally:
+        conn.close()
+    brief = "\n".join(comment.body for comment in comments)
+    assert "Proposal: coding:revision" in brief
+    assert "Reviewer recommendation (verbatim): Add boundary tests" in brief
+    assert "Reviewer options (verbatim): Add boundary tests" in brief
+    assert "Owner pick: follow reviewer recommendation" in brief
+    assert "state which reviewer points it addressed" in brief
+
+
+def test_concurrent_review_validation_and_save_are_one_transaction(plugin, hermes):
+    root, _ = hermes
+    key = "coding:duplicate-review"
+    barrier = Barrier(2)
+    accepted = []
+    rejected = []
+
+    def submit(index):
+        barrier.wait()
+
+        def reject_duplicate(current):
+            if current.get("review"):
+                raise ValueError("already reviewed")
+
+        try:
+            plugin.store.save_explanation(root, key, {"reviewed_by": "default", "why": str(index)},
+                                         review=True, validate=reject_duplicate)
+            accepted.append(index)
+        except ValueError:
+            rejected.append(index)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(submit, index) for index in range(2)]
+        for future in futures:
+            future.result()
+
+    assert len(accepted) == 1
+    assert len(rejected) == 1
+    assert plugin.store.load_explanation(root, key)["review"]["why"] == str(accepted[0])

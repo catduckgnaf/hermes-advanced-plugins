@@ -110,7 +110,7 @@ def test_legacy_review_gets_one_migration_round(plugin, hermes, monkeypatch):
     assert _review_as(plugin, pid, monkeypatch)["ok"]
     exp_path = plugin.store.explanation_path(root, f"coding:{pid}")
     exp = json.loads(exp_path.read_text())
-    exp.pop("content_hash")
+    (exp.get("review") or exp).pop("content_hash")  # 1.5.0 stores the review under "review"
     exp_path.write_text(json.dumps(exp))
     plugin.ctx.commands["skill-review"]("evaluate")
     assert len(cards) == 1
