@@ -107,6 +107,25 @@ def load_runbooks(path: Path, loader: Optional[Callable[[str], Any]] = None) -> 
     return {str(k): v for k, v in books.items() if isinstance(v, dict)} if isinstance(books, dict) else {}
 
 
+def load_checks(raw: Any) -> dict:
+    """``{glob: command}`` from the owner's ``checks`` plugin setting, in order; anything that is not a
+    non-empty string command is dropped. Runbooks never supply commands: the agent's file tools can write
+    the plugin's data directory, so a command there could run without Hermes' approval prompt."""
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): v.strip() for k, v in raw.items() if isinstance(v, str) and v.strip()}
+
+
+def match_check(checks: dict, key: str) -> str:
+    """The first owner check whose glob matches the key (config order), else ''."""
+    return next((cmd for pattern, cmd in checks.items() if fnmatch.fnmatchcase(key, pattern)), "")
+
+
+def runbook_commands(runbooks: dict) -> list:
+    """Globs of runbook entries that still carry a ``check`` (ignored since 1.1.5; checks live in config)."""
+    return [k for k, rb in runbooks.items() if rb.get("check")]
+
+
 def match_runbook(runbooks: dict, key: str) -> dict:
     """First runbook whose glob matches the key (file order), else {}."""
     return next((rb for pattern, rb in runbooks.items() if fnmatch.fnmatchcase(key, pattern)), {})
@@ -125,7 +144,7 @@ def view(row: dict, rb: dict) -> dict:
     return {"title": row.get("title") or rb.get("title") or row["key"], "text": row.get("text") or "",
             "why": row.get("why") or rb.get("why") or "", "need": row.get("need") or rb.get("need") or "",
             "options": options, "recommended": row.get("recommended") or rb.get("recommended") or "",
-            "owner": rb.get("owner") or "", "check": rb.get("check") or "", "ttl": parse_duration(rb.get("ttl"))}
+            "owner": rb.get("owner") or "", "ttl": parse_duration(rb.get("ttl"))}
 
 
 def _hm(ts: Optional[float]) -> str:

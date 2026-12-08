@@ -99,9 +99,11 @@ def test_released_card_respects_cores_active_pr_guard_by_default(tmp_path, monke
     assert _released_guard(monkeypatch) == 'active_pr'
 
 
-def test_explicit_handoff_reason_resumes_the_same_pr(tmp_path, monkeypatch):
+def test_handoff_reason_no_longer_gets_past_the_guard(tmp_path, monkeypatch):
+    """Core deliberately refuses to count a same-profile re-assign as a handoff; the plugin no longer
+    writes one. Releasing a PR wait sooner is core's call (NousResearch/hermes-agent#146101)."""
     _fixture_board(tmp_path, monkeypatch)
-    assert _released_guard(monkeypatch, handoff_reason='fix red CI on owner/repo#7') is None
+    assert _released_guard(monkeypatch, handoff_reason='fix red CI on owner/repo#7') == 'active_pr'
 
 
 def _ready_card_with_runs(outcomes, ended_ago=30):

@@ -250,7 +250,7 @@ def _review_wait(monkeypatch, tmp_path, board, **extra):
 
 def test_release_respects_cores_active_pr_guard_by_default(monkeypatch, tmp_path):
     """1.1.0-1.1.3 re-assigned every released card to itself so core's active_pr guard would respawn
-    it at once; every wait became a fresh full-context worker. Without handoff_reason, no handoff."""
+    it at once; every wait became a fresh full-context worker. The plugin never hands the card back."""
     board = FakeBoard()
     assert _review_wait(monkeypatch, tmp_path, board)[0]["ok"]
     ak._process_waits(None)
@@ -260,17 +260,28 @@ def test_release_respects_cores_active_pr_guard_by_default(monkeypatch, tmp_path
     assert board.tasks["card-1"].status == "ready" and board.tasks["card-1"].assignee == "coding"
 
 
-def test_handoff_reason_hands_the_card_back_while_still_scheduled(monkeypatch, tmp_path):
+def test_no_handoff_even_for_a_legacy_handoff_reason(monkeypatch, tmp_path):
+    """1.1.4-1.1.5 re-assigned the card to itself when a wait passed handoff_reason, which core's active_pr
+    guard deliberately does not count as a handoff. The plugin no longer writes assignment events at all;
+    a wait recorded with the old field (or a worker that still passes it) is released like any other."""
     board = FakeBoard()
-    result, path = _review_wait(monkeypatch, tmp_path, board,
-                                handoff_reason="Reviewer is waiting on https://github.com/owner/repo/pull/7")
+    result, path = _review_wait(monkeypatch, tmp_path, board, handoff_reason="reviewer waiting")
     assert result["ok"]
+    rec = json.loads(path.read_text())["waits"][0]
+    assert "handoff_reason" not in rec
+    rec["handoff_reason"] = "recorded by 1.1.5"
+    path.write_text(json.dumps({"waits": [rec]}))
     ak._process_waits(None)
     [(_, _, body)] = board.comments
-    assert "Resumed on the same PR because: Reviewer is waiting on owner/repo#7" in body
-    assert "github.com" not in body
-    assert board.assigned == [("card-1", "coding", None, "scheduled"), ("card-1", None, "coding", "scheduled")]
-    assert board.tasks["card-1"].status == "ready"
+    assert "Resumed on the same PR" not in body
+    assert board.assigned == []
+    assert board.tasks["card-1"].status == "ready" and board.tasks["card-1"].assignee == "coding"
+    assert json.loads(path.read_text())["waits"] == []
+
+
+def test_wait_schema_offers_no_handoff():
+    assert not hasattr(ak, "_hand_back")
+    assert "handoff_reason" not in json.dumps(ak.SCHEMA)
 
 
 def _spend_budget(board, n=None):
@@ -312,18 +323,4 @@ def test_release_over_budget_leaves_the_card_blocked_with_a_comment(monkeypatch,
     assert body.startswith(ak.BUDGET_PREFIX) and "CI finished: GREEN" in body and "Then: Continue" in body
     assert board.tasks["card-1"].status == "blocked"
     assert board.blocked == [("card-1", "needs_input", "advanced-kanban respawn budget spent")]
-    assert json.loads(path.read_text())["waits"] == []
-
-
-def test_release_still_happens_when_the_handoff_fails(monkeypatch, tmp_path):
-    board = FakeBoard()
-
-    def refuse(conn, task_id, profile):
-        raise RuntimeError("cannot reassign")
-
-    board.assign_task = refuse
-    result, path = _review_wait(monkeypatch, tmp_path, board, handoff_reason="reviewer waiting")
-    assert result["ok"]
-    ak._process_waits(None)
-    assert board.tasks["card-1"].status == "ready"
     assert json.loads(path.read_text())["waits"] == []

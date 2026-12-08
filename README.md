@@ -54,7 +54,7 @@ The four entries have been [submitted to the Hermes plugin catalog](https://gith
 
 ## Before enabling
 
-These plugins do not patch Hermes core, but some use private Hermes APIs or on-disk formats that may change. They can run commands or send messages in the circumstances described in their individual READMEs. In particular, read the disclosures and publishing settings before enabling Skill Review, and review Clarify's runbook commands and Cron's optional delivery settings. Advanced Cron can use Advanced Clarify for buttons; the other plugins are independently selectable.
+These plugins do not patch Hermes core, but some use private Hermes APIs or on-disk formats that may change. They can run commands or send messages in the circumstances described in their individual READMEs. In particular, read the disclosures and publishing settings before enabling Skill Review, and review Clarify's `checks` commands (set only in config) and Cron's optional delivery settings. Advanced Cron can use Advanced Clarify for buttons; the other plugins are independently selectable.
 
 ## License
 
