@@ -36,6 +36,14 @@ GITHUB_POLL_S = 120          # per gate; time gates are checked every tick
 BOARD_MIN_INTERVAL_S = 30    # per board
 NO_CHECKS_GRACE_S = 20 * 60  # CI gate with no checks at all after this long completes as "no checks"
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+# A worker's time wait on its own card shorter than this is a self-requeue: the card comes back in
+# a fresh session that rereads the whole card (1-2M tokens). 2026-12-07: t_c8fc4837 requeued itself
+# 28 times in 2 h with +0m waits after ~3 min of work each; 40 such requeues across 9 cards that week.
+SHORT_WAIT_S = 10 * 60
+MIN_RUN_BEFORE_REQUEUE_S = 20 * 60   # the current run must have worked this long first
+MAX_SHORT_REQUEUES = 2               # per card within REQUEUE_WINDOW_S
+REQUEUE_WINDOW_S = 3 * 3600
+_UNTIL_RE = re.compile(r"advanced-kanban wait: until (\S+?)Z")
 
 _last_board_run: dict[str, float] = {}
 _last_gate_poll: dict[str, float] = {}
@@ -227,6 +235,33 @@ def _build_spec(args: dict) -> dict:
     return spec
 
 
+def _short_requeue_refusal(conn, task, spec: dict) -> Optional[str]:
+    """Why a worker's short time wait on its own card is refused, or None when it is allowed."""
+    if spec["kind"] != "time" or spec["until"] - spec["created"] >= SHORT_WAIT_S:
+        return None
+    now = spec["created"]
+    started = None
+    if getattr(task, "current_run_id", None):
+        row = conn.execute("SELECT started_at FROM task_runs WHERE id = ?", (task.current_run_id,)).fetchone()
+        started = row[0] if row else None
+    if started and now - int(started) < MIN_RUN_BEFORE_REQUEUE_S:
+        return (f"refused: this run has worked {(now - int(started)) // 60} min. A short time wait on your own "
+                "card restarts it in a fresh session and wastes tokens. Keep working in this session; requeue "
+                f"only after {MIN_RUN_BEFORE_REQUEUE_S // 60} min of run time.")
+    recent = 0
+    for created, payload in conn.execute(
+            "SELECT created_at, payload FROM task_events WHERE task_id = ? AND kind = 'scheduled' "
+            "AND created_at > ?", (task.id, now - REQUEUE_WINDOW_S)):
+        m = _UNTIL_RE.search(payload or "")
+        if m and _parse_when(m.group(1)) - int(created) < SHORT_WAIT_S:
+            recent += 1
+    if recent >= MAX_SHORT_REQUEUES:
+        return (f"refused: this card already requeued itself {recent} times in the last "
+                f"{REQUEUE_WINDOW_S // 3600} h. Keep working, complete it with what is done, or block it "
+                "needs_input with the one thing you need.")
+    return None
+
+
 def _wait_then(args: Any, **_: Any) -> str:
     try:
         args = args if isinstance(args, dict) else json.loads(args or "{}")
@@ -244,6 +279,9 @@ def _wait_then(args: Any, **_: Any) -> str:
                 raise ValueError(f"current card {task_id} not found on this board")
             if orig and orig.status not in ("ready", "running"):
                 raise ValueError(f"current card {task_id} must be ready or running, not {orig.status}")
+            refusal = _short_requeue_refusal(conn, orig, spec) if orig else None
+            if refusal:
+                raise ValueError(refusal)
             assignee = (args.get("assignee") or (orig.assignee if orig else "") or "").strip()
             if not assignee:
                 raise ValueError("assignee is required outside a Kanban worker")

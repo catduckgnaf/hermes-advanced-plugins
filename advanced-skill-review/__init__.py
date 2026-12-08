@@ -49,7 +49,11 @@ DEFAULTS = {"kanban_card": True, "telegram_message": True, "telegram_target": ""
             # Re-evaluate old, stale or overlapping proposals before /skill-review asks about them.
             "evaluate_first": False, "evaluate_after_hours": 24,
             # Telegram user ids allowed to run /skill-review from a chat (the local CLI and TUI always may).
-            "owner_ids": []}
+            "owner_ids": [],
+            # New review and revision batches wait in Scheduled and open once a day at this hour
+            # (America/New_York); -1 (default) opens them immediately. Without it a new batch opens
+            # every time one finishes, and each batch is a fresh worker session.
+            "batch_open_hour": -1}
 REVISION_HOLD_DAYS = 7  # a proposal sent back for revision stays out of /skill-review this long
 MAX_TELEGRAM_TRIES = 5
 PAST = {"approve": "approved", "reject": "rejected"}
@@ -325,6 +329,31 @@ def _on_tool_result(tool_name: str = "", result: Any = None, **_: Any) -> Option
 
 # --------------------------------------------------------------------------- discovery (gateway)
 
+def _batch_open_at(now: float) -> Optional[int]:
+    """Epoch of today's batch open time (ET), or None when daily batching is off."""
+    hour = int(_setting("batch_open_hour"))
+    if hour < 0:
+        return None
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    local = datetime.fromtimestamp(now, ZoneInfo("America/New_York"))
+    return int(local.replace(hour=hour, minute=0, second=0, microsecond=0).timestamp())
+
+
+def _batch_hold(now: Optional[float] = None) -> Optional[str]:
+    if _batch_open_at(now or time.time()) is None:
+        return None
+    return f"advanced-skill-review: daily batch, opens at {int(_setting('batch_open_hour')):02d}:00 ET"
+
+
+def _release_batches(board: str, now: float) -> None:
+    opens = _batch_open_at(now)
+    if opens is not None and now >= opens:
+        released = actions.release_held_batches(board=board, opened_before=opens)
+        if released:
+            log.info("opened daily skill batches: %s", ", ".join(released))
+
+
 def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
     """Announce new proposals once and close cards of resolved ones. Safe from several processes."""
     root = root or store.root_home()
@@ -332,6 +361,10 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
     channels, wait = _channels(), float(_setting("explain_wait_minutes")) * 60
     board, assignee = _setting("board") or "default", _setting("card_assignee") or None
     reviewer, review_wait = _reviewer(), float(_setting("review_wait_hours")) * 3600
+    try:
+        _release_batches(board, now)
+    except Exception as exc:
+        log.warning("could not open held skill batches: %s", exc)
     retire, revise, answered, withdraw = [], [], [], []
     with store.locked_state(root, wait=False) as state:
         entries = state["proposals"]
@@ -378,7 +411,7 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
                     try:
                         ent["review_card"] = actions.review_card(
                             rec["_key"], reviewer, f"Review skill proposal: {rec['_profile']}/{store.skill_names(rec)}",
-                            _review_brief(rec, exp, reviewer), board=board)
+                            _review_brief(rec, exp, reviewer), board=board, hold=_batch_hold(now))
                         ent["review_board"] = board
                     except Exception as exc:
                         log.warning("review card for %s failed: %s", rec["_key"], exc)
@@ -714,7 +747,8 @@ def _request_revision(root: Path, rec: dict, option: str, stale: bool = False) -
                 f"skill_proposal_explain for the new id with supersedes={pid}; the original is then "
                 f"rejected automatically. " + RETIRE_HOW.format(pid=pid))
         title = f"Revise skill proposal: {store.skill_names(rec)}"
-    card = actions.revision_card(rec["_key"], rec["_profile"], title, body, board=_setting("board") or "default")
+    card = actions.revision_card(rec["_key"], rec["_profile"], title, body, board=_setting("board") or "default",
+                                 hold=_batch_hold())
     with store.locked_state(root) as state:
         state["proposals"].setdefault(rec["_key"], {"first_seen": int(time.time()), "home": rec["_home"]})[
             "revision"] = {"option": option, "card": card, "stale": stale, "at": int(time.time())}
@@ -913,7 +947,8 @@ def _evaluate(root: Path, recs: list[dict]) -> list[str]:
         try:
             card = actions.review_card(rec["_key"], reviewer,
                                        f"Re-evaluate skill proposal: {rec['_profile']}/{store.skill_names(rec)}",
-                                       _evaluate_brief(rec, reasons, peers, reviewer, rnd), board=board, round_=rnd)
+                                       _evaluate_brief(rec, reasons, peers, reviewer, rnd), board=board, round_=rnd,
+                                       hold=_batch_hold())
         except Exception as exc:
             report.append(f"{rec['id']}: could not open the re-evaluation card: {exc}")
             continue
