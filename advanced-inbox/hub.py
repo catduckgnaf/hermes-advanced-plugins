@@ -1,0 +1,193 @@
+"""The Advanced Inbox hub: notices from this plugin's store and questions from Advanced Clarify, as one list.
+
+Everything the page does goes through here: ``items`` (what to show, by section, with counts), ``act`` (one
+item: answer, snooze, revise, clear, read, unread) and ``bulk`` (mark a section read, clear its read notices).
+Questions are answered only through Advanced Clarify's seam (``inbox_questions`` / ``inbox_answer`` /
+``inbox_mark``), which is the same code as a Telegram tap; without Clarify the Inbox shows notices only.
+"""
+from __future__ import annotations
+
+import importlib.util
+import logging
+import sys
+import threading
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from . import core
+
+log = logging.getLogger("advanced-inbox")
+CLARIFY = "advanced-clarify"
+_STANDALONE = "advanced_inbox_clarify_seam"
+_lock = threading.Lock()
+WAITING = ("open", "snoozed")
+
+
+class _ClarifySettings:
+    """Advanced Clarify's plugin settings for a copy this process loaded itself (same keys as ctx.get_config)."""
+
+    def get_config(self, key: str, default: Any = None) -> Any:
+        try:
+            from hermes_cli.config import load_config_readonly
+            entry = ((load_config_readonly() or {}).get("plugins") or {}).get("entries", {}).get(CLARIFY) or {}
+        except Exception:
+            return default
+        settings = entry.get("settings") if isinstance(entry.get("settings"), dict) else {}
+        return settings.get(key, default)
+
+
+def _clarify_dirs() -> list[Path]:
+    try:
+        from hermes_constants import get_default_hermes_root, get_hermes_home
+        homes = [Path(get_hermes_home()), Path(get_default_hermes_root())]
+    except Exception:
+        homes = [core.root_home()]
+    return [h / "plugins" / CLARIFY for h in dict.fromkeys(homes)]
+
+
+def find_clarify() -> Optional[Any]:
+    """Advanced Clarify's module with the Inbox seam: the live one (registered, so its settings and gateway
+    loop are known), else a copy loaded from the installed package with settings read from config. None when
+    Clarify is not installed or has no seam."""
+    dirs = {d.resolve() for d in _clarify_dirs() if d.is_dir()}
+    for mod in list(sys.modules.values()):
+        if getattr(mod, "INBOX_SEAM", None) and getattr(mod, "_S", {}).get("ctx") is not None:
+            try:
+                if Path(mod.__file__).resolve().parent in dirs:
+                    return mod
+            except (TypeError, OSError, AttributeError):
+                continue
+    with _lock:
+        mod = sys.modules.get(_STANDALONE)
+        if mod is None:
+            init = next((d / "__init__.py" for d in _clarify_dirs() if (d / "__init__.py").is_file()), None)
+            if init is None:
+                return None
+            spec = importlib.util.spec_from_file_location(_STANDALONE, init, submodule_search_locations=[str(init.parent)])
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[_STANDALONE] = mod
+            try:
+                spec.loader.exec_module(mod)
+            except Exception as exc:
+                sys.modules.pop(_STANDALONE, None)
+                log.warning("could not load Advanced Clarify for the Inbox: %s", exc)
+                return None
+            mod._S["ctx"] = _ClarifySettings()
+        return mod if getattr(mod, "INBOX_SEAM", None) else None
+
+
+class Hub:
+    """One request's view of the Inbox. ``clarify`` is the seam module (``find_clarify`` by default)."""
+
+    def __init__(self, store_path: Optional[Path] = None, clarify: Optional[Callable[[], Any]] = None,
+                 broadcast: Optional[Callable[[], None]] = None):
+        self.store_path = store_path
+        self.clarify = (clarify or find_clarify)()
+        self.broadcast = broadcast or _broadcast
+
+    # ------------------------------------------------------------------ reading
+
+    def _notice(self, row: dict) -> dict:
+        return {"key": row["key"], "type": "notice", "section": row["section"], "level": row["level"],
+                "state": "notice", "count": row["count"], "title": row["title"] or row["text"] or row["key"],
+                "text": row["text"] if row["text"] != row["title"] else "", "profile": row["profile"] or "",
+                "source": row["source"] or "", "task": row["task"] or "", "board": row["board"] or "",
+                "first_seen": row["first_seen"], "last_seen": row["last_seen"], "needs_you": False,
+                "read": row["read_at"] is not None, "cleared": row["cleared_at"] is not None}
+
+    def _questions(self, everything: bool) -> dict:
+        if self.clarify is None:
+            return {"items": [], "spooled": 0, "delivering": False, "telegram": True}
+        try:
+            return self.clarify.inbox_questions(everything)
+        except Exception as exc:
+            log.warning("Advanced Clarify questions unavailable: %s", exc)
+            return {"items": [], "spooled": 0, "delivering": False, "telegram": True, "error": str(exc)}
+
+    def items(self, view: str = "waiting", seen: bool = False) -> dict:
+        """Newest first, open questions on top. ``waiting``: open and snoozed questions and notices not
+        cleared; ``all``: everything kept. ``sections`` counts what waits, what is unread and what needs the
+        owner per section; ``tasks`` are Kanban cards whose worker waits on an open question. ``seen`` records
+        that a Desktop window opened the Inbox (route ``auto`` then sends notices here)."""
+        everything = view == "all"
+        with core.Store(self.store_path) as st:
+            if seen:
+                st.touch()
+            notices = [self._notice(r) for r in st.notices(cleared=everything)]
+            waiting_notices = notices if not everything else [self._notice(r) for r in st.notices()]
+        q = self._questions(everything)
+        questions = q.get("items") or []
+        waiting_q = questions if not everything else (self._questions(False).get("items") or [])
+
+        def order(i: dict) -> tuple:
+            return (0 if i.get("state") == "open" else 1 if i.get("state") == "snoozed" else 2, -(i.get("last_seen") or 0))
+
+        items = sorted(questions + notices, key=order)
+        sections = {s: {"label": label, "waiting": 0, "unread": 0, "needs_you": 0} for s, label in core.SECTIONS.items()}
+        for i in waiting_q + waiting_notices:
+            i.setdefault("section_label", core.SECTIONS.get(i["section"], i["section"]))
+            c = sections.setdefault(i["section"], {"label": i["section"], "waiting": 0, "unread": 0, "needs_you": 0})
+            c["waiting"] += 1
+            c["unread"] += not i["read"]
+            c["needs_you"] += bool(i["needs_you"])
+        for i in items:
+            i["section_label"] = core.SECTIONS.get(i["section"], i["section"])
+        return {"items": items, "sections": sections,
+                "unread": sum(c["unread"] for c in sections.values()),
+                "needs_you": sum(c["needs_you"] for c in sections.values()),
+                "tasks": sorted({i["task"] for i in waiting_q if i.get("task") and i.get("needs_you")}),
+                "clarify": self.clarify is not None, "spooled": q.get("spooled", 0),
+                "delivering": q.get("delivering", False), "telegram": q.get("telegram", True)}
+
+    # ------------------------------------------------------------------ acting
+
+    def act(self, key: str, action: str, count: Optional[int] = None, text: Optional[str] = None) -> dict:
+        """A notice: ``read``, ``unread`` or ``clear``. Anything else is a question for Advanced Clarify."""
+        with core.Store(self.store_path) as st:
+            row = st.get(str(key or ""))
+            if row is not None:
+                if action == "read":
+                    ok, said = st.mark_read([row["key"]]) > 0, "Marked read."
+                elif action == "unread":
+                    ok, said = st.mark_read([row["key"]], read=False) > 0, "Marked unread."
+                elif action == "clear":
+                    ok, said = st.clear([row["key"]]) > 0, "Cleared."
+                else:
+                    return {"ok": False, "message": "A notice has nothing to answer."}
+                item = self._notice(st.get(row["key"]))
+                if ok:
+                    self.broadcast()
+                return {"ok": ok, "message": said, "item": item}
+        if self.clarify is None:
+            return {"ok": False, "message": "Already handled or expired."}
+        return self.clarify.inbox_answer(key, action, count=count, text=text)
+
+    def bulk(self, action: str, section: Optional[str] = None) -> dict:
+        """``read``: mark everything waiting in ``section`` (or everywhere) read, questions included.
+        ``clear``: clear the notices there that are already read. Questions are never answered in bulk."""
+        if action not in ("read", "clear") or (section is not None and section not in core.SECTIONS):
+            return {"ok": False, "message": "Unknown action or section."}
+        n = 0
+        with core.Store(self.store_path) as st:
+            rows = [r for r in st.notices() if section is None or r["section"] == section]
+            if action == "read":
+                n += st.mark_read([r["key"] for r in rows])
+            else:
+                n += st.clear([r["key"] for r in rows if r["read_at"]])
+        if action == "read" and self.clarify is not None:
+            questions = [i for i in self._questions(False).get("items") or []
+                         if section is None or i["section"] == section]
+            n += self.clarify.inbox_mark([i["key"] for i in questions if not i["read"]])
+        if n:
+            self.broadcast()
+        said = f"Marked {n} read." if action == "read" else f"Cleared {n} read notice{'s' if n != 1 else ''}."
+        return {"ok": n > 0, "message": said, "changed": n}
+
+
+def _broadcast() -> None:
+    """``plugin.advanced-inbox.inbox.changed`` to connected Desktop windows; the page also polls."""
+    try:
+        from hermes_cli.plugin_events import broadcast_plugin_event
+        broadcast_plugin_event(core.PLUGIN, "inbox.changed", {})
+    except Exception:
+        pass

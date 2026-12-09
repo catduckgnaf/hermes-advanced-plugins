@@ -2,7 +2,7 @@
 """Post to the Advanced Inbox without starting Hermes: ``notify`` and ``inbox-active``.
 
 Stdlib only, no Hermes imports. It loads this plugin's ``core.py`` from its own directory, so host scripts
-and the other advanced plugins post exactly what ``hermes inbox notify`` posts:
+and the other advanced plugins post exactly what ``hermes advanced-inbox notify`` posts:
 
     python3 ~/.hermes/plugins/advanced-inbox/inbox_spool.py notify --route auto --section alerts \\
         --level warning --key backup:nightly --title "Backup failed" "checksum mismatch"
@@ -34,7 +34,7 @@ def _core():
 
 
 def add_notify_arguments(n: argparse.ArgumentParser) -> None:
-    """Shared with ``hermes inbox notify``."""
+    """Shared with ``hermes advanced-inbox notify``."""
     n.add_argument("--route", default="auto", choices=("auto", "inbox", "telegram", "both"),
                    help="auto: the Inbox while a Desktop window uses it, else Telegram")
     n.add_argument("--section", default="alerts", help="clarify, skill-review, cron, kanban or alerts")
