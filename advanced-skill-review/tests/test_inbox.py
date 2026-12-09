@@ -21,7 +21,10 @@ def stage_skill(monkeypatch, home, name):
 
 def stage_memory(monkeypatch, home, content, target="memory"):
     """A staged memory write exactly as core records it (memory.write_approval)."""
-    from approval import write_approval as wa
+    try:
+        from approval import write_approval as wa  # Hermes 1.0
+    except ImportError:
+        from tools import write_approval as wa  # Hermes 0.23
     old = os.environ["HERMES_HOME"]
     monkeypatch.setenv("HERMES_HOME", str(home))
     try:
