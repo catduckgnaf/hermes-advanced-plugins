@@ -109,8 +109,12 @@ def test_items_do_not_leak_telegram_internals(env):
 # ------------------------------------------------------------------ dashboard/plugin_api.py
 
 def _api():
-    spec = importlib.util.spec_from_file_location("acl_plugin_api_under_test", ROOT / "dashboard" / "plugin_api.py")
+    """Load plugin_api.py as Hermes does: registered in sys.modules while it runs, so FastAPI resolves its
+    string annotations by module name (``hermes_cli.plugin_isolation.import_user_code``)."""
+    name = "hermes_dashboard_plugin_advanced-clarify"
+    spec = importlib.util.spec_from_file_location(name, ROOT / "dashboard" / "plugin_api.py")
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
 
