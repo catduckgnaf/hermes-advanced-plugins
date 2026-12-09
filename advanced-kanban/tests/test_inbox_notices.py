@@ -1,13 +1,27 @@
 """Wait outcomes as notices in the Advanced Clarify Inbox, through the real clarify_spool.py."""
 from __future__ import annotations
 
+import importlib.util
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from test_wait_in_place import FakeBoard, _spend_budget, ak, make_wait
+
+def _load_sibling(name: str, filename: str):
+    """The wait tests' fake board, loaded by path: CI runs pytest from the repo root in importlib mode."""
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(filename))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules[name]
+
+
+_waits = _load_sibling("advanced_kanban_wait_in_place_helpers", "test_wait_in_place.py")
+FakeBoard, _spend_budget, ak, make_wait = _waits.FakeBoard, _waits._spend_budget, _waits.ak, _waits.make_wait
 
 SPOOL = Path(__file__).resolve().parents[2] / "advanced-clarify" / "clarify_spool.py"
 
