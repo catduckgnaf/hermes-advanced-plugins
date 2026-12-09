@@ -44,6 +44,8 @@ A routine can fail in a profile whose bot chat I don't regularly open. For examp
 
 On Hermes 1.0 I wanted all of this off Telegram: one page in the Desktop app where I can answer a question, approve a skill or memory proposal, or read and clear a notice.
 
+![Advanced Inbox](advanced-inbox/assets/advanced-inbox-all.png)
+
 [Advanced Inbox](advanced-inbox/) is that page, with a section per plugin plus one for alerts from my own scripts and watchdogs. Questions are answered through Advanced Clarify's own code, so the result is the same as a Telegram tap. Each plugin's notices go there while I use the Inbox and to Telegram otherwise (`notices: auto`), so nothing is lost on an install without the Desktop app. Hermes' own Inbox, the results of finished scheduled jobs, stays a separate page.
 
 ## Install and updates

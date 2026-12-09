@@ -6,6 +6,12 @@ Part of [Advanced plugins by catduckgnaf](../README.md).
 
 One page in Hermes Desktop for everything the advanced plugins used to send to Telegram, and a place to act on it, not just read it. It sits right under Kanban in the sidebar as **Advanced Inbox** (route `/advanced-inbox`). Hermes' own **Inbox**, the results of finished scheduled jobs, is a separate page.
 
+![Advanced Inbox, all sections](assets/advanced-inbox-all.png)
+
+![Advanced Inbox, Skills & memory](assets/advanced-inbox-skills.png)
+
+*Sample data.*
+
 ## How it works
 
 - **Sections.** One per source, each with its unread count: **Questions** ([Advanced Clarify](../advanced-clarify/)), **Skills & memory** ([Advanced Skill Review](../advanced-skill-review/)), **Cron** ([Advanced Cron](../advanced-cron/)), **Kanban** ([Advanced Kanban](../advanced-kanban/)) and **Alerts** (host scripts and watchdogs). **Waiting** shows what still needs you or is unread; **All** adds the rest.
@@ -20,7 +26,7 @@ One page in Hermes Desktop for everything the advanced plugins used to send to T
 hermes plugins install catduckgnaf/hermes-advanced-plugins#advanced-inbox --enable
 ```
 
-Enable it in the profile that runs the gateway and restart the gateway once: the backend (`dashboard/plugin_api.py`) mounts at start-up. The page is the package's `desktop/plugin.js`. With Desktop on the same machine, the app copies it from the installed package; with Desktop connected to a remote host, install the Desktop half on the machine running the app (**Hermes Market → Plugins → Install from Git**, this repository, Desktop target checked). Like every unified package, the Desktop half ships switched off: turn on **Advanced Inbox** under Plugins. Needs Hermes Agent and Hermes Desktop 1.0 or newer.
+Enable it in the profile that runs the gateway and restart the gateway once: the backend (`dashboard/plugin_api.py`) mounts at start-up. On Hermes 1.0 a gateway serving several profiles loads a profile's dashboard plugins from that profile's own `plugins.enabled`, so install and enable it in every profile you point Desktop at as well (`hermes -p <profile> plugins install 'catduckgnaf/hermes-advanced-plugins#advanced-inbox' --enable`, or link the root copy into the profile's `plugins/` and `hermes -p <profile> plugins enable advanced-inbox`). Every profile shows the same Inbox; a profile sharing the root Clarify inbox (`shared_inbox: true`) reads Clarify's settings from the root config. The page is the package's `desktop/plugin.js`. With Desktop on the same machine, the app copies it from the installed package; with Desktop connected to a remote host, install the Desktop half on the machine running the app (**Hermes Market → Plugins → Install from Git**, this repository, Desktop target checked). Like every unified package, the Desktop half ships switched off: turn on **Advanced Inbox** under Plugins. Needs Hermes Agent and Hermes Desktop 1.0 or newer.
 
 ## Post a notice
 
