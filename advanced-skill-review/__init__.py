@@ -33,7 +33,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
-from . import actions, asker, freshness, publish, store
+from . import actions, asker, freshness, memory, publish, store
 
 log = logging.getLogger("advanced-skill-review")
 
@@ -57,7 +57,14 @@ DEFAULTS = {"kanban_card": True, "telegram_message": True, "telegram_target": ""
             "owner_ids": [],
             # Review and revision batches wait in Scheduled and open once a day at this hour (America/New_York;
             # -1 = no fixed hour), and at most max_batches_per_day new batches per title open in 24 h (0 = no cap).
-            "batch_open_hour": 3, "max_batches_per_day": 1}
+            "batch_open_hour": 3, "max_batches_per_day": 1,
+            # Advanced Inbox (Hermes Desktop): each pending skill and memory proposal as an inbox-only
+            # question there (never a Telegram message; the digest stays the Telegram prompt). auto = while a
+            # Desktop window reads the Inbox; on; off.
+            "inbox": "auto",
+            # Where failure and publish notices go: auto (the Inbox while it is read, else the digest), inbox,
+            # telegram (the digest, as before 1.5.5) or both.
+            "notices": "auto"}
 REVISION_HOLD_DAYS = 7  # a proposal sent back for revision stays out of /skill-review this long
 ROUND_WINDOW_DAYS = 7  # automatic revision rounds per skill are counted over this window
 PAST = {"approve": "approved", "reject": "rejected", "revise": "sent back"}
@@ -567,6 +574,11 @@ def _apply_answer(root: Path, rec: dict, picked: str, options: dict) -> None:
 
 def _close(ent: dict, result: str, now: float, *, close_review: bool = True) -> None:
     ent["resolved"] = int(now)
+    if ent.get("inbox_key") and not ent.get("inbox_done"):  # decided another way: the Inbox question goes
+        try:
+            asker.clear(store.root_home(), ent["inbox_key"])
+        except Exception as exc:
+            log.warning("could not clear %s: %s", ent["inbox_key"], exc)
     if ent.get("ask_key"):  # take the buttons off a pre-1.5.2 Telegram question
         try:
             asker.clear(store.root_home(), ent["ask_key"])
@@ -601,12 +613,127 @@ def _on_tick(dry_run: bool = False, **_: Any) -> None:
         except Exception as exc:
             log.warning("scan failed: %s", exc)
         try:
+            inbox_pass()
+        except BlockingIOError:
+            pass
+        except Exception as exc:
+            log.warning("inbox pass failed: %s", exc)
+        try:
             _publish_now()
         finally:
             with _lock:
                 _busy = False
 
     threading.Thread(target=run, name="advanced-skill-review", daemon=True).start()
+
+
+# --------------------------------------------------------------------------- the Advanced Inbox
+
+INBOX_OPTIONS = ("Approve", "Reject")
+
+
+def _inbox_on(root: Path) -> bool:
+    mode = str(_setting("inbox")).strip().lower()
+    if mode in ("off", "false", "0", "no"):
+        return False
+    return True if mode in ("on", "true", "1", "yes") else asker.inbox_active(root)
+
+
+def inbox_pass(root: Optional[Path] = None, now: Optional[float] = None) -> None:
+    """Pending skill and memory proposals as inbox-only questions in the Advanced Inbox (Hermes
+    Desktop), answered there with Approve, Reject or (skills) Send back to improve, or a typed Revise. The
+    answer is applied on the next pass exactly as /skill-review or /memory would. Never a Telegram message:
+    the daily digest stays the one Telegram prompt. A proposal decided any other way loses its question."""
+    root = root or store.root_home()
+    now = now or time.time()
+    on = _inbox_on(root)
+    profile, everyone = _caller_profile(), bool(_setting("all_profiles"))
+    asks, reads, clears = [], [], []
+    with store.locked_state(root, wait=False) as state:
+        entries, held = state["proposals"], _held_keys(state, root, now)
+        for rec in _proposals(root):
+            ent = entries.get(rec["_key"])
+            if ent is None or ent.get("resolved") or ent.get("decision") or ent.get("apply_failure"):
+                continue
+            if ent.get("inbox_key"):
+                if not ent.get("inbox_done"):
+                    reads.append(("skill", rec, ent["inbox_key"]))
+            elif on and rec["_key"] not in held:
+                ent["inbox_key"] = f"skill-review:{rec['_profile']}:{rec['id']}:inbox"
+                asks.append(("skill", rec, ent["inbox_key"]))
+        mem, live = state.setdefault("memory", {}), set()
+        for rec in memory.pending(root, profile=profile, all_profiles=everyone):
+            live.add(rec["_key"])
+            ent = mem.get(rec["_key"])
+            if ent and not ent.get("done"):
+                reads.append(("memory", rec, ent["inbox_key"]))
+            elif ent is None and on:
+                mem[rec["_key"]] = {"inbox_key": memory.inbox_key(rec), "asked": int(now), "home": rec["_home"]}
+                asks.append(("memory", rec, memory.inbox_key(rec)))
+        for key in [k for k in mem if k not in live]:  # decided elsewhere (/memory) or applied
+            if not mem[key].get("done"):
+                clears.append(mem[key]["inbox_key"])
+            del mem[key]
+    for kind, rec, key in asks:
+        if kind == "skill":
+            title = f"Skill: {store.skill_names(rec)} ({rec['_profile']})"
+            text = store.describe(rec, store.load_explanation(root, rec["_key"]))
+            options = INBOX_OPTIONS + (SEND_BACK,)
+        else:
+            title, text = memory.describe(rec)
+            options = INBOX_OPTIONS
+        ok, out = asker.ask(root, key, title=title, text=text, options=list(options), inbox_only=True,
+                            profile=rec["_profile"])
+        if not ok:
+            log.warning("inbox ask %s failed: %s", key, out[:200])
+    for kind, rec, key in reads:
+        picked = asker.answer(root, key)
+        if picked:
+            (_inbox_skill_answer if kind == "skill" else _inbox_memory_answer)(root, rec, key, picked)
+    for key in clears:
+        try:
+            asker.clear(root, key)
+        except Exception as exc:
+            log.warning("could not clear %s: %s", key, exc)
+
+
+def _inbox_skill_answer(root: Path, rec: dict, key: str, picked: str) -> None:
+    with store.locked_state(root) as state:
+        ent = state["proposals"].get(rec["_key"]) or {}
+        if ent.get("inbox_done") or ent.get("resolved"):
+            return
+        ent["inbox_done"] = picked
+    store.log_event(root, key=rec["_key"], inbox_answer=picked[:200])
+    if picked == SEND_BACK:
+        _request_revision(root, rec, "Bring it up to date with the live skill and improve it, or retire it.")
+    else:
+        _apply_answer(root, rec, picked, {"Approve": "approve", "Reject": "reject"})
+
+
+def _inbox_memory_answer(root: Path, rec: dict, key: str, picked: str) -> None:
+    if picked.startswith("revise:"):
+        # A memory write is approved or rejected as staged; ask again rather than lose the proposal.
+        _tell_owner(root, f"Memory proposals cannot be revised, only approved or rejected: {rec['_key']}. "
+                    f"Asked again in the Inbox.", level="info")
+        asker.clear(root, key)
+        with store.locked_state(root) as state:
+            state.setdefault("memory", {}).pop(rec["_key"], None)
+        return
+    action = {"Approve": "approve", "Reject": "reject"}.get(picked)
+    if action is None:
+        return
+    with store.locked_state(root) as state:
+        ent = state.setdefault("memory", {}).get(rec["_key"]) or {}
+        if ent.get("done"):
+            return
+        ent["done"] = picked
+    try:
+        ok, out = memory.decide(Path(rec["_home"]), action, rec["id"])
+    except Exception as exc:
+        ok, out = False, f"{type(exc).__name__}: {exc}"
+    store.log_event(root, key=f"memory:{rec['_key']}", decision=action, ok=ok, output=out[:500])
+    if not ok:
+        _tell_owner(root, f"Memory {action} failed for {rec['_key']}: {' '.join(out.split())[:300]}", level="error")
 
 
 # --------------------------------------------------------------------------- publishing
@@ -630,9 +757,10 @@ def _publish_now(root: Optional[Path] = None) -> list[str]:
         return []
     for text in messages:
         store.log_event(root, publish=text)
-    if messages and _publish_notices():
+    digest = [t for t in messages if _notice(root, t, level="success" if t.lower().startswith("published") else "warning")]
+    if digest and _publish_notices():
         with store.locked_state(root) as state:
-            state.setdefault("notices", []).extend(messages)
+            state.setdefault("notices", []).extend(digest)
     return messages
 
 
@@ -651,11 +779,24 @@ def _applying(root: Path) -> set[str]:
                 if not e.get("resolved") and now - (e.get("applying") or 0) < APPLYING_TTL}
 
 
-def _tell_owner(root: Path, text: str) -> None:
-    """Never a message of its own: logged, and listed in the next daily digest."""
+def _tell_owner(root: Path, text: str, level: str = "warning") -> None:
+    """Never a Telegram message of its own: logged, then an Inbox notice or a line in the next daily digest,
+    as the ``notices`` setting routes it."""
     store.log_event(root, notice=text[:300])
-    with store.locked_state(root) as state:
-        state.setdefault("notices", []).append(text[:300])
+    if _notice(root, text, level=level):
+        with store.locked_state(root) as state:
+            state.setdefault("notices", []).append(text[:300])
+
+
+def _notice(root: Path, text: str, *, level: str = "info", key: str = "") -> bool:
+    """Post ``text`` to the Advanced Inbox under ``notices``. True when the digest should still carry
+    it (routed to Telegram, or Advanced Clarify is not installed). Never raises."""
+    try:
+        return bool(asker.notify(root, text.split("\n", 1)[0][:120], text[:2000], level=level, key=key,
+                                 route=str(_setting("notices"))))
+    except Exception as exc:
+        log.warning("inbox notice failed: %s", exc)
+        return True
 
 
 def _approve_failed(root: Path, rec: dict, out: str) -> None:
@@ -665,6 +806,9 @@ def _approve_failed(root: Path, rec: dict, out: str) -> None:
         ent = state["proposals"].setdefault(rec["_key"], {"first_seen": int(time.time()), "home": rec["_home"]})
         ent["apply_failure"] = {"reason": out[:1000], "at": int(time.time()), "content_hash": store.content_hash(rec)}
     store.log_event(root, key=rec["_key"], notice="approve failed", detail=out[:300])
+    _notice(root, f"Approve failed: {store.skill_names(rec)} ({rec['_profile']}, {rec['id']}). "
+            f"{' '.join(out.split())[:300]} Retry with /skill-review retry {rec['id']}.", level="error",
+            key=f"skill-review:failed:{rec['_profile']}:{rec['id']}")
 
 
 def _record_decision(state: dict, rec: dict, action: str, by: str, now: float) -> None:

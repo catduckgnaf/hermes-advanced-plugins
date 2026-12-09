@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -70,6 +71,7 @@ RL_BACKOFF_BASE_S = 3600
 RL_BACKOFF_MAX_S = 6 * 3600
 BACKOFF_REASON = "advanced-kanban backoff"
 
+_S: dict[str, Any] = {"ctx": None}
 _last_board_run: dict[str, float] = {}
 _last_gate_poll: dict[str, float] = {}
 _busy: set[str] = set()
@@ -441,6 +443,51 @@ def _no_pr_urls(text: str) -> str:
     return _PR_URL_RE.sub(lambda m: f"{m.group(1)}/{m.group(2)}#{m.group(3)}", str(text or ""))
 
 
+# --------------------------------------------------------------------------- Advanced Inbox notices
+
+def _inbox_spool() -> Optional[Path]:
+    """Advanced Inbox's stdlib ``inbox_spool.py`` (this home's plugins, else the root's), or None."""
+    try:
+        from hermes_constants import get_default_hermes_root, get_hermes_home
+        homes = [Path(get_hermes_home()), Path(get_default_hermes_root())]
+    except Exception:
+        homes = [Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")]
+    for home in dict.fromkeys(homes):
+        path = home / "plugins" / "advanced-inbox" / "inbox_spool.py"
+        if path.is_file():
+            return path
+    return None
+
+
+def _notices_setting() -> str:
+    ctx = _S["ctx"]
+    try:
+        value = ctx.get_config("notices", "auto") if ctx is not None else "auto"
+    except Exception:
+        value = "auto"
+    return str(value or "auto").strip().lower()
+
+
+def _inbox_notice(task, board: Optional[str], title: str, text: str, level: str) -> None:
+    """A wait outcome as a notice in the Advanced Inbox (Kanban section), when the owner uses the
+    Inbox (``notices: auto``) or always (``inbox``); ``off`` posts nothing. Never Telegram: Kanban waits
+    were never announced there. One notice per card: a later release updates it. Never raises."""
+    route = _notices_setting()
+    path = _inbox_spool() if route in ("auto", "inbox") else None
+    if path is None:
+        return
+    task_id = getattr(task, "id", None) or str(task)
+    label = getattr(task, "title", None) or task_id
+    args = [sys.executable, "-I", str(path), "notify", "--route", route, "--section", "kanban", "--level", level,
+            "--key", f"kanban:wait:{task_id}", "--card", task_id, "--title", f"{title}: {label}"[:120]]
+    if board:
+        args += ["--board", board]
+    try:
+        subprocess.run(args + ["--", text[:2000]], capture_output=True, text=True, timeout=30)
+    except Exception as exc:
+        log.debug("inbox notice for %s failed: %s", task_id, exc)
+
+
 def _park_over_budget(kb, conn, task_id: str, outcome: str, record: dict) -> None:
     """The wait resolved but the card has used its release budget: leave it blocked for a human."""
     body = (f"{BUDGET_PREFIX} released {MAX_RELEASES} times in {RELEASE_WINDOW_S // 3600} h, so this card "
@@ -562,6 +609,10 @@ def _process_waits(board: Optional[str]) -> None:
                     _park_over_budget(kb, conn, task_id, outcome, record)
                     _update_waits(lambda current: [w for w in current if w.get("task_id") != task_id])
                     _last_gate_poll.pop(poll_key, None)
+                    _inbox_notice(task, record.get("board"), "Card needs you",
+                                  f"Its wait resolved, but it already used {MAX_RELEASES} releases in "
+                                  f"{RELEASE_WINDOW_S // 3600} h, so it stays blocked. Unblock it to continue."
+                                  f"{chr(10) * 2}Wait outcome: {_no_pr_urls(outcome)}", "warning")
                     continue
                 else:
                     body = f"{RELEASE_PREFIX} {_no_pr_urls(outcome)}{chr(10) * 2}Then: {_no_pr_urls(record['then'])}"
@@ -571,6 +622,12 @@ def _process_waits(board: Optional[str]) -> None:
                     continue
                 _update_waits(lambda current: [w for w in current if w.get("task_id") != task_id])
                 _last_gate_poll.pop(poll_key, None)
+                if not record.get("backoff"):
+                    timed_out = outcome.startswith("TIMED OUT")
+                    _inbox_notice(task, record.get("board"), "Wait timed out" if timed_out else "Wait released",
+                                  f"{_no_pr_urls(outcome)}{chr(10) * 2}Back in Ready; the next worker continues "
+                                  "the card.",
+                                  "warning" if timed_out else "success")
             except Exception as exc:
                 log.warning("could not release scheduled card %s: %s", task_id, exc)
     finally:
@@ -661,6 +718,7 @@ def _visibility_gate() -> Any:
 
 
 def register(ctx: Any) -> None:
+    _S["ctx"] = ctx
     # Its own toolset: `hermes plugins disable` removes the plugin's toolset from every saved
     # platform_toolsets list, so registering into core's `kanban` would strip that core toolset fleet-wide.
     ctx.register_tool(name="kanban_wait_then", toolset=TOOLSET, schema=SCHEMA, handler=_wait_then,

@@ -67,7 +67,9 @@ def _run(root: Path, args: list[str], profile: str = "default") -> tuple[int, st
 
 
 def ask(root: Path, key: str, *, title: str, text: str = "", why: str = "", options: list[str] = (),
-        recommended: str = "", profile: str = "default") -> tuple[bool, str]:
+        recommended: str = "", profile: str = "default", inbox_only: bool = False) -> tuple[bool, str]:
+    """``inbox_only``: answered in the Desktop Inbox only, never a Telegram message (the digest stays the
+    one Telegram prompt)."""
     args = ["ask", "--key", key, "--title", title[:120]]
     if why:
         args += ["--why", why]
@@ -75,8 +77,46 @@ def ask(root: Path, key: str, *, title: str, text: str = "", why: str = "", opti
         args += ["--option", label]
     if recommended:
         args += ["--recommended", recommended]
-    code, out = _run(root, args + [text], profile)
+    if inbox_only:
+        args.append("--inbox-only")
+    code, out = _run(root, args + ["--", text], profile)
     return code == 0, out
+
+
+def inbox_script(root: Path) -> Optional[Path]:
+    """The installed Advanced Inbox ``inbox_spool.py`` (this profile's plugins, else the root's), or None."""
+    for base in dict.fromkeys((_home(root), Path(root))):
+        path = base / "plugins" / "advanced-inbox" / "inbox_spool.py"
+        if path.is_file():
+            return path
+    return None
+
+
+def _inbox(root: Path, args: list[str]) -> tuple[int, str]:
+    path = inbox_script(root)
+    if path is None:
+        return 2, "advanced-inbox is not installed"
+    run = subprocess.run([sys.executable, "-I", str(path), *args], capture_output=True, text=True, timeout=60,
+                         env={**os.environ, "HERMES_HOME": str(_home(root))})
+    return run.returncode, (run.stdout or "").strip() or (run.stderr or "").strip()
+
+
+def inbox_active(root: Path) -> bool:
+    """A Desktop window opened the Advanced Inbox lately. Proposals are asked there only when Advanced Clarify
+    (which answers them) is installed too."""
+    return script(root) is not None and inbox_script(root) is not None and _inbox(root, ["inbox-active"])[0] == 0
+
+
+def notify(root: Path, title: str, text: str = "", *, level: str = "info", key: str = "",
+           route: str = "auto") -> str:
+    """Post an Advanced Inbox notice in the Skills & memory section under the ``notices`` route. Returns what
+    is left for the caller: ``""`` (the Inbox has it) or ``"telegram"`` (put it in the digest as before)."""
+    args = ["notify", "--route", route, "--section", "skill-review", "--level", level, "--title", title[:120]]
+    if key:
+        args += ["--key", key]
+    code, out = _inbox(root, args + ["--", text or title])
+    last = out.strip().splitlines()[-1:] if code == 0 else []
+    return {"inbox": "", "inbox+telegram": "telegram"}.get(last[0] if last else "", "telegram")
 
 
 def answer(root: Path, key: str) -> Optional[str]:

@@ -36,14 +36,14 @@ log = logging.getLogger("advanced-cron")
 PLUGIN = "advanced-cron"
 DEFAULTS = {"notify": "auto", "telegram_target": "telegram", "bot_chat_output": "off",
             "redirect_to": "telegram", "poll_seconds": 60, "max_age_days": 14, "notify_recovered": True,
-            "halt_as_failure": True, "profiles": [], "owner_ids": []}
+            "halt_as_failure": True, "profiles": [], "owner_ids": [], "notices": "auto"}
 ANSWERS = {"Rerun": "rerun", "Fix": "fix"}
 CARD_ID = re.compile(r"\bt_[0-9a-f]{6,}\b")
 IDLE_CARD = ("todo", "triage", "ready", "blocked", "scheduled")
 COPY_CHARS = 3500
 KEEP_DONE_DAYS = 30
 
-_S: dict[str, Any] = {"ctx": None, "busy": False, "last": 0.0, "clarify": None}
+_S: dict[str, Any] = {"ctx": None, "busy": False, "last": 0.0, "clarify": None, "inbox": None}
 _lock = threading.Lock()
 
 
@@ -98,6 +98,22 @@ def use_clarify() -> bool:
     if not found:
         found = run("clarify", "--help", timeout=60)[0]
     _S["clarify"] = (found, time.monotonic())
+    return found
+
+
+def use_inbox() -> bool:
+    """Advanced Inbox is enabled here (it takes the notices); cached for 10 minutes."""
+    cached = _S["inbox"]
+    if cached is not None and time.monotonic() - cached[1] < 600:
+        return cached[0]
+    found = False
+    try:
+        found = bool(_S["ctx"].has_plugin("advanced-inbox"))
+    except Exception:
+        pass
+    if not found:
+        found = run("advanced-inbox", "--help", timeout=60)[0]
+    _S["inbox"] = (found, time.monotonic())
     return found
 
 
@@ -170,6 +186,23 @@ def _send(text: str, subject: Optional[str] = None) -> bool:
     return ok
 
 
+def _notice(title: str, text: str = "", *, level: str = "info", key: Optional[str] = None,
+            subject: Optional[str] = None, telegram: bool = True) -> None:
+    """An FYI line (recovered, Bot Chat copy, redirect): to the Advanced Inbox and/or Telegram, per the
+    ``notices`` setting (``auto`` = the Inbox while a Desktop window reads it, else Telegram). Without Advanced
+    Inbox it is a Telegram message, as before. ``telegram=False`` posts to the Inbox only (when the setting lets
+    the Inbox have it), for news Telegram already got another way."""
+    left = "telegram"
+    if use_inbox():
+        args = ["advanced-inbox", "notify", "--route", str(_setting("notices")), "--section", "cron", "--level", level]
+        args += (["--key", key] if key else []) + ["--title", core.short(title, 120), "--", text or title]
+        ok, out = run(*args, timeout=60)
+        last = (out or "").strip().splitlines()[-1:] if ok else []
+        left = {"inbox": "", "inbox+telegram": "telegram"}.get(last[0] if last else "", "telegram")
+    if left and telegram:
+        _send(text or title, subject=subject)
+
+
 def _notify(ent: dict, profile: str, home: Path, inc: dict, event: str, clarify: bool, rows: dict,
             now: float) -> None:
     d = core.describe(profile, inc, core.read_jobs(home).get(inc["job_id"]), core.last_good_run(home, inc["job_id"]))
@@ -199,9 +232,18 @@ def _recovered(ent: dict, profile: str, inc: dict, rows: dict) -> None:
         # No row yet (ask still spooled) is cleared too: clarify applies spooled events in order.
         if state != "resolved" and not (state == "acked" and inc["state"] == "closed"):
             run("clarify", "clear", "--key", ent["key"])
+        if inc["state"] == "resolved" and _setting("notify_recovered"):
+            # The question's Telegram message already says resolved: the Inbox gets the news, Telegram not again.
+            _notice(f"Recovered: {core.label(profile)} / {inc['job_id']}", _recovered_text(profile, inc),
+                    level="success", key=f"cron:recovered:{profile}:{inc['id']}", telegram=False)
     elif ent.get("via") == "send" and inc["state"] == "resolved" and _setting("notify_recovered"):
-        _send(f"Recovered: {core.label(profile)} routine job {inc['job_id']} ran clean again "
-              f"(incident {inc['id']} resolved).")
+        _notice(f"Recovered: {core.label(profile)} / {inc['job_id']}", _recovered_text(profile, inc),
+                level="success", key=f"cron:recovered:{profile}:{inc['id']}")
+
+
+def _recovered_text(profile: str, inc: dict) -> str:
+    return (f"Recovered: {core.label(profile)} routine job {inc['job_id']} ran clean again "
+            f"(incident {inc['id']} resolved).")
 
 
 def _card_status(card: str) -> Optional[str]:
@@ -309,8 +351,9 @@ def bot_chat_pass(st: dict, root: Path, now: float) -> None:
             elif mode == "redirect" and _redirect(st, key, profile, job, now):
                 redirected.append(f"{core.label(profile)} / {job.get('name') or job_id}")
     if redirected:
-        _send("Moved from Bot Chat to " + str(_setting("redirect_to")) + ": " + "; ".join(redirected)
-              + ".\nUndo: hermes advanced-cron undo-redirects")
+        _notice(f"Moved {len(redirected)} job{'s' if len(redirected) != 1 else ''} out of Bot Chat",
+                "Moved from Bot Chat to " + str(_setting("redirect_to")) + ": " + "; ".join(redirected)
+                + ".\nUndo: hermes advanced-cron undo-redirects")
 
 
 def _copy(st: dict, key: str, profile: str, home: Path, job: dict) -> None:
@@ -328,7 +371,8 @@ def _copy(st: dict, key: str, profile: str, home: Path, job: dict) -> None:
     if text:
         if len(text) > COPY_CHARS:
             text = text[:COPY_CHARS].rstrip() + f"\n... (cut; full output in {path})"
-        _send(text, subject=f"{core.label(profile)} / {job.get('name') or job['id']} (also in Bot Chat)")
+        subject = f"{core.label(profile)} / {job.get('name') or job['id']} (also in Bot Chat)"
+        _notice(subject, text, key=f"cron:copy:{profile}:{job['id']}", subject=subject)
 
 
 def _redirect(st: dict, key: str, profile: str, job: dict, now: float) -> bool:

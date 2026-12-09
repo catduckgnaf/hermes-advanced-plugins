@@ -100,6 +100,7 @@ def parser() -> argparse.ArgumentParser:
     a.add_argument("--need")
     a.add_argument("--option", action="append", default=[], metavar="LABEL")
     a.add_argument("--recommended")
+    a.add_argument("--inbox-only", action="store_true", help="Answer in the Advanced Inbox only, never Telegram")
     a.add_argument("text", nargs="?", default="")
     sub.add_parser("clear", help="The problem went away: mark it resolved").add_argument("--key", required=True)
     sub.add_parser("answer", help="Print the last answer (exit 0 answered, 1 not yet, 2 unknown key)") \
@@ -119,7 +120,7 @@ def main(argv: Optional[list] = None) -> int:
     if args.clarify_cmd == "ask":
         ev.update(title=args.title, text=args.text, why=args.why, need=args.need, options=args.option,
                   recommended=args.recommended, profile=os.environ.get("HERMES_PROFILE") or "default",
-                  source="script")
+                  source="script", channel="inbox" if args.inbox_only else None)
     try:
         how = spool(ev)
     except ValueError as exc:

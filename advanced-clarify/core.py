@@ -18,6 +18,10 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 ACTIVE = ("open", "snoozed", "acked")
+# Advanced Inbox sections a question can belong to; it comes from the key prefix unless the ask names one.
+SECTIONS = ("clarify", "skill-review", "cron", "kanban", "alerts")
+SECTION_PREFIXES = (("skill-review:", "skill-review"), ("memory-review:", "skill-review"),
+                    ("cron:", "cron"), ("kanban:", "kanban"))
 CB_RE = re.compile(r"^acl:([0-9a-f]{10}):(o[0-5]|s|a|r)$")
 KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,119}$")
 OPTION_ACTIONS = ("answer", "snooze", "ack", "kanban")
@@ -37,6 +41,13 @@ def parse_duration(value: Any, default: Optional[int] = None) -> Optional[int]:
     if not m:
         raise ValueError(f"bad duration {value!r} (use 90m, 2h, 1d, 1w)")
     return int(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": DAY, "w": 7 * DAY}[m.group(2).lower()]
+
+
+def section_for(key: str, section: Any = None) -> str:
+    """The Inbox section: the event's own if valid, else from the key prefix, else ``clarify``."""
+    if section in SECTIONS:
+        return section
+    return next((s for prefix, s in SECTION_PREFIXES if key.startswith(prefix)), "clarify")
 
 
 def clean_event(ev: dict) -> dict:
@@ -61,6 +72,9 @@ def clean_event(ev: dict) -> dict:
         if label:
             options.append({"label": label, "description": str(opt.get("description") or "").strip()[:200]})
     out["options"] = options
+    out["section"] = section_for(key, ev.get("section"))
+    # "inbox": answered in the Advanced Inbox only, never sent to Telegram (for plugins with their own digest)
+    out["channel"] = "inbox" if ev.get("channel") == "inbox" else None
     return out
 
 
@@ -208,10 +222,15 @@ def is_owner(user_id: Any, owners: set) -> bool:
     return bool(owners) and "*" not in owners and str(user_id) in owners
 
 
-def delivery(row: dict) -> Optional[str]:
-    """'send', 'edit' or None for a dirty row: a new message only for an open question without one."""
-    if not row["dirty"]:
+def delivery(row: dict, telegram: bool = True) -> Optional[str]:
+    """'send', 'edit', 'hold' or None for a dirty row: a new message only for an open question without one.
+    An inbox-only question (``channel`` inbox) never reaches Telegram (None: settled). With ``telegram``
+    False (questions go to the Advanced Inbox for now) a question without a message is held: it stays dirty,
+    so it is sent after all if Telegram delivery comes back. A question already on Telegram is still edited."""
+    if not row["dirty"] or row.get("channel") == "inbox":
         return None
+    if not row.get("msg") and not telegram:
+        return "hold" if row["state"] == "open" else None
     if row.get("msg"):
         return "edit"
     return "send" if row["state"] == "open" else None
@@ -225,9 +244,13 @@ CREATE TABLE IF NOT EXISTS q(
   profile TEXT, source TEXT, task TEXT, board TEXT, state TEXT NOT NULL DEFAULT 'open',
   count INTEGER NOT NULL DEFAULT 1, first_seen REAL, last_seen REAL, answer TEXT, answered_at REAL,
   snooze_until REAL, note TEXT, chat TEXT, msg TEXT, nonce TEXT UNIQUE, dirty INTEGER NOT NULL DEFAULT 1,
-  kanban TEXT, kanban_at REAL, checked_at REAL, revise_msg TEXT);
+  kanban TEXT, kanban_at REAL, checked_at REAL, revise_msg TEXT, section TEXT, level TEXT, read_at REAL,
+  cleared_at REAL, channel TEXT);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 """
+# Columns added after 1.0: (name, type) added to older stores on open.
+_ADDED = (("revise_msg", "TEXT"), ("section", "TEXT"), ("level", "TEXT"), ("read_at", "REAL"),
+          ("cleared_at", "REAL"), ("channel", "TEXT"))
 
 
 class Store:
@@ -240,8 +263,9 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(q)")}
-        if "revise_msg" not in cols:  # stores made by 1.0.x
-            self.db.execute("ALTER TABLE q ADD COLUMN revise_msg TEXT")
+        for name, kind in _ADDED:  # stores made by earlier versions
+            if name not in cols:
+                self.db.execute(f"ALTER TABLE q ADD COLUMN {name} {kind}")
 
     def close(self) -> None:
         self.db.close()
@@ -283,7 +307,7 @@ class Store:
                                 "nonce=NULL, dirty=1 WHERE key=?", (now, key))
                 return "cleared"
             fields = {k: ev[k] for k in ("title", "text", "why", "need", "recommended", "profile", "source",
-                                         "task", "board")}
+                                         "task", "board", "section", "channel")}
             fields["options"] = json.dumps(ev["options"])
             if not row:
                 cols = ", ".join(fields)
@@ -296,7 +320,7 @@ class Store:
             if row["state"] == "resolved":  # it came back: new question, new message
                 self.db.execute(f"UPDATE q SET {sets}, state='open', count=count+1, last_seen=?, answer=NULL, "
                                 "answered_at=NULL, note=NULL, msg=NULL, nonce=?, dirty=1, kanban=NULL, "
-                                "revise_msg=NULL WHERE key=?",
+                                "revise_msg=NULL, read_at=NULL, cleared_at=NULL WHERE key=?",
                                 (*vals, now, secrets.token_hex(5), key))
                 return "reopened"
             self.db.execute(f"UPDATE q SET {sets}, count=count+1, last_seen=?, dirty=1 WHERE key=?",
@@ -349,8 +373,20 @@ class Store:
     def wake_snoozed(self) -> int:
         """Snoozes that ran out become open again with a fresh message (an edit would not notify)."""
         return self.db.execute("UPDATE q SET state='open', snooze_until=NULL, msg=NULL, nonce=lower(hex("
-                               "randomblob(5))), dirty=1 WHERE state='snoozed' AND snooze_until<=?",
+                               "randomblob(5))), dirty=1, read_at=NULL WHERE state='snoozed' AND snooze_until<=?",
                                (self.clock(),)).rowcount
+
+    # ------------------------------------------------------------------ the Advanced Inbox: read state
+
+    def mark_read(self, keys: list, read: bool = True) -> int:
+        """Read (or unread again) the given questions in the Advanced Inbox. Returns how many changed."""
+        if not keys:
+            return 0
+        marks = ",".join("?" * len(keys))
+        value = self.clock() if read else None
+        cond = "read_at IS NULL" if read else "read_at IS NOT NULL"
+        return self.db.execute(f"UPDATE q SET read_at=? WHERE key IN ({marks}) AND {cond}",
+                               (value, *keys)).rowcount
 
     def mark_delivered(self, key: str, chat: Optional[str] = None, msg: Optional[str] = None) -> None:
         self.db.execute("UPDATE q SET dirty=0, chat=COALESCE(?, chat), msg=COALESCE(?, msg) WHERE key=?",

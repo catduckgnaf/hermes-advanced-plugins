@@ -1,0 +1,66 @@
+![advanced-inbox](assets/catalog-banner.png)
+
+# Advanced Inbox
+
+Part of [Advanced plugins by catduckgnaf](../README.md).
+
+One page in Hermes Desktop for everything the advanced plugins used to send to Telegram, and a place to act on it, not just read it. It sits right under Kanban in the sidebar as **Advanced Inbox** (route `/advanced-inbox`). Hermes' own **Inbox**, the results of finished scheduled jobs, is a separate page.
+
+![Advanced Inbox, all sections](assets/advanced-inbox-all.png)
+
+![Advanced Inbox, Skills & memory](assets/advanced-inbox-skills.png)
+
+*Sample data.*
+
+## How it works
+
+- **Sections.** One per source, each with its unread count: **Questions** ([Advanced Clarify](../advanced-clarify/)), **Skills & memory** ([Advanced Skill Review](../advanced-skill-review/)), **Cron** ([Advanced Cron](../advanced-cron/)), **Kanban** ([Advanced Kanban](../advanced-kanban/)) and **Alerts** (host scripts and watchdogs). **Waiting** shows what still needs you or is unread; **All** adds the rest.
+- **Questions** come from Advanced Clarify and are answered here with the same choices as the Telegram message: the options (recommended first), Snooze 1d, Revise (typed in the page) and Clear (an Ack). The answer runs Clarify's own code, exactly as a Telegram tap: a Telegram message is edited, a Kanban worker's card gets its comment and unblock. Skill and memory proposals arrive this way: approve or reject them here. Without Advanced Clarify the Inbox shows notices only.
+- **Notices** are news with nothing to answer: a cron job recovered, a skill change was published, a Kanban wait released, a watchdog alert. Each has a key, so the same event again updates one notice (and makes it unread) instead of adding another. Read, unread and clear them one at a time, or **Mark all read** and **Clear read** per section. Notices cleared, or read, more than 30 days ago are dropped.
+- **Where notices go.** Each plugin has a `notices` setting. `auto` (the default) sends a notice here while a Desktop window has opened the Inbox in the last 14 days, and to Telegram otherwise, so an install without the Desktop app keeps its Telegram messages. `inbox`, `telegram` and `both` force it. Advanced Clarify's `deliver` setting does the same for questions.
+- **In the app:** opening an item marks it read; the sidebar row shows the unread count; Kanban cards whose worker waits on an open question get a **Needs you** badge; optional pop-ups (Settings ▸ Plugins ▸ Advanced Inbox: off, *Needs you* (the default) or everything) as native notifications while you are away from Hermes, when the app's own *Plugin notifications* switch is on.
+
+## Install
+
+```bash
+hermes plugins install catduckgnaf/hermes-advanced-plugins#advanced-inbox --enable
+```
+
+Enable it in the profile that runs the gateway and restart the gateway once: the backend (`dashboard/plugin_api.py`) mounts at start-up. On Hermes 1.0 a gateway serving several profiles loads a profile's dashboard plugins from that profile's own `plugins.enabled`, so install and enable it in every profile you point Desktop at as well (`hermes -p <profile> plugins install 'catduckgnaf/hermes-advanced-plugins#advanced-inbox' --enable`, or link the root copy into the profile's `plugins/` and `hermes -p <profile> plugins enable advanced-inbox`). Every profile shows the same Inbox; a profile sharing the root Clarify inbox (`shared_inbox: true`) reads Clarify's settings from the root config. The page is the package's `desktop/plugin.js`. With Desktop on the same machine, the app copies it from the installed package; with Desktop connected to a remote host, install the Desktop half on the machine running the app (**Hermes Market → Plugins → Install from Git**, this repository, Desktop target checked). Like every unified package, the Desktop half ships switched off: turn on **Advanced Inbox** under Plugins. Needs Hermes Agent and Hermes Desktop 1.0 or newer.
+
+## Post a notice
+
+From any script, without starting Hermes (stdlib only):
+
+```bash
+INBOX="python3 $HOME/.hermes/plugins/advanced-inbox/inbox_spool.py"
+$INBOX notify --route auto --section alerts --level warning --key backup:nightly \
+  --title "Nightly backup failed" "Checksum mismatch, nothing new was kept."
+```
+
+It prints what is left for the caller: `inbox` (done), `telegram` (send it yourself, as before) or `inbox+telegram`. `hermes advanced-inbox notify` takes the same arguments.
+
+| Command | What it does |
+| --- | --- |
+| `hermes advanced-inbox notify [--route auto\|inbox\|telegram\|both] [--section S] [--level info\|success\|warning\|error] [--key K] [--card C] [--board B] [--title T] "text"` | Post a notice (sections: clarify, skill-review, cron, kanban, alerts) |
+| `hermes advanced-inbox inbox-active` | Exit 0 when a Desktop window opened the Inbox in the last 14 days |
+| `hermes advanced-inbox list [--all] [--json]` | Notices and questions, as the page shows them |
+| `python3 <plugin dir>/inbox_spool.py notify\|inbox-active ...` | The same without Hermes start-up |
+
+`ADVANCED_INBOX_DIR` overrides the data directory (tests use it).
+
+## Disclosure
+
+- **Files written:** `<root home>/plugin-data/advanced-inbox/inbox.db` (+ `-wal`/`-shm`): notices, read and cleared times, and when a Desktop window last opened the page. Nothing else, and never SOUL.md, MEMORY.md, USER.md or core files.
+- **Backend:** `GET /api/plugins/advanced-inbox/items`, `POST /act` (answer, snooze, revise, clear, read or unread one item) and `POST /bulk` (mark a section read, clear its read notices), inside Hermes' authenticated dashboard mount. Questions are changed only through Advanced Clarify's seam (`inbox_questions`, `inbox_answer`, `inbox_mark`), the same code as a Telegram tap; when Clarify is not loaded in this process the backend loads it from its installed plugin folder. Questions are never answered in bulk. After a change it broadcasts `plugin.advanced-inbox.inbox.changed` to connected Desktop windows (no payload).
+- **Hooks:** one, `on_kanban_dispatch_tick` (at most every 30 s): drops old notices and broadcasts when they changed.
+- **Desktop page (`desktop/plugin.js`):** imports only `@hermes/plugin-sdk`, `react` and `react/jsx-runtime`; talks only to its own backend through `ctx.rest`; registers one page, one sidebar row, one palette command, one settings page and one Kanban card badge. It polls its backend once a minute for the unread count and pop-ups, shows native notifications through `ctx.os.notify` only as the pop-up setting allows, and keeps two preferences (pop-ups, last section) in `ctx.storage`. It writes no files.
+- **Commands run:** none. **No network**, no model calls, no telemetry, no credentials read. Notices never carry a command, and this plugin never sends Telegram messages; the plugin posting a notice sends its own when the route says so.
+
+## Uninstall
+
+`hermes plugins disable advanced-inbox`, switch its Desktop half off under Plugins, and delete `<root>/plugin-data/advanced-inbox/` if you do not want the history. The other plugins fall back to Telegram (`notices: auto`) and Clarify questions to Telegram (`deliver: auto`).
+
+## License
+
+MIT

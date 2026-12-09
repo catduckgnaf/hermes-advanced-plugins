@@ -24,6 +24,12 @@ jobs:
         with:
           python-version: "3.13"
       - uses: astral-sh/setup-uv@v5
+      - name: Check Desktop plugin syntax
+        working-directory: hermes-advanced-plugins
+        run: |
+          for f in */desktop/plugin.js; do
+            node --check --input-type=module < "$f" || { echo "::error file=$f::syntax error"; exit 1; }
+          done
       - name: Install Hermes test runtime
         working-directory: hermes-agent
         run: |
@@ -40,10 +46,18 @@ jobs:
             advanced-kanban/tests/test_self_requeue.py \
             advanced-kanban/tests/test_wait_in_place.py \
             advanced-kanban/tests/test_kanban.py \
+            advanced-kanban/tests/test_inbox_notices.py \
             advanced-skill-review/tests \
+            advanced-cron/tests \
             -p no:cacheprovider
       - name: Run advanced-clarify tests
         working-directory: hermes-advanced-plugins/advanced-clarify
+        env:
+          HERMES_AGENT_REPO: ${{ github.workspace }}/hermes-agent
+          PYTHONPATH: ${{ github.workspace }}/hermes-agent
+        run: ../../hermes-agent/.venv/bin/python -m pytest -q
+      - name: Run advanced-inbox tests
+        working-directory: hermes-advanced-plugins/advanced-inbox
         env:
           HERMES_AGENT_REPO: ${{ github.workspace }}/hermes-agent
           PYTHONPATH: ${{ github.workspace }}/hermes-agent

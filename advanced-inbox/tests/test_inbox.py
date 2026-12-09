@@ -1,0 +1,279 @@
+"""The Advanced Inbox: notice store, routing, the stdlib spool CLI, the hub over Advanced Clarify's seam, and the
+backend routes. The hub tests drive the real Advanced Clarify checked out beside this plugin."""
+import importlib.util
+import json
+import sqlite3
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+CLARIFY_DIR = ROOT.parent / "advanced-clarify"
+inbox = sys.modules["advanced_inbox"]  # loaded by conftest.py
+core = inbox.core
+hub_mod = importlib.import_module("advanced_inbox.hub")
+
+
+@pytest.fixture()
+def env(tmp_path, monkeypatch):
+    monkeypatch.setenv("ADVANCED_INBOX_DIR", str(tmp_path / "inbox"))
+    events = []
+    return SimpleNamespace(dir=tmp_path / "inbox", events=events)
+
+
+def post(**ev):
+    with core.Store() as st:
+        return st.post(ev)
+
+
+def get(key):
+    with core.Store() as st:
+        return st.get(key)
+
+
+# ------------------------------------------------------------------ store and routing
+
+def test_a_repeated_notice_updates_in_place_and_comes_back_unread(env):
+    assert post(key="n:b", title="Backup ok", text="first", section="cron") == "new"
+    with core.Store() as st:
+        st.clear(["n:b"])
+        assert st.notices() == [] and [r["key"] for r in st.notices(cleared=True)] == ["n:b"]
+    assert post(key="n:b", title="Backup ok", text="second", section="cron") == "repeat"
+    r = get("n:b")
+    assert (r["count"], r["text"], r["read_at"], r["cleared_at"]) == (2, "second", None, None)
+
+
+def test_clean_defaults_and_refusals(env):
+    with pytest.raises(ValueError):
+        core.clean({"title": ""})
+    with pytest.raises(ValueError):
+        core.clean({"key": "bad key!", "title": "x"})
+    ev = core.clean({"title": "x", "section": "nope", "level": "loud"})
+    assert ev["key"].startswith("notice:") and ev["section"] == "alerts" and ev["level"] == "info"
+
+
+def test_old_read_and_cleared_notices_are_purged(env):
+    for key in ("keep", "read", "cleared"):
+        post(key=key, title=key)
+    with core.Store() as st:
+        old = st.clock() - 31 * core.DAY
+        st.db.execute("UPDATE notice SET read_at=? WHERE key='read'", (old,))
+        st.db.execute("UPDATE notice SET cleared_at=? WHERE key='cleared'", (old,))
+        assert st.purge() == 2 and [r["key"] for r in st.notices(cleared=True)] == ["keep"]
+
+
+def test_route_and_inbox_active(env):
+    assert core.route("auto", False) == (False, True) and core.route("auto", True) == (True, False)
+    assert core.route("inbox", False) == (True, False) and core.route("telegram", True) == (False, True)
+    assert core.route("both", False) == (True, True)
+    assert not core.inbox_active()
+    with core.Store() as st:
+        st.touch()
+        seen = st.seen()
+    assert core.inbox_active() and not core.inbox_active(now=seen + 15 * core.DAY)
+
+
+def test_notify_posts_only_what_belongs_in_the_inbox(env):
+    ev = {"title": "Recovered: nightly", "section": "cron", "level": "success"}
+    assert core.notify(ev, "auto") == "telegram" and not (env.dir / "inbox.db").exists()
+    assert core.notify(ev, "both") == "inbox+telegram"
+    with core.Store() as st:
+        st.touch()
+    assert core.notify(ev, "auto") == "inbox"
+    with core.Store() as st:
+        assert len(st.notices()) == 2
+    with pytest.raises(ValueError):
+        core.notify({"title": ""}, "telegram")  # refused whichever way it would go
+
+
+def test_inbox_spool_cli(env, capsys):
+    spec = importlib.util.spec_from_file_location("inbox_spool_under_test", ROOT / "inbox_spool.py")
+    sp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sp)
+    assert sp.main(["inbox-active"]) == 1
+    assert sp.main(["notify", "--route", "inbox", "--section", "kanban", "--level", "success", "--card", "t_9",
+                    "--key", "kanban:wait:t_9", "--title", "Wait released: PR", "owner/repo#12 is green"]) == 0
+    assert capsys.readouterr().out.strip() == "inbox"
+    r = get("kanban:wait:t_9")
+    assert (r["section"], r["level"], r["task"], r["text"]) == ("kanban", "success", "t_9", "owner/repo#12 is green")
+    assert sp.main(["notify", "--title", "x"]) == 0 and capsys.readouterr().out.strip() == "telegram"
+    assert sp.main(["notify", "--title", ""]) == 2
+
+
+# ------------------------------------------------------------------ the hub over Advanced Clarify
+
+@pytest.fixture()
+def clarify(env, tmp_path, monkeypatch):
+    """The real Advanced Clarify from the sibling folder, with its own throwaway store."""
+    if not (CLARIFY_DIR / "__init__.py").is_file():
+        pytest.skip("advanced-clarify is not checked out beside this plugin")
+    name = "advanced_clarify_for_inbox_tests"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, CLARIFY_DIR / "__init__.py",
+                                                      submodule_search_locations=[str(CLARIFY_DIR)])
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+    acl = sys.modules[name]
+    monkeypatch.setenv("ADVANCED_CLARIFY_DIR", str(tmp_path / "clarify"))
+    acl._S.update(ctx=SimpleNamespace(get_config=lambda key, default=None: default), profile="homelab", app=None,
+                  adapter=None, loop=None)
+    monkeypatch.setattr(acl, "_broadcast", lambda: env.events.append("questions"))
+    monkeypatch.setattr(acl, "_inbox_core", lambda: core)
+
+    def ask(key, **kw):
+        st = acl.store()
+        try:
+            st.apply_event({"op": "ask", "key": key, "text": kw.pop("text", f"About {key}"), **kw})
+        finally:
+            st.close()
+    return SimpleNamespace(mod=acl, ask=ask)
+
+
+def make_hub(env, clarify=None):
+    return hub_mod.Hub(clarify=(lambda: clarify.mod) if clarify else (lambda: None),
+                       broadcast=lambda: env.events.append("notices"))
+
+
+def test_one_list_with_sections_counts_and_cards(env, clarify):
+    clarify.ask("skill-review:coding:p1:inbox", title="Skill: demo (coding)", options=["Approve", "Reject"],
+                recommended="Approve", channel="inbox")
+    clarify.ask("memory-review:homelab:m1", title="Add memory (homelab)", options=["Approve", "Reject"], channel="inbox")
+    clarify.ask("kanban:t_42:abcd", title="Which disk?", task="t_42")
+    post(key="cron:recovered:x", title="Recovered", section="cron", level="success")
+    post(key="alert:skills-pull:failed", title="Skills repo pull failed", section="alerts", level="warning")
+    out = make_hub(env, clarify).items(seen=True)
+    assert core.inbox_active() and out["clarify"]
+    assert [i["type"] for i in out["items"][:3]] == ["question"] * 3  # open questions lead
+    assert out["sections"]["skill-review"] == {"label": "Skills & memory", "waiting": 2, "unread": 2, "needs_you": 2}
+    assert out["sections"]["alerts"]["waiting"] == 1 and out["sections"]["cron"]["unread"] == 1
+    assert out["unread"] == 5 and out["needs_you"] == 3 and out["tasks"] == ["t_42"]
+    assert {i["section_label"] for i in out["items"]} == {"Skills & memory", "Kanban", "Cron", "Alerts"}
+
+
+def test_approving_a_skill_proposal_goes_through_clarify(env, clarify):
+    clarify.ask("skill-review:coding:p1:inbox", title="Skill", options=["Approve", "Reject"], channel="inbox")
+    res = make_hub(env, clarify).act("skill-review:coding:p1:inbox", "o0", count=1)
+    assert res["ok"] and res["message"] == "Answered: Approve"
+    st = clarify.mod.store()
+    try:
+        assert st.get("skill-review:coding:p1:inbox")["answer"] == "Approve"
+    finally:
+        st.close()
+    assert env.events == ["questions"]
+
+
+def test_notice_actions_stay_here(env, clarify):
+    post(key="n1", title="FYI", section="cron")
+    hub = make_hub(env, clarify)
+    assert hub.act("n1", "read")["ok"] and get("n1")["read_at"]
+    assert hub.act("n1", "unread")["ok"] and get("n1")["read_at"] is None
+    assert hub.act("n1", "o0")["message"] == "A notice has nothing to answer."
+    assert hub.act("n1", "clear")["ok"] and get("n1")["cleared_at"]
+    assert env.events == ["notices", "notices", "notices"]
+
+
+def test_bulk_read_covers_questions_and_clear_only_read_notices(env, clarify):
+    clarify.ask("cron:default:inc1", options=["Rerun"])
+    post(key="cron:n1", title="a", section="cron")
+    post(key="cron:n2", title="b", section="cron")
+    post(key="kanban:n3", title="c", section="kanban")
+    hub = make_hub(env, clarify)
+    hub.act("cron:n2", "read")
+    assert hub.bulk("clear", section="cron")["changed"] == 1 and get("cron:n2")["cleared_at"]
+    assert hub.bulk("read", section="cron")["changed"] == 2  # the unread notice and the question
+    assert get("kanban:n3")["read_at"] is None
+    st = clarify.mod.store()
+    try:
+        row = st.get("cron:default:inc1")
+        assert row["read_at"] and row["state"] == "open"  # read, never answered in bulk
+    finally:
+        st.close()
+    assert hub.bulk("burn")["message"] == "Unknown action or section."
+
+
+def test_without_clarify_the_inbox_shows_notices_only(env):
+    post(key="n1", title="FYI")
+    hub = make_hub(env)
+    out = hub.items()
+    assert not out["clarify"] and [i["key"] for i in out["items"]] == ["n1"]
+    assert hub.act("question:x", "o0")["message"] == "Already handled or expired."
+    assert hub.bulk("read")["changed"] == 1
+
+
+def test_cli_list(env, capsys, monkeypatch):
+    monkeypatch.setattr(hub_mod, "find_clarify", lambda: None)
+    post(key="n1", title="Backup ok", section="cron")
+    inbox._cli(SimpleNamespace(inbox_cmd="list", all=False, json=False))
+    assert "Cron" in capsys.readouterr().out
+    inbox._cli(SimpleNamespace(inbox_cmd="list", all=True, json=True))
+    assert json.loads(capsys.readouterr().out)["items"][0]["key"] == "n1"
+
+
+def test_tick_purges_and_broadcasts_changes(env, monkeypatch):
+    sent = []
+    monkeypatch.setattr(hub_mod, "_broadcast", lambda: sent.append(1))
+    monkeypatch.setitem(inbox._S, "sig", None)
+    monkeypatch.setitem(inbox._S, "last", 0.0)
+    inbox._on_tick()
+    assert sent == []  # the first tick only records the baseline
+    post(key="n1", title="new")
+    inbox._S["last"] = 0.0
+    inbox._on_tick()
+    assert sent == [1]
+
+
+# ------------------------------------------------------------------ dashboard/plugin_api.py
+
+def test_routes(env, clarify, monkeypatch):
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    name = "hermes_dashboard_plugin_advanced-inbox"
+    spec = importlib.util.spec_from_file_location(name, ROOT / "dashboard" / "plugin_api.py")
+    api = importlib.util.module_from_spec(spec)
+    sys.modules[name] = api
+    spec.loader.exec_module(api)
+    assert api._hub_module() is hub_mod
+    monkeypatch.setattr(hub_mod, "find_clarify", lambda: clarify.mod)
+    monkeypatch.setattr(hub_mod, "_broadcast", lambda: None)
+    app = FastAPI()
+    app.include_router(api.router, prefix="/api/plugins/advanced-inbox")
+    client = TestClient(app)
+    base = "/api/plugins/advanced-inbox"
+    clarify.ask("cron:default:inc9", title="Nightly backup failed", options=["Rerun", "Fix"])
+    post(key="cron:rec:1", title="Recovered: weekly", section="cron", level="success")
+    got = client.get(f"{base}/items?seen=true").json()
+    assert got["sections"]["cron"]["waiting"] == 2 and core.inbox_active()
+    assert client.post(f"{base}/act", json={"key": "cron:default:inc9", "action": "o0", "count": 1}).json()["ok"]
+    assert client.post(f"{base}/act", json={"key": "cron:rec:1", "action": "read"}).json()["ok"]
+    assert client.post(f"{base}/bulk", json={"action": "clear", "section": "cron"}).json()["changed"] == 1
+    assert client.post(f"{base}/act", json={"key": "", "action": "a"}).status_code == 422
+    assert client.get(f"{base}/items").json()["items"] == []
+    assert {i["key"] for i in client.get(f"{base}/items?view=all").json()["items"]} == {"cron:rec:1", "cron:default:inc9"}
+
+
+
+def _clarify_cfg(home, **settings):
+    lines = "".join(f"        {k}: {str(v).lower() if isinstance(v, bool) else v}\n" for k, v in settings.items())
+    (home / "config.yaml").write_text("plugins:\n  entries:\n    advanced-clarify:\n      settings:\n" + lines,
+                                      encoding="utf-8")
+
+
+def test_a_profile_sharing_the_root_inbox_reads_the_roots_clarify_settings(tmp_path, monkeypatch):
+    """Hermes 1.0 runs a secondary profile's dashboard plugins in its own host: with a shared inbox the
+    root gateway delivers its questions, so the root's settings apply there."""
+    root, prof = tmp_path / "root", tmp_path / "root" / "profiles" / "shop"
+    prof.mkdir(parents=True)
+    _clarify_cfg(root, deliver="inbox")
+    _clarify_cfg(prof, shared_inbox=True, deliver="telegram")
+    monkeypatch.setattr(hub_mod.core, "root_home", lambda: root)
+    monkeypatch.setenv("HERMES_HOME", str(prof))
+    settings = hub_mod._ClarifySettings()
+    assert settings.get_config("deliver") == "inbox" and settings.get_config("shared_inbox") is True
+
+    _clarify_cfg(prof, deliver="telegram")  # an isolated profile keeps its own
+    assert settings.get_config("deliver") == "telegram"

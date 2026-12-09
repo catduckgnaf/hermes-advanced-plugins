@@ -1,6 +1,6 @@
-# Advanced Clarify
+![advanced-clarify](assets/catalog-banner.png)
 
-![Advanced Clarify](../assets/advanced-clarify.jpg)
+# Advanced Clarify
 
 Part of [Advanced plugins by catduckgnaf](../README.md).
 
@@ -22,6 +22,7 @@ Core `clarify` only works when the owner is live in the chat, so Kanban workers,
 - **Kanban.** In a worker (`HERMES_KANBAN_TASK` set) the tool records the card and tells the agent to `kanban_block` with kind `needs_input` and end. When the owner answers, the gateway runs `hermes kanban [--board B] comment <card> "Owner answered ..."`, then reads the card with `hermes kanban show <card> --json` and runs `hermes kanban [--board B] unblock <card>` only while the card is still blocked. A card that is still running or ready is retried every 5 minutes for a day (the worker may block on the question shortly); a card that is scheduled (for example an Advanced Kanban wait), done, archived or gone is left alone, since the answer is already on it. This works alongside a pre_tool_call hook that blocks core `clarify` in workers.
 - **Runbooks.** `<profile-home>/plugin-data/advanced-clarify/runbooks.yaml` (the root home's with `shared_inbox`) explains alerts in one auditable place, by key glob: title, why, what is needed, options and what each does (`answer`, `snooze` for a time, `ack`, or `kanban`: a card for the runbook's owner profile with the given instructions) and a ttl. Scripts keep their own message text. See [`runbooks.example.yaml`](runbooks.example.yaml).
 - **Checks.** A check command closes an item by itself (exit 0 = resolved, run every 10 minutes). Checks come only from the `checks` setting in `config.yaml` (`{key glob: command}`), never from `runbooks.yaml`: that file sits in a directory Hermes' own file tools can write, so a command there could be added by the model and run without Hermes' approval prompt. A `check` left in `runbooks.yaml` is ignored and named in one gateway log warning.
+- **Advanced Inbox.** With [Advanced Inbox](../advanced-inbox/) installed, its Desktop page lists these questions beside the other plugins' notices and answers them here, through the same code as a Telegram tap (the message is edited, a worker's card gets its comment and unblock). Setting `deliver` (default `auto`) sends new questions to Telegram only while the Inbox is not in use; `telegram` always, `inbox` never. A question held back from Telegram stays pending, so it is sent after all if the Inbox goes unused. A plugin can also ask *inbox-only* (`--inbox-only`), never on Telegram: Advanced Skill Review does, for each skill and memory proposal.
 - **Review in chat.** `/clarify-review` walks open questions one at a time with the surface's own choice prompt (buttons on Telegram, a picker in the CLI and Desktop): options with the recommended one first, Snooze 1d, Revise (sends the Telegram reply prompt), Skip, Stop. `/clarify-review revise KEY what should change` stores a revision directly from any surface. From a messaging chat both forms are limited to `owner_ids`, the same check as the buttons; the local CLI, TUI and Desktop need no id.
 
 ## Install
@@ -78,7 +79,8 @@ It also runs as `PYTHONPATH=<plugin dir> python3 -m clarify_spool ...`. It uses 
 | `hermes clarify ask --key KEY [--title T] [--why W] [--need N] [--option LABEL ...] [--recommended LABEL] "text"` | Ask, or repeat, a question |
 | `hermes clarify clear --key KEY` | The problem went away: resolve it and edit its message |
 | `hermes clarify answer --key KEY` | Print the last answer: a button label, or `revise: <text>` (exit 0 answered, 1 not yet, 2 unknown key) |
-| `python3 <plugin dir>/clarify_spool.py ask\|clear\|answer ...` | The same three commands without Hermes start-up |
+| `hermes clarify ask ... --inbox-only` | Ask in the Advanced Inbox only, never on Telegram |
+| `python3 <plugin dir>/clarify_spool.py ask\|clear\|answer ...` | The same commands without Hermes start-up |
 | `hermes clarify list [--all] [--json]` | Show open (or all) questions and how many are still spooled |
 | `/clarify-review` | Walk open questions in chat |
 | `/clarify-review revise KEY text` | Store a revision for an open question |
@@ -98,6 +100,7 @@ All optional, in the gateway profile's `config.yaml` under `plugins.entries.adva
 | `shared_inbox` | `false` | Share questions under the root Hermes home across profiles; every participating plugin profile must opt in |
 | `checks` | empty | `{key glob: shell command}`; exit 0 resolves the matching open item. The only place commands come from; first matching glob wins |
 | `check_every` | `10m` | How often each check command runs |
+| `deliver` | `auto` | New questions to Telegram unless the [Advanced Inbox](../advanced-inbox/) is in use (opened in Hermes Desktop in the last 14 days); `telegram` always; `inbox` never. Messages already sent are still edited. |
 
 `ADVANCED_CLARIFY_DIR` overrides the data directory (tests use it).
 
@@ -112,10 +115,11 @@ From 1.1.5, `check` in `runbooks.yaml` is ignored. Move each one into `checks` i
 - **Files written:** `<profile-home>/plugin-data/advanced-clarify/spool/*.json` (or `<root>/...` when shared inbox is enabled) (one per ask/clear, deleted once ingested; unreadable ones move to `spool/bad/`), `clarify.db` (+ `-wal`/`-shm`). It reads `runbooks.yaml` there. Nothing else, and never SOUL.md, MEMORY.md, USER.md or core files.
 - **Commands run:** `hermes send -t telegram` (only when the spool is not writable); in the gateway, `hermes kanban comment`, `hermes kanban show --json` and `hermes kanban unblock` (answers to worker questions; unblock only while the card is still blocked) and `hermes kanban create` (a `does: kanban` option); and the `checks` commands the owner sets in `config.yaml`, through the shell as the gateway user, 30 s timeout. `runbooks.yaml`, questions from tools and scripts, and anything else in the plugin's data directory can never carry a command.
 - **Telegram:** `sendMessage` (questions and Revise prompts), `editMessageText` and `answerCallbackQuery` through the gateway's own bot, to the one target chat, plus a short `sendMessage` reply confirming a revision. Handlers: one `CallbackQueryHandler` (`^acl:`) and one text `MessageHandler` that only matches an owner's reply to a question or Revise prompt this profile sent. The plugin does not reorder core handlers or share a Telegram client between profiles. Plugin updates that change handlers require a gateway restart.
+- **Advanced Inbox seam:** `inbox_questions`, `inbox_answer` and `inbox_mark`, called in-process by Advanced Inbox's backend: they list questions (never Telegram message ids or button nonces), answer one through the same `apply` / `revise` code as a Telegram tap, and mark questions read. With `deliver: auto` the gateway reads Advanced Inbox's `core.py` (loaded by path from its plugin folder) once a minute to see whether the Inbox is in use. After a change it broadcasts `plugin.advanced-clarify.questions.changed` (no payload).
 - **Hooks:** one, `on_kanban_dispatch_tick`. On each dispatcher tick it checks whether a plugin reload cancelled this profile's delivery loop and, if so, restarts it on the gateway's existing Telegram client. It reads and writes nothing else.
 - **No other network**, no model calls, no telemetry, no credentials read.
 
-**Design limits:** if two gateways share the root home, a lease in the DB lets only one deliver. Delivery is Telegram only; other surfaces still get `/clarify-review`.
+**Design limits:** if two gateways share the root home, a lease in the DB lets only one deliver. Delivery is Telegram and, with Advanced Inbox, its Desktop page; other surfaces still get `/clarify-review`.
 
 ## Uninstall
 
