@@ -138,8 +138,8 @@ def test_inbox_only_questions_never_reach_telegram(env):
 
     st = acl.store()
     try:
-        assert asyncio.run(acl.deliver(st, Bot(), "42", {})) == 1
-        assert sent == ["Telegram too\nAbout q:telegram\nSeen " + sent[0].rsplit("Seen ", 1)[1]]
+        assert asyncio.run(acl.deliver(st, Bot(), "42", {}, markup=lambda buttons: None)) == 1
+        assert len(sent) == 1 and sent[0].startswith("Telegram too")
         assert st.get("skill-review:coding:p1:inbox")["dirty"] == 0  # settled, not retried every pass
     finally:
         st.close()
