@@ -611,10 +611,8 @@ def _process_waits(board: Optional[str]) -> None:
                     _last_gate_poll.pop(poll_key, None)
                     _inbox_notice(task, record.get("board"), "Card needs you",
                                   f"Its wait resolved, but it already used {MAX_RELEASES} releases in "
-                                  f"{RELEASE_WINDOW_S // 3600} h, so it stays blocked. Unblock it to continue.
-
-"
-                                  f"Wait outcome: {_no_pr_urls(outcome)}", "warning")
+                                  f"{RELEASE_WINDOW_S // 3600} h, so it stays blocked. Unblock it to continue."
+                                  f"{chr(10) * 2}Wait outcome: {_no_pr_urls(outcome)}", "warning")
                     continue
                 else:
                     body = f"{RELEASE_PREFIX} {_no_pr_urls(outcome)}{chr(10) * 2}Then: {_no_pr_urls(record['then'])}"
@@ -627,9 +625,8 @@ def _process_waits(board: Optional[str]) -> None:
                 if not record.get("backoff"):
                     timed_out = outcome.startswith("TIMED OUT")
                     _inbox_notice(task, record.get("board"), "Wait timed out" if timed_out else "Wait released",
-                                  f"{_no_pr_urls(outcome)}
-
-Back in Ready; the next worker continues the card.",
+                                  f"{_no_pr_urls(outcome)}{chr(10) * 2}Back in Ready; the next worker continues "
+                                  "the card.",
                                   "warning" if timed_out else "success")
             except Exception as exc:
                 log.warning("could not release scheduled card %s: %s", task_id, exc)
