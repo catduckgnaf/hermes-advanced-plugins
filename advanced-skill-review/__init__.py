@@ -806,10 +806,19 @@ def _choices(exp: Optional[dict] = None) -> list[dict]:
             {"value": "skip", "label": "Skip for now"}]
 
 
+def _is_local(source: Any) -> bool:
+    """The owner's own surfaces: no source (Hermes 0.23 CLI/TUI) or the gateway's ``local`` platform, which
+    Hermes 1.0 stamps on plugin commands from the CLI, TUI and Desktop. Messaging chats carry their platform."""
+    if source is None:
+        return True
+    platform = getattr(source, "platform", None)
+    return str(getattr(platform, "value", platform) or "").lower() == "local"
+
+
 def _owner_may_review(source: Any) -> bool:
     """Like the Advanced Clarify buttons: from a chat only ``owner_ids`` may decide (empty or ``*`` refuses
-    every chat). The local CLI and TUI pass no source."""
-    if source is None:
+    every chat). The local CLI, TUI and Desktop are always allowed."""
+    if _is_local(source):
         return True
     value = _setting("owner_ids")
     ids = value if isinstance(value, (list, tuple, set)) else str(value or "").split(",")
@@ -820,7 +829,7 @@ def _owner_may_review(source: Any) -> bool:
 def _bulk(root: Path, action: str, args: list[str], source: Any) -> str:
     yes = "--yes" in args
     rest = [arg for arg in args if arg != "--yes"]
-    if len(rest) > 1 or args.count("--yes") > 1 or (yes and source is not None):
+    if len(rest) > 1 or args.count("--yes") > 1 or (yes and not _is_local(source)):
         return "Usage: /skill-review approve|reject all [profile] [--yes] (--yes is local only)."
     profile = rest[0] if rest else None
     if profile and profile not in store.profile_homes(root):

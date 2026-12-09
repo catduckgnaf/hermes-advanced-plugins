@@ -53,7 +53,7 @@ Enable it in every profile whose agents or Kanban workers stage skills and in th
 - `/skill-review revise <id> <what to change>`: send it back to its profile with your words.
 - `/skill-review retry <id>`: apply a failed approval again.
 - `/skill-review approve all [profile] [--yes]` and `/skill-review reject all [profile] [--yes]`: decide every pending proposal (or one profile's) at once. They ask once with the count; `--yes` skips that only locally. Approval applies oldest first, skipping superseded or busy proposals and continuing past failures. Related batch cards close when nothing on them is pending.
-- From a messaging chat, every form needs the sender in `owner_ids`; the local CLI and TUI need no id.
+- From a messaging chat, every form needs the sender in `owner_ids`; the local CLI, TUI and Desktop need no id.
 - `/skill-review evaluate` was removed in 1.5.2 (it started model reviews); the scan's deterministic checks replace it.
 
 ## Configure
@@ -82,7 +82,7 @@ All optional, under `plugins.entries.advanced-skill-review.settings` in the gate
 | `board` | `default` | Kanban board for digest, review and revision cards |
 | `card_assignee` | empty | assignee for the digest card (blocked cards never run) |
 | `apply_script` | empty | optional approve/reject script, relative to the root home; used only if the file exists. Empty uses Hermes' own handler |
-| `owner_ids` | empty | Telegram user ids allowed to run `/skill-review` from a chat; empty or `*` refuses every chat |
+| `owner_ids` | empty | Telegram user ids allowed to run `/skill-review` from a chat; empty or `*` refuses every chat. The local CLI, TUI and Desktop are always allowed. |
 | `publish` | `auto` | `auto` = publish approved managed-copy changes when `<root>/state/skills-sync.json` and a git `publish_repo` exist; `off` = never |
 | `publish_repo` | `skills-repo` | the skills checkout, relative to the root home or absolute |
 | `publish_github` | empty | `owner/name` for `gh`; empty = taken from the checkout's `origin` remote |

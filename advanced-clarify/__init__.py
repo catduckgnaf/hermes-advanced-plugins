@@ -560,10 +560,19 @@ def _ensure_loop(**_: Any) -> None:
 
 # --------------------------------------------------------------------------- /clarify-review
 
+def _is_local(source: Any) -> bool:
+    """The owner's own surfaces: no source (Hermes 0.23 CLI/TUI) or the gateway's ``local`` platform, which
+    Hermes 1.0 stamps on plugin commands from the CLI, TUI and Desktop. Messaging chats carry their platform."""
+    if source is None:
+        return True
+    platform = getattr(source, "platform", None)
+    return str(getattr(platform, "value", platform) or "").lower() == "local"
+
+
 def review(raw_args: str = "", source: Any = None, **_: Any) -> str:
     """Walk open questions; ``/clarify-review revise KEY text`` stores a revision directly. From a
-    messaging chat only ``owner_ids`` may run it, like the buttons; the local CLI and TUI pass no source."""
-    if source is not None and not core.is_owner(getattr(source, "user_id", None), owners()):
+    messaging chat only ``owner_ids`` may run it, like the buttons; the local CLI, TUI and Desktop may."""
+    if not _is_local(source) and not core.is_owner(getattr(source, "user_id", None), owners()):
         return "Only the owner can review Advanced Clarify questions (plugin setting owner_ids)."
     st, done, asked = store(), 0, []
     try:

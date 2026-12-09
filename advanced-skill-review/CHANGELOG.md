@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.4
+
+- `/skill-review` works again from the Hermes 1.0 Desktop, CLI and TUI. Hermes 1.0 runs their plugin commands through the gateway with a `local` source instead of none, so they were refused as an unlisted chat. Messaging chats still need `owner_ids`.
+
 ## 1.5.3
 
 - Staging a proposal is silent: the agent is told not to mention it in chat unless the owner asks. The daily digest is the only notice.

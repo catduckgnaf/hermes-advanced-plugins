@@ -26,8 +26,15 @@ def test_clarify_script_is_found_in_the_profile_then_the_root(plugin, hermes, mo
 
 def test_skill_review_from_a_chat_needs_owner_ids(plugin, hermes):
     from types import SimpleNamespace
+    from gateway.config import Platform
+    from gateway.session import SessionSource
     command = plugin.ctx.commands["skill-review"]
     stranger, owner = SimpleNamespace(user_id="222"), SimpleNamespace(user_id=111)
+    # Hermes 1.0 runs CLI, TUI and Desktop plugin commands through the gateway with a ``local`` source.
+    desktop = SessionSource(platform=Platform.LOCAL, chat_id="local", user_id=None)
+    telegram = SessionSource(platform=Platform.TELEGRAM, chat_id="42", user_id="222")
+    assert command("list", source=desktop) == "No skill proposals are waiting for review."
+    assert command("list", source=telegram).startswith("Only the owner")
     assert command("list", source=owner).startswith("Only the owner")  # empty owner_ids refuses chats
     plugin.ctx.settings["owner_ids"] = ["111"]
     assert command("", source=stranger).startswith("Only the owner")
