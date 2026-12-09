@@ -44,14 +44,17 @@ def test_items_list_open_first_with_kind_options_and_cards(env):
     ask("cron:default:inc9", title="Nightly backup failed", options=["Rerun", "Fix"])
     ask("kanban:t_42:abcd1234", title="Which disk?", task="t_42", source="kanban")
     ask("backup:nightly", title="Checksum mismatch")
-    acl.inbox_act("backup:nightly", "a")  # acked: listed after the open ones
+    ask("disk:root", title="Disk 80% full")
+    acl.inbox_act("backup:nightly", "a")  # acked: no longer waiting on the owner
+    acl.inbox_act("disk:root", "s")  # snoozed: still waiting, listed after the open ones
 
     out = acl.inbox_items()
-    assert [i["key"] for i in out["items"]][-1] == "backup:nightly"
+    assert [i["key"] for i in out["items"]][-1] == "disk:root"
+    assert "backup:nightly" not in {i["key"] for i in out["items"]}
     assert out["open"] == 3 and out["tasks"] == ["t_42"]
-    kinds = {i["key"]: i["kind"] for i in out["items"]}
+    kinds = {i["key"]: i["kind"] for i in acl.inbox_items(include_done=True)["items"]}
     assert kinds == {"skill-review:coding:p1": "skill-review", "cron:default:inc9": "cron",
-                     "kanban:t_42:abcd1234": "kanban", "backup:nightly": "question"}
+                     "kanban:t_42:abcd1234": "kanban", "backup:nightly": "question", "disk:root": "question"}
     skill = next(i for i in out["items"] if i["kind"] == "skill-review")
     assert skill["options"] == [
         {"action": "o0", "label": "Approve", "description": "", "recommended": True},
@@ -78,6 +81,7 @@ def test_snooze_ack_and_revise(env):
     assert acl.inbox_act("a", "s")["message"] == "Snoozed for 1 day."
     assert row("a")["state"] == "snoozed"
     assert acl.inbox_act("b", "a")["ok"] and row("b")["state"] == "acked"
+    assert [i["key"] for i in acl.inbox_items()["items"]] == ["c", "a"]
     assert acl.inbox_act("c", "r", text="  ")["message"] == "A revision needs some text."
     res = acl.inbox_act("c", "r", text="use the spare disk\ninstead")
     assert res["ok"] and res["item"]["revised"] and res["item"]["answer"] == "use the spare disk instead"

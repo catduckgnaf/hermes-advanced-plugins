@@ -597,12 +597,13 @@ def _item(row: dict, books: dict) -> dict:
 
 
 def inbox_items(include_done: bool = False) -> dict:
-    """Everything the Inbox page shows: open questions first, then snoozed and acknowledged ones (and, with
-    ``include_done``, answered and resolved). ``tasks`` lists the Kanban cards with an open question."""
+    """What the Inbox page shows: questions still waiting on the owner (open, then snoozed). With
+    ``include_done`` also acknowledged, answered and resolved ones. ``tasks`` lists the Kanban cards with
+    an open question."""
     st = store()
     try:
         books = runbooks()
-        rows = st.rows(core.ACTIVE + (("answered", "resolved") if include_done else ()))
+        rows = st.rows(core.ACTIVE + ("answered", "resolved") if include_done else ("open", "snoozed"))
         rows.sort(key=lambda r: (_STATE_ORDER.get(r["state"], 9), -(r["last_seen"] or 0)))
         items = [_item(r, books) for r in rows]
         return {"items": items, "open": sum(1 for i in items if i["state"] == "open"),
