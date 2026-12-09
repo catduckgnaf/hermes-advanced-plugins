@@ -254,3 +254,26 @@ def test_routes(env, clarify, monkeypatch):
     assert client.post(f"{base}/act", json={"key": "", "action": "a"}).status_code == 422
     assert client.get(f"{base}/items").json()["items"] == []
     assert {i["key"] for i in client.get(f"{base}/items?view=all").json()["items"]} == {"cron:rec:1", "cron:default:inc9"}
+
+
+
+def _clarify_cfg(home, **settings):
+    lines = "".join(f"        {k}: {str(v).lower() if isinstance(v, bool) else v}\n" for k, v in settings.items())
+    (home / "config.yaml").write_text("plugins:\n  entries:\n    advanced-clarify:\n      settings:\n" + lines,
+                                      encoding="utf-8")
+
+
+def test_a_profile_sharing_the_root_inbox_reads_the_roots_clarify_settings(tmp_path, monkeypatch):
+    """Hermes 1.0 runs a secondary profile's dashboard plugins in its own host: with a shared inbox the
+    root gateway delivers its questions, so the root's settings apply there."""
+    root, prof = tmp_path / "root", tmp_path / "root" / "profiles" / "shop"
+    prof.mkdir(parents=True)
+    _clarify_cfg(root, deliver="inbox")
+    _clarify_cfg(prof, shared_inbox=True, deliver="telegram")
+    monkeypatch.setattr(hub_mod.core, "root_home", lambda: root)
+    monkeypatch.setenv("HERMES_HOME", str(prof))
+    settings = hub_mod._ClarifySettings()
+    assert settings.get_config("deliver") == "inbox" and settings.get_config("shared_inbox") is True
+
+    _clarify_cfg(prof, deliver="telegram")  # an isolated profile keeps its own
+    assert settings.get_config("deliver") == "telegram"

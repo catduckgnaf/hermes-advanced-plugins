@@ -23,17 +23,51 @@ _lock = threading.Lock()
 WAITING = ("open", "snoozed")
 
 
+def _clarify_settings(config: Any) -> dict:
+    entry = ((config or {}).get("plugins") or {}).get("entries", {}).get(CLARIFY) or {}
+    return entry.get("settings") if isinstance(entry.get("settings"), dict) else {}
+
+
+def _root_config() -> dict:
+    """The root's config through Hermes' own reader, scoped to the root home for this call only."""
+    try:
+        from hermes_cli.config import load_config_readonly
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    except Exception:
+        return {}
+    token = set_hermes_home_override(str(core.root_home()))
+    try:
+        return load_config_readonly() or {}
+    except Exception:
+        return {}
+    finally:
+        reset_hermes_home_override(token)
+
+
 class _ClarifySettings:
-    """Advanced Clarify's plugin settings for a copy this process loaded itself (same keys as ctx.get_config)."""
+    """Advanced Clarify's plugin settings for a copy this process loaded itself (same keys as ctx.get_config).
+
+    Hermes 1.0 runs a secondary profile's dashboard plugins in that profile's own host. When the profile
+    shares the root inbox (``shared_inbox: true``) the root gateway is what delivers its questions, so the
+    root's Clarify settings (``deliver`` and the rest) describe them, not the profile's."""
 
     def get_config(self, key: str, default: Any = None) -> Any:
         try:
             from hermes_cli.config import load_config_readonly
-            entry = ((load_config_readonly() or {}).get("plugins") or {}).get("entries", {}).get(CLARIFY) or {}
+            settings = _clarify_settings(load_config_readonly())
         except Exception:
             return default
-        settings = entry.get("settings") if isinstance(entry.get("settings"), dict) else {}
+        if settings.get("shared_inbox") and _in_profile():
+            settings = {**_clarify_settings(_root_config()), "shared_inbox": True}
         return settings.get(key, default)
+
+
+def _in_profile() -> bool:
+    try:
+        from hermes_constants import get_hermes_home
+        return Path(get_hermes_home()).resolve() != core.root_home().resolve()
+    except Exception:
+        return False
 
 
 def _clarify_dirs() -> list[Path]:

@@ -19,6 +19,8 @@ const KEY = [ID, 'inbox']
 const POLL_MS = 15_000
 const WATCH_MS = 60_000
 const SECTIONS = ['all', 'clarify', 'skill-review', 'cron', 'kanban', 'alerts']
+// Shown before the first answer (or when it fails); the backend's own labels win once it answers.
+const SECTION_LABELS = { clarify: 'Questions', 'skill-review': 'Skills & memory', cron: 'Cron', kanban: 'Kanban', alerts: 'Alerts' }
 // acl-* class names are kept from the first version of this page (it shipped inside Advanced Clarify).
 const POPUPS = [
   { id: 'off', label: 'Off' },
@@ -177,7 +179,7 @@ function InboxPage({ ctx }) {
   const scope = section === 'all' ? null : section
   const tab = id => {
     if (id === 'all') return { id, label: data?.unread ? `All ${data.unread}` : 'All' }
-    const s = sections[id] || { label: id, unread: 0 }
+    const s = sections[id] || { label: SECTION_LABELS[id] || id, unread: 0 }
     return { id, label: s.unread ? `${s.label} ${s.unread}` : s.label }
   }
   const unreadHere = items.filter(i => !i.read).length
@@ -207,7 +209,8 @@ function InboxPage({ ctx }) {
   let body
   if (query.isError) {
     body = jsx(ErrorState, { title: 'Inbox unavailable',
-      description: 'Enable advanced-inbox for this agent (plugins.enabled) and restart its gateway.' })
+      description: 'The Inbox did not answer for this agent. On Hermes 1.0 each profile loads its own plugins: ' +
+        'add advanced-inbox to this profile’s plugins.enabled (hermes -p <profile> plugins enable advanced-inbox).' })
   } else if (!data) {
     body = jsx(GlyphSpinner, { ariaLabel: 'Loading' })
   } else if (items.length === 0) {
