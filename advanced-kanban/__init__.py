@@ -443,17 +443,17 @@ def _no_pr_urls(text: str) -> str:
     return _PR_URL_RE.sub(lambda m: f"{m.group(1)}/{m.group(2)}#{m.group(3)}", str(text or ""))
 
 
-# --------------------------------------------------------------------------- Advanced Clarify Inbox notices
+# --------------------------------------------------------------------------- Advanced Inbox notices
 
-def _clarify_spool() -> Optional[Path]:
-    """Advanced Clarify's stdlib ``clarify_spool.py`` (this home's plugins, else the root's), or None."""
+def _inbox_spool() -> Optional[Path]:
+    """Advanced Inbox's stdlib ``inbox_spool.py`` (this home's plugins, else the root's), or None."""
     try:
         from hermes_constants import get_default_hermes_root, get_hermes_home
         homes = [Path(get_hermes_home()), Path(get_default_hermes_root())]
     except Exception:
         homes = [Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")]
     for home in dict.fromkeys(homes):
-        path = home / "plugins" / "advanced-clarify" / "clarify_spool.py"
+        path = home / "plugins" / "advanced-inbox" / "inbox_spool.py"
         if path.is_file():
             return path
     return None
@@ -469,11 +469,11 @@ def _notices_setting() -> str:
 
 
 def _inbox_notice(task, board: Optional[str], title: str, text: str, level: str) -> None:
-    """A wait outcome as a notice in the Advanced Clarify Inbox (Kanban section), when the owner uses the
+    """A wait outcome as a notice in the Advanced Inbox (Kanban section), when the owner uses the
     Inbox (``notices: auto``) or always (``inbox``); ``off`` posts nothing. Never Telegram: Kanban waits
     were never announced there. One notice per card: a later release updates it. Never raises."""
     route = _notices_setting()
-    path = _clarify_spool() if route in ("auto", "inbox") else None
+    path = _inbox_spool() if route in ("auto", "inbox") else None
     if path is None:
         return
     task_id = getattr(task, "id", None) or str(task)

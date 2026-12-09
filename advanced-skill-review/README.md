@@ -90,7 +90,7 @@ All optional, under `plugins.entries.advanced-skill-review.settings` in the gate
 | `publish_sync_command` | empty | shell command run in the root home after a merge instead of the default pull + `skills_sync.py sync --apply` |
 | `publish_notify` | `all` | `all` = list published changes and problems in the digest; `problems` = only problems |
 | `publish_pr_wait_hours` | `6` | report a PR that is still open after this long (once) |
-| `inbox` | `auto` | Each pending skill and memory proposal as an inbox-only question in the Advanced Clarify Inbox (Hermes Desktop), answered there with Approve, Reject, Send back to improve (skills) or a typed Revise; never a Telegram message, the digest stays the Telegram prompt. `auto` = while a Desktop window reads the Inbox; `on`; `off`. Memory proposals are offered only here (otherwise decide them with `/memory`). |
+| `inbox` | `auto` | Each pending skill and memory proposal as an inbox-only question in the Advanced Inbox (Hermes Desktop), answered there with Approve, Reject, Send back to improve (skills) or a typed Revise; never a Telegram message, the digest stays the Telegram prompt. `auto` = while a Desktop window reads the Inbox; `on`; `off`. Memory proposals are offered only here (otherwise decide them with `/memory`). |
 | `notices` | `auto` | Where failure and publish notices go: `auto` = the Inbox while it is read, else the next digest; `inbox`, `telegram` (the digest, as before 1.5.5) or `both` |
 
 Removed in 1.5.2 (ignored if set): `evaluate_first`, `evaluate_after_hours`, `telegram_via`.

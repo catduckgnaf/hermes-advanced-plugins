@@ -1,8 +1,9 @@
-"""Wait outcomes as notices in the Advanced Clarify Inbox, through the real clarify_spool.py."""
+"""Wait outcomes as notices in the Advanced Inbox, through the real inbox_spool.py."""
 from __future__ import annotations
 
 import importlib.util
 import json
+import sqlite3
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,21 +24,29 @@ def _load_sibling(name: str, filename: str):
 _waits = _load_sibling("advanced_kanban_wait_in_place_helpers", "test_wait_in_place.py")
 FakeBoard, _spend_budget, ak, make_wait = _waits.FakeBoard, _waits._spend_budget, _waits.ak, _waits.make_wait
 
-SPOOL = Path(__file__).resolve().parents[2] / "advanced-clarify" / "clarify_spool.py"
+SPOOL = Path(__file__).resolve().parents[2] / "advanced-inbox" / "inbox_spool.py"
 
 
 @pytest.fixture
 def inbox(monkeypatch, tmp_path):
     if not SPOOL.is_file():
-        pytest.skip("advanced-clarify is not checked out beside this plugin")
-    data = tmp_path / "clarify"
-    monkeypatch.setenv("ADVANCED_CLARIFY_DIR", str(data))
-    monkeypatch.setattr(ak, "_clarify_spool", lambda: SPOOL)
+        pytest.skip("advanced-inbox is not checked out beside this plugin")
+    data = tmp_path / "inbox"
+    monkeypatch.setenv("ADVANCED_INBOX_DIR", str(data))
+    monkeypatch.setattr(ak, "_inbox_spool", lambda: SPOOL)
     monkeypatch.setattr(ak, "_last_gate_poll", {})
     settings = {"notices": "inbox"}
     monkeypatch.setitem(ak._S, "ctx", SimpleNamespace(get_config=lambda key, default=None: settings.get(key, default)))
-    return SimpleNamespace(settings=settings, notices=lambda: [
-        json.loads(p.read_text()) for p in sorted((data / "spool").glob("*.json"))])
+    def notices():
+        if not (data / "inbox.db").exists():
+            return []
+        db = sqlite3.connect(str(data / "inbox.db"))
+        db.row_factory = sqlite3.Row
+        try:
+            return [dict(r) for r in db.execute("SELECT * FROM notice ORDER BY first_seen")]
+        finally:
+            db.close()
+    return SimpleNamespace(settings=settings, notices=notices)
 
 
 def test_release_posts_one_success_notice_for_the_card(monkeypatch, tmp_path, inbox):
@@ -46,8 +55,7 @@ def test_release_posts_one_success_notice_for_the_card(monkeypatch, tmp_path, in
     monkeypatch.setattr(ak, "_check", lambda spec: "CI finished on https://github.com/owner/repo/pull/12: GREEN")
     ak._process_waits(None)
     [n] = inbox.notices()
-    assert (n["op"], n["section"], n["level"], n["key"], n["task"]) == (
-        "notify", "kanban", "success", "kanban:wait:card-1", "card-1")
+    assert (n["section"], n["level"], n["key"], n["task"]) == ("kanban", "success", "kanban:wait:card-1", "card-1")
     assert n["title"] == "Wait released: PR"
     assert "owner/repo#12" in n["text"] and "GREEN" in n["text"] and "github.com" not in n["text"]
 
@@ -83,8 +91,8 @@ def test_off_and_unused_inbox_post_nothing(monkeypatch, tmp_path, inbox, setting
     assert board.tasks["card-1"].status == "ready" and inbox.notices() == []
 
 
-def test_release_still_works_without_clarify(monkeypatch, tmp_path):
-    monkeypatch.setattr(ak, "_clarify_spool", lambda: None)
+def test_release_still_works_without_advanced_inbox(monkeypatch, tmp_path):
+    monkeypatch.setattr(ak, "_inbox_spool", lambda: None)
     monkeypatch.setattr(ak, "_last_gate_poll", {})
     board = FakeBoard()
     make_wait(monkeypatch, tmp_path, board)

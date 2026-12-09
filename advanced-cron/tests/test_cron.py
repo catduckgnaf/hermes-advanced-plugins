@@ -300,7 +300,7 @@ def test_copy_sends_new_output_only(plugin, hermes):
 
 
 def notices(plugin):
-    return plugin.runner.named("clarify", "notify")
+    return plugin.runner.named("advanced-inbox", "notify")
 
 
 def test_recovery_in_clarify_mode_posts_an_inbox_notice_only(plugin, failing, ledger):
@@ -324,7 +324,6 @@ def test_plain_mode_recovered_follows_the_notices_route(plugin, failing, ledger,
     assert len(plugin.runner.named("send")) == 1 and not notices(plugin)
     plugin.runner.notify_out = left
     ledger.succeed(prof, JOB["id"])
-    plugin._S["clarify"] = (True, time.monotonic())  # Advanced Clarify is installed: notices can use the Inbox
     plugin.ctx.settings["notify"] = "auto"
     plugin.scan(root)
     [call] = notices(plugin)
@@ -332,13 +331,15 @@ def test_plain_mode_recovered_follows_the_notices_route(plugin, failing, ledger,
     assert len(plugin.runner.named("send")) == 1 + sent
 
 
-def test_without_clarify_notices_stay_on_telegram(plugin, hermes):
+def test_without_advanced_inbox_notices_stay_on_telegram(plugin, hermes):
     root, prof = hermes
     write_jobs(prof, DIGEST)
     out = prof / "cron" / "output" / DIGEST["id"]
     out.mkdir(parents=True)
     (out / "2026-11-30_07-31-02.md").write_text("old")
-    plugin.ctx.settings.update(bot_chat_output="copy", notify="off", notices="inbox")
+    plugin.ctx.settings.update(bot_chat_output="copy", notices="inbox")
+    plugin.ctx.plugins.discard("advanced-inbox")
+    plugin.runner.fail.add("advanced-inbox")  # `hermes advanced-inbox --help` fails: not installed
     plugin.scan(root)
     (out / "2026-12-02_07-31-01.md").write_text("# Cron Job: x\n\n---\n\n- 3 new messages")
     plugin.scan(root)

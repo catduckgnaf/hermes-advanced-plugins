@@ -2,7 +2,7 @@
 
 ## 1.5.5
 
-- Skill and memory proposals in the Advanced Clarify Inbox (Hermes Desktop): each pending proposal is an inbox-only question, answered with Approve, Reject, Send back to improve (skills) or a typed Revise, and applied exactly as `/skill-review` or `/memory` would. Never a Telegram message: the digest stays the one Telegram prompt. Setting `inbox` (auto, on, off).
+- Skill and memory proposals in the Advanced Inbox (Hermes Desktop): each pending proposal is an inbox-only question, answered with Approve, Reject, Send back to improve (skills) or a typed Revise, and applied exactly as `/skill-review` or `/memory` would. Never a Telegram message: the digest stays the one Telegram prompt. Setting `inbox` (auto, on, off).
 - Failure and publish notices go to the Inbox or the digest by the new `notices` setting (default auto: the Inbox while a Desktop window reads it).
 
 ## 1.5.4

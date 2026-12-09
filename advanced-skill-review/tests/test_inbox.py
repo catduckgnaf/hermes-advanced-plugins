@@ -1,4 +1,4 @@
-"""The Advanced Clarify Inbox: skill and memory proposals as inbox-only questions, applied like /skill-review
+"""The Advanced Inbox: skill and memory proposals as inbox-only questions, applied like /skill-review
 and /memory, and notices routed to the Inbox or the digest."""
 import json
 import os

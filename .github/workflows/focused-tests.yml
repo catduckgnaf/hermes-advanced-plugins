@@ -50,3 +50,9 @@ jobs:
           HERMES_AGENT_REPO: ${{ github.workspace }}/hermes-agent
           PYTHONPATH: ${{ github.workspace }}/hermes-agent
         run: ../../hermes-agent/.venv/bin/python -m pytest -q
+      - name: Run advanced-inbox tests
+        working-directory: hermes-advanced-plugins/advanced-inbox
+        env:
+          HERMES_AGENT_REPO: ${{ github.workspace }}/hermes-agent
+          PYTHONPATH: ${{ github.workspace }}/hermes-agent
+        run: ../../hermes-agent/.venv/bin/python -m pytest -q

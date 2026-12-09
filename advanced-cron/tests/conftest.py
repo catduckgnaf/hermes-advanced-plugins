@@ -32,7 +32,7 @@ def pytest_configure(config):
 class FakeCtx:
     def __init__(self, settings):
         self.settings, self.hooks, self.commands, self.cli = settings, {}, {}, {}
-        self.plugins, self.answers, self.questions = {"advanced-clarify"}, [], []
+        self.plugins, self.answers, self.questions = {"advanced-clarify", "advanced-inbox"}, [], []
 
     def get_config(self, key, default=None):
         return self.settings.get(key, default)
@@ -59,11 +59,11 @@ class Runner:
 
     def __init__(self):
         self.calls, self.rows, self.fail, self.cards = [], {}, set(), {}
-        self.notify_out = "ok"  # what `hermes clarify notify` prints: inbox, telegram or inbox+telegram
+        self.notify_out = "ok"  # what `hermes advanced-inbox notify` prints: inbox, telegram or inbox+telegram
 
     def __call__(self, *args, timeout=120):
         self.calls.append(list(args))
-        if args[:2] == ("clarify", "notify") and "clarify" not in self.fail:
+        if args[:2] == ("advanced-inbox", "notify") and "advanced-inbox" not in self.fail:
             return True, self.notify_out
         if args[:2] == ("clarify", "list"):
             return True, json.dumps(list(self.rows.values()))

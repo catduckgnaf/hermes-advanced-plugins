@@ -1,4 +1,4 @@
-"""Staged memory writes (``memory.write_approval``), for the Advanced Clarify Inbox.
+"""Staged memory writes (``memory.write_approval``), for the Advanced Inbox.
 
 Core stages each memory write as ``<profile home>/pending/memory/<id>.json``: ``{id, summary, created_at,
 payload: {action, target, content, old_text, matched_entry, operations}}``. This module reads them, says

@@ -58,7 +58,7 @@ DEFAULTS = {"kanban_card": True, "telegram_message": True, "telegram_target": ""
             # Review and revision batches wait in Scheduled and open once a day at this hour (America/New_York;
             # -1 = no fixed hour), and at most max_batches_per_day new batches per title open in 24 h (0 = no cap).
             "batch_open_hour": 3, "max_batches_per_day": 1,
-            # Advanced Clarify Inbox (Hermes Desktop): each pending skill and memory proposal as an inbox-only
+            # Advanced Inbox (Hermes Desktop): each pending skill and memory proposal as an inbox-only
             # question there (never a Telegram message; the digest stays the Telegram prompt). auto = while a
             # Desktop window reads the Inbox; on; off.
             "inbox": "auto",
@@ -627,7 +627,7 @@ def _on_tick(dry_run: bool = False, **_: Any) -> None:
     threading.Thread(target=run, name="advanced-skill-review", daemon=True).start()
 
 
-# --------------------------------------------------------------------------- the Advanced Clarify Inbox
+# --------------------------------------------------------------------------- the Advanced Inbox
 
 INBOX_OPTIONS = ("Approve", "Reject")
 
@@ -640,7 +640,7 @@ def _inbox_on(root: Path) -> bool:
 
 
 def inbox_pass(root: Optional[Path] = None, now: Optional[float] = None) -> None:
-    """Pending skill and memory proposals as inbox-only questions in the Advanced Clarify Inbox (Hermes
+    """Pending skill and memory proposals as inbox-only questions in the Advanced Inbox (Hermes
     Desktop), answered there with Approve, Reject or (skills) Send back to improve, or a typed Revise. The
     answer is applied on the next pass exactly as /skill-review or /memory would. Never a Telegram message:
     the daily digest stays the one Telegram prompt. A proposal decided any other way loses its question."""
@@ -789,7 +789,7 @@ def _tell_owner(root: Path, text: str, level: str = "warning") -> None:
 
 
 def _notice(root: Path, text: str, *, level: str = "info", key: str = "") -> bool:
-    """Post ``text`` to the Advanced Clarify Inbox under ``notices``. True when the digest should still carry
+    """Post ``text`` to the Advanced Inbox under ``notices``. True when the digest should still carry
     it (routed to Telegram, or Advanced Clarify is not installed). Never raises."""
     try:
         return bool(asker.notify(root, text.split("\n", 1)[0][:120], text[:2000], level=level, key=key,

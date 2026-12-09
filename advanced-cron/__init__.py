@@ -43,7 +43,7 @@ IDLE_CARD = ("todo", "triage", "ready", "blocked", "scheduled")
 COPY_CHARS = 3500
 KEEP_DONE_DAYS = 30
 
-_S: dict[str, Any] = {"ctx": None, "busy": False, "last": 0.0, "clarify": None}
+_S: dict[str, Any] = {"ctx": None, "busy": False, "last": 0.0, "clarify": None, "inbox": None}
 _lock = threading.Lock()
 
 
@@ -98,6 +98,22 @@ def use_clarify() -> bool:
     if not found:
         found = run("clarify", "--help", timeout=60)[0]
     _S["clarify"] = (found, time.monotonic())
+    return found
+
+
+def use_inbox() -> bool:
+    """Advanced Inbox is enabled here (it takes the notices); cached for 10 minutes."""
+    cached = _S["inbox"]
+    if cached is not None and time.monotonic() - cached[1] < 600:
+        return cached[0]
+    found = False
+    try:
+        found = bool(_S["ctx"].has_plugin("advanced-inbox"))
+    except Exception:
+        pass
+    if not found:
+        found = run("advanced-inbox", "--help", timeout=60)[0]
+    _S["inbox"] = (found, time.monotonic())
     return found
 
 
@@ -172,13 +188,13 @@ def _send(text: str, subject: Optional[str] = None) -> bool:
 
 def _notice(title: str, text: str = "", *, level: str = "info", key: Optional[str] = None,
             subject: Optional[str] = None, telegram: bool = True) -> None:
-    """An FYI line (recovered, Bot Chat copy, redirect): to the Advanced Clarify Inbox and/or Telegram, per
-    the ``notices`` setting (``auto`` = the Inbox while a Desktop window reads it, else Telegram). Without
-    Advanced Clarify it is a Telegram message, as before. ``telegram=False`` posts to the Inbox only (when the
-    setting lets the Inbox have it), for news Telegram already got another way."""
+    """An FYI line (recovered, Bot Chat copy, redirect): to the Advanced Inbox and/or Telegram, per the
+    ``notices`` setting (``auto`` = the Inbox while a Desktop window reads it, else Telegram). Without Advanced
+    Inbox it is a Telegram message, as before. ``telegram=False`` posts to the Inbox only (when the setting lets
+    the Inbox have it), for news Telegram already got another way."""
     left = "telegram"
-    if use_clarify():
-        args = ["clarify", "notify", "--route", str(_setting("notices")), "--section", "cron", "--level", level]
+    if use_inbox():
+        args = ["advanced-inbox", "notify", "--route", str(_setting("notices")), "--section", "cron", "--level", level]
         args += (["--key", key] if key else []) + ["--title", core.short(title, 120), "--", text or title]
         ok, out = run(*args, timeout=60)
         last = (out or "").strip().splitlines()[-1:] if ok else []
