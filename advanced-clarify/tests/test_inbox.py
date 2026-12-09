@@ -125,6 +125,40 @@ def test_notices_never_reach_telegram_delivery_or_the_cli_listing(env):
         st.close()
 
 
+def test_inbox_only_questions_never_reach_telegram(env):
+    import asyncio
+    ask("skill-review:coding:p1:inbox", title="Approve?", options=["Approve", "Reject"], channel="inbox")
+    ask("q:telegram", title="Telegram too")
+    sent = []
+
+    class Bot:
+        async def send_message(self, **kw):
+            sent.append(kw["text"])
+            return SimpleNamespace(message_id=len(sent))
+
+    st = acl.store()
+    try:
+        assert asyncio.run(acl.deliver(st, Bot(), "42", {})) == 1
+        assert sent == ["Telegram too\nAbout q:telegram\nSeen " + sent[0].rsplit("Seen ", 1)[1]]
+        assert st.get("skill-review:coding:p1:inbox")["dirty"] == 0  # settled, not retried every pass
+    finally:
+        st.close()
+    assert acl.inbox_act("skill-review:coding:p1:inbox", "o0", count=1)["message"] == "Answered: Approve"
+
+
+def test_spool_ask_inbox_only_and_inbox_active(env, capsys):
+    spec = importlib.util.spec_from_file_location("acl_spool_ask", ROOT / "clarify_spool.py")
+    sp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sp)
+    assert sp.main(["inbox-active"]) == 1
+    assert sp.main(["ask", "--key", "memory-review:homelab:m1", "--inbox-only", "--option", "Approve",
+                    "Remember the NAS IP?"]) == 0
+    ingest_spool(env.dir)
+    assert row("memory-review:homelab:m1")["channel"] == "inbox"
+    acl.inbox_items(seen=True)
+    assert sp.main(["inbox-active"]) == 0
+
+
 # ------------------------------------------------------------------ answering, reading, clearing
 
 def test_answering_uses_the_telegram_path_marks_read_and_follows_through(env):

@@ -89,6 +89,8 @@ def clean_event(ev: dict) -> dict:
             options.append({"label": label, "description": str(opt.get("description") or "").strip()[:200]})
     out["options"] = options
     out["section"] = section_for(key, ev.get("section"))
+    # "inbox": answered in the Desktop Inbox only, never sent to Telegram (for plugins with their own digest)
+    out["channel"] = "inbox" if ev.get("channel") == "inbox" else None
     return out
 
 
@@ -237,8 +239,9 @@ def is_owner(user_id: Any, owners: set) -> bool:
 
 
 def delivery(row: dict) -> Optional[str]:
-    """'send', 'edit' or None for a dirty row: a new message only for an open question without one."""
-    if not row["dirty"]:
+    """'send', 'edit' or None for a dirty row: a new message only for an open question without one. An
+    inbox-only question (``channel`` inbox) never reaches Telegram."""
+    if not row["dirty"] or row.get("channel") == "inbox":
         return None
     if row.get("msg"):
         return "edit"
@@ -285,12 +288,12 @@ CREATE TABLE IF NOT EXISTS q(
   count INTEGER NOT NULL DEFAULT 1, first_seen REAL, last_seen REAL, answer TEXT, answered_at REAL,
   snooze_until REAL, note TEXT, chat TEXT, msg TEXT, nonce TEXT UNIQUE, dirty INTEGER NOT NULL DEFAULT 1,
   kanban TEXT, kanban_at REAL, checked_at REAL, revise_msg TEXT, section TEXT, level TEXT, read_at REAL,
-  cleared_at REAL);
+  cleared_at REAL, channel TEXT);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 """
 # Columns added after 1.0: (name, type) added to older stores on open.
 _ADDED = (("revise_msg", "TEXT"), ("section", "TEXT"), ("level", "TEXT"), ("read_at", "REAL"),
-          ("cleared_at", "REAL"))
+          ("cleared_at", "REAL"), ("channel", "TEXT"))
 
 
 class Store:
@@ -367,7 +370,7 @@ class Store:
             if row and row["state"] == NOTICE:
                 raise ValueError(f"{key} is a notice, not a question")
             fields = {k: ev[k] for k in ("title", "text", "why", "need", "recommended", "profile", "source",
-                                         "task", "board", "section")}
+                                         "task", "board", "section", "channel")}
             fields["options"] = json.dumps(ev["options"])
             if not row:
                 cols = ", ".join(fields)

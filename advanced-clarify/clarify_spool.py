@@ -116,12 +116,14 @@ def parser() -> argparse.ArgumentParser:
     a.add_argument("--need")
     a.add_argument("--option", action="append", default=[], metavar="LABEL")
     a.add_argument("--recommended")
+    a.add_argument("--inbox-only", action="store_true", help="Answer in the Desktop Inbox only, never Telegram")
     a.add_argument("text", nargs="?", default="")
     sub.add_parser("clear", help="The problem went away: mark it resolved").add_argument("--key", required=True)
     sub.add_parser("answer", help="Print the last answer (exit 0 answered, 1 not yet, 2 unknown key)") \
         .add_argument("--key", required=True)
     add_notify_arguments(sub.add_parser(
         "notify", help="Post an Inbox notice; prints inbox, telegram or inbox+telegram (what is left to send)"))
+    sub.add_parser("inbox-active", help="Exit 0 when a Desktop window opened the Inbox lately, else 1")
     return p
 
 
@@ -152,6 +154,8 @@ def main(argv: Optional[list] = None) -> int:
             print(f"clarify_spool: {exc}", file=sys.stderr)
             return 2
         return 0
+    if args.clarify_cmd == "inbox-active":
+        return 0 if _core().inbox_active(data_dir()) else 1
     if args.clarify_cmd == "answer":
         code, out, state = answer(args.key)
         if out:
@@ -162,7 +166,7 @@ def main(argv: Optional[list] = None) -> int:
     if args.clarify_cmd == "ask":
         ev.update(title=args.title, text=args.text, why=args.why, need=args.need, options=args.option,
                   recommended=args.recommended, profile=os.environ.get("HERMES_PROFILE") or "default",
-                  source="script")
+                  source="script", channel="inbox" if args.inbox_only else None)
     try:
         how = spool(ev)
     except ValueError as exc:

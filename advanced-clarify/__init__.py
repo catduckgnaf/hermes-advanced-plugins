@@ -832,6 +832,7 @@ def _cli_setup(parser: Any) -> None:
     a.add_argument("--need")
     a.add_argument("--option", action="append", default=[], metavar="LABEL")
     a.add_argument("--recommended")
+    a.add_argument("--inbox-only", action="store_true", help="Answer in the Desktop Inbox only, never Telegram")
     a.add_argument("text", nargs="?", default="")
     for name, text in (("clear", "The problem went away: mark it resolved"),
                        ("answer", "Print the last answer (exit 0 answered, 1 not yet, 2 unknown key)")):
@@ -841,10 +842,13 @@ def _cli_setup(parser: Any) -> None:
     ls.add_argument("--json", action="store_true")
     add_notify_arguments(sub.add_parser(
         "notify", help="Post an Inbox notice; prints inbox, telegram or inbox+telegram (what is left to send)"))
+    sub.add_parser("inbox-active", help="Exit 0 when a Desktop window opened the Inbox lately, else 1")
 
 
 def _cli(args: Any) -> None:
     cmd = args.clarify_cmd
+    if cmd == "inbox-active":
+        sys.exit(0 if core.inbox_active(data_dir()) else 1)
     if cmd == "notify":
         try:
             print(notify(notice_event(args, os.environ.get("HERMES_PROFILE") or _S["profile"]), args.route))
@@ -857,7 +861,7 @@ def _cli(args: Any) -> None:
         if cmd == "ask":
             ev.update(title=args.title, text=args.text, why=args.why, need=args.need, options=args.option,
                       recommended=args.recommended, profile=os.environ.get("HERMES_PROFILE") or _S["profile"],
-                      source="script")
+                      source="script", channel="inbox" if args.inbox_only else None)
         try:
             how = ask(ev)
         except ValueError as exc:
