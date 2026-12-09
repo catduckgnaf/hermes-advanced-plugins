@@ -64,15 +64,17 @@ def test_sections_come_from_the_key_or_the_notice(env):
     ask("backup:nightly", title="Checksum mismatch")
     note("Skill published", section="skill-review", level="success", key="sr:pub:1")
     note("CI passed for owner/repo#12", section="kanban", task="t_9")
+    note("Skills repo pull failed", section="alerts", level="warning", key="alert:skills-pull:failed")
 
     out = acl.inbox_items()
     sections = {i["key"]: i["section"] for i in out["items"]}
     assert sections == {"skill-review:coding:p1": "skill-review", "memory-review:homelab:m1": "skill-review",
                         "cron:default:inc9": "cron", "kanban:t_42:abcd1234": "kanban", "backup:nightly": "clarify",
-                        "sr:pub:1": "skill-review", next(k for k in sections if k.startswith("notice:")): "kanban"}
+                        "sr:pub:1": "skill-review", next(k for k in sections if k.startswith("notice:")): "kanban",
+                        "alert:skills-pull:failed": "alerts"}
     assert out["sections"]["skill-review"] == {"label": "Skills & memory", "waiting": 3, "unread": 3,
                                                "needs_you": 2}
-    assert out["unread"] == 7 and out["needs_you"] == 5
+    assert out["unread"] == 8 and out["needs_you"] == 5
     assert out["tasks"] == ["t_42"]  # only cards whose worker waits on an open question
     skill = next(i for i in out["items"] if i["key"] == "skill-review:coding:p1")
     assert skill["type"] == "question" and skill["options"][0] == {

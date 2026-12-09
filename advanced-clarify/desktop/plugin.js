@@ -11,12 +11,13 @@ import { useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'advanced-clarify'
-const PATH = '/inbox'
+// Not /inbox: Hermes 1.0 has its own Inbox (finished cron runs) there, and a built-in route wins.
+const PATH = '/advanced-inbox'
 const EVENT = `plugin.${ID}.inbox.changed`
 const KEY = [ID, 'inbox']
 const POLL_MS = 15_000
 const WATCH_MS = 60_000
-const SECTIONS = ['all', 'clarify', 'skill-review', 'cron', 'kanban']
+const SECTIONS = ['all', 'clarify', 'skill-review', 'cron', 'kanban', 'alerts']
 const POPUPS = [
   { id: 'off', label: 'Off' },
   { id: 'needs-you', label: 'Needs you' },
@@ -181,7 +182,7 @@ function InboxPage({ ctx }) {
   const readNotices = items.filter(i => i.type === 'notice' && i.read && !i.cleared).length
 
   const head = jsxs('header', { className: 'acl-inbox-head', children: [
-    jsx('h2', { className: 'acl-inbox-title', children: 'Inbox' }),
+    jsx('h2', { className: 'acl-inbox-title', children: 'Advanced Inbox' }),
     jsx('span', { className: 'acl-inbox-sub', children: data
       ? [data.needs_you ? `${data.needs_you} need${data.needs_you === 1 ? 's' : ''} you` : 'Nothing needs you',
           data.unread ? `${data.unread} unread` : ''].filter(Boolean).join(' · ')
@@ -209,7 +210,7 @@ function InboxPage({ ctx }) {
     body = jsx(GlyphSpinner, { ariaLabel: 'Loading' })
   } else if (items.length === 0) {
     body = jsx(EmptyState, { title: view === 'all' ? 'Nothing here yet' : 'Nothing waiting',
-      description: 'Questions, skill and memory proposals, cron failures and Kanban waits show up here.' })
+      description: 'Questions, skill and memory proposals, cron failures, Kanban waits and alerts show up here.' })
   } else {
     body = jsx('div', { className: 'acl-inbox-list', children: items.map(item =>
       jsx(Item, { item, busy: act.isPending, showSection: section === 'all', act: b => act.mutate(b) },
@@ -235,7 +236,8 @@ function SettingsPage({ ctx }) {
     jsx(SegmentedControl, { value: mode, options: POPUPS, onChange: id => { $popups.set(id); ctx.storage.set('popups', id) } }),
     jsx('h3', { children: 'Where notices go' }),
     jsx('p', { children: 'Each plugin has a notices setting (auto, inbox, telegram or both) in its plugin settings. With ' +
-      'auto, notices come here while you use this Inbox and go to Telegram (or the skill digest) otherwise.' })
+      'auto, notices come here while you use the Advanced Inbox and go to Telegram (or the skill digest) otherwise. ' +
+      'Hermes' own Inbox (finished scheduled jobs) is separate.' })
   ] })
 }
 
@@ -253,11 +255,11 @@ export default {
 
     ctx.registerMany([
       { id: 'page', area: ROUTES_AREA, data: { path: PATH }, render: () => jsx(InboxPage, { ctx }) },
-      { id: 'open', area: PALETTE_AREA, data: { id: `${ID}.open`, label: 'Open Inbox',
+      { id: 'open', area: PALETTE_AREA, data: { id: `${ID}.open`, label: 'Open Advanced Inbox',
         keywords: ['inbox', 'clarify', 'questions', 'skill review', 'memory', 'cron', 'notifications'],
         run: () => host.navigate(PATH) } }
     ])
-    ctx.registerSettingsPage({ id: 'inbox', title: 'Inbox', icon: 'inbox', render: () => jsx(SettingsPage, { ctx }) })
+    ctx.registerSettingsPage({ id: 'inbox', title: 'Advanced Inbox', icon: 'inbox', render: () => jsx(SettingsPage, { ctx }) })
 
     // Sidebar row right under Kanban (order 50), with the unread count; re-registered when it changes.
     let disposeNav = () => {}
@@ -267,7 +269,7 @@ export default {
       navUnread = unread
       disposeNav()
       disposeNav = ctx.register({ id: 'nav', area: SIDEBAR_NAV_AREA, order: 51,
-        data: { path: PATH, label: unread ? `Inbox ${unread}` : 'Inbox', codicon: 'inbox' } })
+        data: { path: PATH, label: unread ? `Advanced Inbox ${unread}` : 'Advanced Inbox', codicon: 'inbox' } })
     }
     nav(0)
 
@@ -280,7 +282,7 @@ export default {
       const open = tasks
       disposeBadge = ctx.register({ id: 'needs-you', area: KANBAN_CARD_AREAS.badges, data: {
         decorate: card => (open.has(card.id) && card.status === 'blocked'
-          ? { label: 'Needs you', tone: 'orange', tooltip: 'Its question is waiting in the Inbox.' } : null)
+          ? { label: 'Needs you', tone: 'orange', tooltip: 'Its question is waiting in the Advanced Inbox.' } : null)
       } })
     }
     paint()

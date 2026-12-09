@@ -568,7 +568,8 @@ def _ensure_loop(**_: Any) -> None:
 
 # One section per plugin that posts here. Questions take theirs from the key prefix (core.section_for);
 # notices name it. Advanced Skill Review, Advanced Cron and Advanced Kanban ask and notify through this inbox.
-SECTION_LABELS = {"clarify": "Questions", "skill-review": "Skills & memory", "cron": "Cron", "kanban": "Kanban"}
+SECTION_LABELS = {"clarify": "Questions", "skill-review": "Skills & memory", "cron": "Cron", "kanban": "Kanban",
+                  "alerts": "Alerts"}
 ANSWERS = ("o0", "o1", "o2", "o3", "o4", "o5", "s", "a", "r")
 MARKS = ("read", "unread", "clear")
 WAITING = ("open", "snoozed")

@@ -20,7 +20,7 @@ from typing import Any, Callable, Optional
 ACTIVE = ("open", "snoozed", "acked")
 NOTICE = "notice"   # state of an inbox notice: no answer, only read and cleared
 # Inbox sections, one per plugin that posts to it; a question's section comes from its key prefix.
-SECTIONS = ("clarify", "skill-review", "cron", "kanban")
+SECTIONS = ("clarify", "skill-review", "cron", "kanban", "alerts")  # alerts: host scripts, watchdogs
 SECTION_PREFIXES = (("skill-review:", "skill-review"), ("memory-review:", "skill-review"),
                     ("cron:", "cron"), ("kanban:", "kanban"))
 LEVELS = ("info", "success", "warning", "error")
