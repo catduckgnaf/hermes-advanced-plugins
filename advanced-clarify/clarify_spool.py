@@ -80,6 +80,7 @@ def notify(event: dict, route: str = "auto") -> str:
     ``inbox+telegram``. A spool that cannot be written falls back to ``telegram``, so no notice is lost.
     Raises ValueError for a bad event."""
     core = _core()
+    core.clean_event({**event, "op": "notify"})  # a bad notice is refused whichever way it would go
     to_inbox, to_telegram = core.route(route, core.inbox_active(data_dir()))
     if to_inbox:
         try:

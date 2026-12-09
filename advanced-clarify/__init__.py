@@ -710,7 +710,8 @@ def inbox_bulk(action: str, section: Optional[str] = None) -> dict:
 
 def notify(event: dict, route: str = "auto") -> str:
     """Post a notice from inside Hermes (other plugins use ``clarify_spool.py notify``). Same contract: returns
-    ``inbox``, ``telegram`` (the caller sends it) or ``inbox+telegram``."""
+    ``inbox``, ``telegram`` (the caller sends it) or ``inbox+telegram``. Raises ValueError for a bad notice."""
+    core.clean_event({**event, "op": "notify"})
     to_inbox, to_telegram = core.route(route, core.inbox_active(data_dir()))
     if to_inbox:
         try:
