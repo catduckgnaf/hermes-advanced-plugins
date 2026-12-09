@@ -1,0 +1,10 @@
+{
+  "name": "advanced-clarify",
+  "label": "Inbox",
+  "description": "Open Advanced Clarify questions, including skill proposals and cron failures. The page lives in the Desktop app; the web dashboard only mounts the backend.",
+  "icon": "Inbox",
+  "version": "1.1.7",
+  "tab": { "hidden": true },
+  "entry": "dist/index.js",
+  "api": "plugin_api.py"
+}

@@ -490,6 +490,10 @@ async def _pass() -> None:
             else:
                 log.warning("no target chat: set plugins.entries.%s.settings.chat_id", PLUGIN)
             _refresh_watched(st)
+            sig = _signature(st)
+            if sig != _S.get("sig"):
+                _S["sig"] = sig
+                _broadcast()
         finally:
             st.close()
 
@@ -556,6 +560,113 @@ def _ensure_loop(**_: Any) -> None:
         start()
     else:
         loop.call_soon_threadsafe(start)
+
+
+# --------------------------------------------------------------------------- Inbox (the Desktop page)
+
+# Which plugin asked, by key prefix: Advanced Skill Review and Advanced Cron ask through this inbox.
+KINDS = (("skill-review:", "skill-review", "Skill review"), ("cron:", "cron", "Cron"),
+         ("kanban:", "kanban", "Kanban"))
+INBOX_ACTIONS = ("o0", "o1", "o2", "o3", "o4", "o5", "s", "a", "r")
+_STATE_ORDER = {"open": 0, "snoozed": 1, "acked": 2, "answered": 3, "resolved": 4}
+
+
+def _kind(row: dict) -> tuple[str, str]:
+    for prefix, kind, label in KINDS:
+        if row["key"].startswith(prefix):
+            return kind, label
+    return ("kanban", "Kanban") if row.get("task") else ("question", "Question")
+
+
+def _item(row: dict, books: dict) -> dict:
+    v = core.view(row, core.match_runbook(books, row["key"]))
+    answer = row.get("answer") or ""
+    kind, label = _kind(row)
+    return {
+        "key": row["key"], "kind": kind, "kind_label": label, "state": row["state"], "count": row["count"],
+        "title": v["title"], "text": v["text"] if v["text"] != v["title"] else "", "why": v["why"],
+        "need": v["need"], "profile": row.get("profile") or "", "source": row.get("source") or "",
+        "task": row.get("task") or "", "board": row.get("board") or "",
+        "first_seen": row.get("first_seen"), "last_seen": row.get("last_seen"),
+        "answered_at": row.get("answered_at"), "snooze_until": row.get("snooze_until"),
+        "note": row.get("note") or "", "revised": core.is_revise(answer),
+        "answer": answer[len(core.REVISE):] if core.is_revise(answer) else answer,
+        "options": [{"action": f"o{i}", "label": o["label"], "description": o.get("description") or "",
+                     "recommended": o["label"] == v["recommended"]} for i, o in enumerate(v["options"])],
+    }
+
+
+def inbox_items(include_done: bool = False) -> dict:
+    """Everything the Inbox page shows: open questions first, then snoozed and acknowledged ones (and, with
+    ``include_done``, answered and resolved). ``tasks`` lists the Kanban cards with an open question."""
+    st = store()
+    try:
+        books = runbooks()
+        rows = st.rows(core.ACTIVE + (("answered", "resolved") if include_done else ()))
+        rows.sort(key=lambda r: (_STATE_ORDER.get(r["state"], 9), -(r["last_seen"] or 0)))
+        items = [_item(r, books) for r in rows]
+        return {"items": items, "open": sum(1 for i in items if i["state"] == "open"),
+                "tasks": sorted({i["task"] for i in items if i["task"] and i["state"] == "open"}),
+                "spooled": len(core.spooled(data_dir())), "delivering": _S.get("app") is not None}
+    finally:
+        st.close()
+
+
+def inbox_act(key: str, action: str, count: Optional[int] = None, text: Optional[str] = None) -> dict:
+    """Answer from the Inbox through the same path as a Telegram tap (``apply``) or a typed Revise
+    (``revise``). ``count`` is the repeat count the page showed: a question that came back since is not
+    answered blind. Telegram and Kanban follow-through happen on the delivery loop, nudged here."""
+    if action not in INBOX_ACTIONS:
+        return {"ok": False, "message": "Unknown action."}
+    st = store()
+    try:
+        row = st.get(str(key or ""))
+        if row is None:
+            return {"ok": False, "message": "Already handled or expired."}
+        if count is not None and int(count) != row["count"]:
+            return {"ok": False, "message": "This question changed since the page loaded; refresh.",
+                    "item": _item(row, runbooks())}
+        if action == "r":
+            if not str(text or "").strip():
+                return {"ok": False, "message": "A revision needs some text."}
+            said = revise(st, row, text)
+        else:
+            said = apply(st, row, action)
+        after = st.get(row["key"])
+        ok = after is not None and (after["state"], after["answer"]) != (row["state"], row["answer"])
+        item = _item(after, runbooks()) if after else None
+    finally:
+        st.close()
+    if ok:
+        _nudge()
+        _broadcast()
+    return {"ok": ok, "message": said, "item": item}
+
+
+def _nudge() -> None:
+    """Run one delivery pass now on the gateway loop, so Telegram and Kanban catch up with an Inbox answer
+    without waiting for the next poll. Without a connected gateway the answer waits for the next pass."""
+    loop = _S.get("loop")
+    if loop is None or not getattr(loop, "is_running", lambda: False)():
+        return
+    try:
+        asyncio.run_coroutine_threadsafe(_pass(), loop)
+    except Exception as exc:
+        log.debug("inbox nudge failed: %s", exc)
+
+
+def _broadcast() -> None:
+    """Tell connected Desktop windows the inbox changed (``plugin.advanced-clarify.inbox.changed``). The page
+    also polls, so a Hermes without the event stream only loses the instant refresh."""
+    try:
+        from hermes_cli.plugin_events import broadcast_plugin_event
+        broadcast_plugin_event(PLUGIN, "inbox.changed", {})
+    except Exception:
+        pass
+
+
+def _signature(st: core.Store) -> tuple:
+    return tuple((r["key"], r["state"], r["count"]) for r in st.rows(core.ACTIVE))
 
 
 # --------------------------------------------------------------------------- /clarify-review
