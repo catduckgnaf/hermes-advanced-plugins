@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.5
+
+- Skill and memory proposals in the Advanced Clarify Inbox (Hermes Desktop): each pending proposal is an inbox-only question, answered with Approve, Reject, Send back to improve (skills) or a typed Revise, and applied exactly as `/skill-review` or `/memory` would. Never a Telegram message: the digest stays the one Telegram prompt. Setting `inbox` (auto, on, off).
+- Failure and publish notices go to the Inbox or the digest by the new `notices` setting (default auto: the Inbox while a Desktop window reads it).
+
 ## 1.5.4
 
 - `/skill-review` works again from the Hermes 1.0 Desktop, CLI and TUI. Hermes 1.0 runs their plugin commands through the gateway with a `local` source instead of none, so they were refused as an unlisted chat. Messaging chats still need `owner_ids`.

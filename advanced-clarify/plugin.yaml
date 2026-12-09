@@ -1,7 +1,7 @@
 name: advanced-clarify
 label: Advanced Clarify
 kind: standalone
-version: 1.1.7
+version: 1.1.8
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-clarify
 description: >
@@ -14,8 +14,9 @@ description: >
   start-up. Runbooks explain each alert in one auditable file; TTLs, and check commands set only in
   the owner's config, close items by themselves. One tool, one CLI command, one slash command, two narrowly scoped Telegram handlers
   (buttons, and replies to its own messages), and one Kanban dispatch tick hook that restarts
-  delivery after a plugin reload. The Hermes Desktop app gets an Inbox page (desktop/plugin.js) that
-  lists the same questions and answers them through the same path, backed by dashboard/plugin_api.py.
+  delivery after a plugin reload. The Hermes Desktop app gets an Inbox page (desktop/plugin.js): a section per
+  advanced plugin, questions answered through the same path as Telegram, notices read and cleared, optional
+  pop-ups; backed by dashboard/plugin_api.py. Plugins post notices with `notify` (Inbox or Telegram by route).
 requires_hermes: ">=0.23.5"
 provides_tools:
   - clarify_later
