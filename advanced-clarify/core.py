@@ -18,14 +18,10 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 ACTIVE = ("open", "snoozed", "acked")
-NOTICE = "notice"   # state of an inbox notice: no answer, only read and cleared
-# Inbox sections, one per plugin that posts to it; a question's section comes from its key prefix.
-SECTIONS = ("clarify", "skill-review", "cron", "kanban", "alerts")  # alerts: host scripts, watchdogs
+# Advanced Inbox sections a question can belong to; it comes from the key prefix unless the ask names one.
+SECTIONS = ("clarify", "skill-review", "cron", "kanban", "alerts")
 SECTION_PREFIXES = (("skill-review:", "skill-review"), ("memory-review:", "skill-review"),
                     ("cron:", "cron"), ("kanban:", "kanban"))
-LEVELS = ("info", "success", "warning", "error")
-INBOX_ACTIVE_DAYS = 14  # notices go to the Inbox (route auto) while a Desktop window opened it this recently
-NOTICE_DAYS = 30        # cleared notices, and read ones, are dropped after this long
 CB_RE = re.compile(r"^acl:([0-9a-f]{10}):(o[0-5]|s|a|r)$")
 KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,119}$")
 OPTION_ACTIONS = ("answer", "snooze", "ack", "kanban")
@@ -55,25 +51,13 @@ def section_for(key: str, section: Any = None) -> str:
 
 
 def clean_event(ev: dict) -> dict:
-    """Validate and normalise one spool event (ask, clear or notify). Raises ValueError. A notify without a
-    key gets a unique one; with a key, a repeat updates that notice instead of adding another."""
+    """Validate and normalise one spool event (ask or clear). Raises ValueError."""
     op = ev.get("op")
-    if op == "notify" and not str(ev.get("key") or "").strip():
-        ev = {**ev, "key": f"notice:{time.time_ns():x}{secrets.token_hex(2)}"}
     key = str(ev.get("key") or "").strip()
-    if op not in ("ask", "clear", "notify") or not KEY_RE.match(key):
-        raise ValueError("event needs op ask|clear|notify and a key of letters, digits and ._:/@- (max 120)")
+    if op not in ("ask", "clear") or not KEY_RE.match(key):
+        raise ValueError("event needs op ask|clear and a key of letters, digits and ._:/@- (max 120)")
     out: dict[str, Any] = {"op": op, "key": key, "ts": float(ev.get("ts") or time.time())}
     if op == "clear":
-        return out
-    if op == "notify":
-        for field, limit in (("title", 120), ("text", 2000), ("profile", 64), ("source", 16), ("task", 64),
-                             ("board", 64)):
-            out[field] = str(ev.get(field) or "").strip()[:limit] or None
-        if not out["text"] and not out["title"]:
-            raise ValueError("notify needs text or a title")
-        out["section"] = section_for(key, ev.get("section"))
-        out["level"] = ev.get("level") if ev.get("level") in LEVELS else "info"
         return out
     for field, limit in (("title", 120), ("text", 2000), ("why", 1000), ("need", 500), ("recommended", 40),
                          ("profile", 64), ("source", 16), ("task", 64), ("board", 64)):
@@ -89,7 +73,7 @@ def clean_event(ev: dict) -> dict:
             options.append({"label": label, "description": str(opt.get("description") or "").strip()[:200]})
     out["options"] = options
     out["section"] = section_for(key, ev.get("section"))
-    # "inbox": answered in the Desktop Inbox only, never sent to Telegram (for plugins with their own digest)
+    # "inbox": answered in the Advanced Inbox only, never sent to Telegram (for plugins with their own digest)
     out["channel"] = "inbox" if ev.get("channel") == "inbox" else None
     return out
 
@@ -238,45 +222,18 @@ def is_owner(user_id: Any, owners: set) -> bool:
     return bool(owners) and "*" not in owners and str(user_id) in owners
 
 
-def delivery(row: dict) -> Optional[str]:
-    """'send', 'edit' or None for a dirty row: a new message only for an open question without one. An
-    inbox-only question (``channel`` inbox) never reaches Telegram."""
+def delivery(row: dict, telegram: bool = True) -> Optional[str]:
+    """'send', 'edit', 'hold' or None for a dirty row: a new message only for an open question without one.
+    An inbox-only question (``channel`` inbox) never reaches Telegram (None: settled). With ``telegram``
+    False (questions go to the Advanced Inbox for now) a question without a message is held: it stays dirty,
+    so it is sent after all if Telegram delivery comes back. A question already on Telegram is still edited."""
     if not row["dirty"] or row.get("channel") == "inbox":
         return None
+    if not row.get("msg") and not telegram:
+        return "hold" if row["state"] == "open" else None
     if row.get("msg"):
         return "edit"
     return "send" if row["state"] == "open" else None
-
-
-def inbox_active(data_dir: Path, now: Optional[float] = None) -> bool:
-    """Has a Desktop window opened the Inbox in the last ``INBOX_ACTIVE_DAYS``? Read-only; False when there
-    is no store yet. This is what route ``auto`` asks before choosing the Inbox over Telegram."""
-    path = Path(data_dir) / "clarify.db"
-    if not path.exists():
-        return False
-    try:
-        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
-        try:
-            r = db.execute("SELECT v FROM meta WHERE k='inbox_seen'").fetchone()
-        finally:
-            db.close()
-        seen = float(r[0]) if r else 0.0
-    except (sqlite3.Error, ValueError):
-        return False
-    return (now if now is not None else time.time()) - seen < INBOX_ACTIVE_DAYS * DAY
-
-
-def route(setting: Any, active: bool) -> tuple[bool, bool]:
-    """``(to_inbox, to_telegram)`` for a notice under a plugin's ``notices`` setting: ``inbox``, ``telegram``,
-    ``both``, or ``auto`` (the default: the Inbox while a Desktop window uses it, else Telegram)."""
-    value = str(setting or "auto").strip().lower()
-    if value == "inbox":
-        return True, False
-    if value == "telegram":
-        return False, True
-    if value == "both":
-        return True, True
-    return (True, False) if active else (False, True)
 
 
 # --------------------------------------------------------------------------- store
@@ -341,34 +298,14 @@ class Store:
         ev = clean_event(ev)
         key, now = ev["key"], ev["ts"]
 
-        def notice(row: Optional[dict]) -> str:
-            fields = {k: ev[k] for k in ("title", "text", "profile", "source", "task", "board", "section", "level")}
-            if row and row["state"] != NOTICE:
-                raise ValueError(f"{key} is a question, not a notice")
-            if not row:
-                cols = ", ".join(fields)
-                self.db.execute(f"INSERT INTO q(key, {cols}, state, first_seen, last_seen, dirty) "
-                                f"VALUES(?, {', '.join('?' * len(fields))}, ?, ?, ?, 0)",
-                                (key, *fields.values(), NOTICE, now, now))
-                return "new"
-            # The same notice again: updated, unread and back in the Inbox.
-            sets = ", ".join(f"{k}=?" for k in fields)
-            self.db.execute(f"UPDATE q SET {sets}, count=count+1, last_seen=?, read_at=NULL, cleared_at=NULL "
-                            "WHERE key=?", (*fields.values(), now, key))
-            return "repeat"
-
         def tx() -> str:
             row = self.get(key)
-            if ev["op"] == "notify":
-                return notice(row)
             if ev["op"] == "clear":
-                if not row or row["state"] in ("resolved", NOTICE):
+                if not row or row["state"] == "resolved":
                     return "ignored"
                 self.db.execute("UPDATE q SET state='resolved', answered_at=?, note='cleared by its source', "
                                 "nonce=NULL, dirty=1 WHERE key=?", (now, key))
                 return "cleared"
-            if row and row["state"] == NOTICE:
-                raise ValueError(f"{key} is a notice, not a question")
             fields = {k: ev[k] for k in ("title", "text", "why", "need", "recommended", "profile", "source",
                                          "task", "board", "section", "channel")}
             fields["options"] = json.dumps(ev["options"])
@@ -439,14 +376,10 @@ class Store:
                                "randomblob(5))), dirty=1, read_at=NULL WHERE state='snoozed' AND snooze_until<=?",
                                (self.clock(),)).rowcount
 
-    # ------------------------------------------------------------------ Inbox: notices, read and cleared
-
-    def notices(self, *, cleared: bool = False) -> list[dict]:
-        where = "1" if cleared else "cleared_at IS NULL"
-        return self.rows((NOTICE,), where)
+    # ------------------------------------------------------------------ the Advanced Inbox: read state
 
     def mark_read(self, keys: list, read: bool = True) -> int:
-        """Read (or unread again) the given questions and notices. Returns how many changed."""
+        """Read (or unread again) the given questions in the Advanced Inbox. Returns how many changed."""
         if not keys:
             return 0
         marks = ",".join("?" * len(keys))
@@ -454,33 +387,6 @@ class Store:
         cond = "read_at IS NULL" if read else "read_at IS NOT NULL"
         return self.db.execute(f"UPDATE q SET read_at=? WHERE key IN ({marks}) AND {cond}",
                                (value, *keys)).rowcount
-
-    def clear_notices(self, keys: list) -> int:
-        """Clear notices from the Inbox (kept for ``NOTICE_DAYS``, shown under All). Questions are untouched:
-        clearing one is answering it (Ack), which goes through the plugin's answer path."""
-        if not keys:
-            return 0
-        marks = ",".join("?" * len(keys))
-        now = self.clock()
-        return self.db.execute(f"UPDATE q SET cleared_at=?, read_at=COALESCE(read_at, ?) WHERE key IN ({marks}) "
-                               f"AND state=? AND cleared_at IS NULL", (now, now, *keys, NOTICE)).rowcount
-
-    def purge_notices(self) -> int:
-        """Drop notices cleared, or read, more than ``NOTICE_DAYS`` ago."""
-        cutoff = self.clock() - NOTICE_DAYS * DAY
-        return self.db.execute("DELETE FROM q WHERE state=? AND (cleared_at<? OR (cleared_at IS NULL AND "
-                               "read_at<?))", (NOTICE, cutoff, cutoff)).rowcount
-
-    def touch_inbox(self) -> None:
-        """A Desktop window opened the Inbox: notices with route ``auto`` go there for a while."""
-        self.db.execute("INSERT OR REPLACE INTO meta VALUES('inbox_seen', ?)", (str(self.clock()),))
-
-    def inbox_seen(self) -> float:
-        r = self.db.execute("SELECT v FROM meta WHERE k='inbox_seen'").fetchone()
-        try:
-            return float(r[0]) if r else 0.0
-        except ValueError:
-            return 0.0
 
     def mark_delivered(self, key: str, chat: Optional[str] = None, msg: Optional[str] = None) -> None:
         self.db.execute("UPDATE q SET dirty=0, chat=COALESCE(?, chat), msg=COALESCE(?, msg) WHERE key=?",

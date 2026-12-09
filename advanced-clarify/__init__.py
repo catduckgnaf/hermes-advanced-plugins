@@ -25,7 +25,6 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import core
-from .clarify_spool import add_notify_arguments, notice_event
 
 log = logging.getLogger("advanced-clarify")
 PLUGIN = "advanced-clarify"
@@ -377,7 +376,6 @@ def housekeeping(st: core.Store, books: dict, run_check=None, checks: Optional[d
     """Spool, snoozes, TTLs, owner checks and Kanban follow-through. No Telegram here."""
     st.ingest_spool(data_dir())
     st.wake_snoozed()
-    st.purge_notices()
     now = st.clock()
     check_every = core.parse_duration(_setting("check_every"), 600)
     checks = owner_checks() if checks is None else checks
@@ -444,10 +442,15 @@ def _kanban_followup(st: core.Store, row: dict) -> None:
     st.set_fields(row["key"], kanban=state, kanban_at=st.clock())
 
 
-async def deliver(st: core.Store, bot: Any, chat: str, books: dict, markup=_markup, limit: int = 10) -> int:
+async def deliver(st: core.Store, bot: Any, chat: str, books: dict, markup=_markup, limit: int = 10,
+                  telegram: bool = True) -> int:
+    """Send and edit Telegram messages for dirty questions. ``telegram`` False holds new questions back (they
+    are answered in the Advanced Inbox); messages already sent are still edited."""
     sent = 0
     for row in st.rows(where="dirty=1"):
-        how = core.delivery(row)
+        how = core.delivery(row, telegram)
+        if how == "hold":
+            continue
         text, buttons = core.render(row, core.view(row, core.match_runbook(books, row["key"])))
         try:
             if how == "send":
@@ -488,7 +491,7 @@ async def _pass() -> None:
             books = runbooks()
             await asyncio.to_thread(housekeeping, st, books)
             if chat:
-                await deliver(st, app.bot, chat, books, markup=_markup)
+                await deliver(st, app.bot, chat, books, markup=_markup, telegram=telegram_for_questions())
             else:
                 log.warning("no target chat: set plugins.entries.%s.settings.chat_id", PLUGIN)
             _refresh_watched(st)
@@ -564,90 +567,99 @@ def _ensure_loop(**_: Any) -> None:
         loop.call_soon_threadsafe(start)
 
 
-# --------------------------------------------------------------------------- Inbox (the Desktop page)
+# --------------------------------------------------------------------------- the Advanced Inbox seam
 
-# One section per plugin that posts here. Questions take theirs from the key prefix (core.section_for);
-# notices name it. Advanced Skill Review, Advanced Cron and Advanced Kanban ask and notify through this inbox.
-SECTION_LABELS = {"clarify": "Questions", "skill-review": "Skills & memory", "cron": "Cron", "kanban": "Kanban",
-                  "alerts": "Alerts"}
+# Advanced Inbox (a plugin of its own) shows these questions beside its notices and answers them here, so an
+# answer from the Inbox takes exactly the path of a Telegram tap. Stable: inbox_questions / inbox_answer /
+# inbox_mark, version INBOX_SEAM. Clarify works the same without the Inbox installed.
+INBOX_SEAM = 1
 ANSWERS = ("o0", "o1", "o2", "o3", "o4", "o5", "s", "a", "r")
 MARKS = ("read", "unread", "clear")
 WAITING = ("open", "snoozed")
-_STATE_ORDER = {"open": 0, "snoozed": 1, core.NOTICE: 2, "acked": 3, "answered": 4, "resolved": 5}
+_STATE_ORDER = {"open": 0, "snoozed": 1, "acked": 2, "answered": 3, "resolved": 4}
+_INBOX: dict[str, Any] = {"core": None, "checked": 0.0, "active": False}
 
 
-def _section(row: dict) -> str:
-    return core.section_for(row["key"], row.get("section") or ("kanban" if row.get("task") else None))
+def _inbox_core() -> Any:
+    """Advanced Inbox's stdlib ``core.py`` (to ask whether the Inbox is in use), loaded by path, or None."""
+    if _INBOX["core"] is None:
+        try:
+            from hermes_constants import get_default_hermes_root, get_hermes_home
+            homes = [Path(get_hermes_home()), Path(get_default_hermes_root())]
+        except Exception:
+            homes = [Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")]
+        for home in dict.fromkeys(homes):
+            path = home / "plugins" / "advanced-inbox" / "core.py"
+            if path.is_file():
+                import importlib.util
+                spec = importlib.util.spec_from_file_location("_advanced_clarify_inbox_core", path)
+                mod = importlib.util.module_from_spec(spec)
+                try:
+                    spec.loader.exec_module(mod)
+                except Exception as exc:
+                    log.warning("could not load %s: %s", path, exc)
+                    return None
+                _INBOX["core"] = mod
+                break
+    return _INBOX["core"]
 
 
-def _item(row: dict, books: dict) -> dict:
-    section = _section(row)
-    base = {
-        "key": row["key"], "section": section, "section_label": SECTION_LABELS[section], "state": row["state"],
-        "count": row["count"], "profile": row.get("profile") or "", "source": row.get("source") or "",
-        "task": row.get("task") or "", "board": row.get("board") or "", "first_seen": row.get("first_seen"),
-        "last_seen": row.get("last_seen"), "read": row.get("read_at") is not None,
-        "cleared": row.get("cleared_at") is not None,
-    }
-    if row["state"] == core.NOTICE:
-        return {**base, "type": "notice", "title": row.get("title") or row.get("text") or row["key"],
-                "text": row.get("text") if row.get("text") != row.get("title") else "",
-                "level": row.get("level") or "info", "needs_you": False}
+def telegram_for_questions() -> bool:
+    """Setting ``deliver``: ``auto`` (default) sends questions to Telegram unless the Advanced Inbox is in use
+    (a Desktop window opened it in the last 14 days); then they are answered there only. ``telegram``: always
+    Telegram too. ``inbox``: never Telegram. Checked at most once a minute."""
+    mode = str(_setting("deliver", "auto") or "auto").strip().lower()
+    if mode in ("telegram", "always", "both"):
+        return True
+    if mode in ("inbox", "never"):
+        return False
+    if time.monotonic() - _INBOX["checked"] > 60:
+        mod = _inbox_core()
+        try:
+            _INBOX["active"] = bool(mod and mod.inbox_active())
+        except Exception:
+            _INBOX["active"] = False
+        _INBOX["checked"] = time.monotonic()
+    return not _INBOX["active"]
+
+
+def _question(row: dict, books: dict) -> dict:
     v = core.view(row, core.match_runbook(books, row["key"]))
     answer = row.get("answer") or ""
     return {
-        **base, "type": "question", "level": "info", "needs_you": row["state"] == "open",
-        "title": v["title"], "text": v["text"] if v["text"] != v["title"] else "", "why": v["why"],
-        "need": v["need"], "answered_at": row.get("answered_at"), "snooze_until": row.get("snooze_until"),
-        "note": row.get("note") or "", "revised": core.is_revise(answer),
-        "answer": answer[len(core.REVISE):] if core.is_revise(answer) else answer,
+        "key": row["key"], "type": "question", "section": core.section_for(
+            row["key"], row.get("section") or ("kanban" if row.get("task") else None)),
+        "state": row["state"], "count": row["count"], "level": "info", "needs_you": row["state"] == "open",
+        "read": row.get("read_at") is not None, "cleared": False, "profile": row.get("profile") or "",
+        "source": row.get("source") or "", "task": row.get("task") or "", "board": row.get("board") or "",
+        "first_seen": row.get("first_seen"), "last_seen": row.get("last_seen"), "title": v["title"],
+        "text": v["text"] if v["text"] != v["title"] else "", "why": v["why"], "need": v["need"],
+        "answered_at": row.get("answered_at"), "snooze_until": row.get("snooze_until"), "note": row.get("note") or "",
+        "revised": core.is_revise(answer), "answer": answer[len(core.REVISE):] if core.is_revise(answer) else answer,
+        "on_telegram": bool(row.get("msg")),
         "options": [{"action": f"o{i}", "label": o["label"], "description": o.get("description") or "",
                      "recommended": o["label"] == v["recommended"]} for i, o in enumerate(v["options"])],
     }
 
 
-def _visible(st: core.Store, everything: bool) -> list[dict]:
-    """Waiting: open and snoozed questions plus notices not cleared. All: every question and notice kept."""
-    rows = st.rows(core.ACTIVE + ("answered", "resolved") if everything else WAITING)
-    rows += st.notices(cleared=everything)
-    rows.sort(key=lambda r: (_STATE_ORDER.get(r["state"], 9) if r["state"] in WAITING else 2,
-                             -(r["last_seen"] or 0)))
-    return rows
-
-
-def inbox_items(view: str = "waiting", seen: bool = False) -> dict:
-    """What the Inbox page shows, newest first, open questions on top. ``view`` is ``waiting`` (open and
-    snoozed questions, notices not cleared) or ``all``. ``sections`` counts what waits and what is unread in
-    each section, for the tabs and the sidebar. ``seen`` records that a Desktop window opened the Inbox,
-    which sends notices with route ``auto`` here instead of Telegram."""
+def inbox_questions(everything: bool = False) -> dict:
+    """The questions for the Advanced Inbox: open and snoozed ones (``everything``: also acknowledged, answered
+    and resolved), open first, newest first. Never Telegram message ids or button nonces."""
     st = store()
     try:
-        if seen:
-            st.touch_inbox()
         books = runbooks()
-        items = [_item(r, books) for r in _visible(st, view == "all")]
-        waiting = items if view != "all" else [_item(r, books) for r in _visible(st, False)]
-        sections = {s: {"label": label, "waiting": 0, "unread": 0, "needs_you": 0}
-                    for s, label in SECTION_LABELS.items()}
-        for i in waiting:
-            counts = sections[i["section"]]
-            counts["waiting"] += 1
-            counts["unread"] += not i["read"]
-            counts["needs_you"] += i["needs_you"]
-        return {"items": items, "sections": sections,
-                "unread": sum(c["unread"] for c in sections.values()),
-                "needs_you": sum(c["needs_you"] for c in sections.values()),
-                "tasks": sorted({i["task"] for i in waiting if i["task"] and i["needs_you"]}),
-                "spooled": len(core.spooled(data_dir())), "delivering": _S.get("app") is not None}
+        rows = st.rows(core.ACTIVE + ("answered", "resolved") if everything else WAITING)
+        rows.sort(key=lambda r: (_STATE_ORDER.get(r["state"], 9), -(r["last_seen"] or 0)))
+        return {"items": [_question(r, books) for r in rows], "spooled": len(core.spooled(data_dir())),
+                "delivering": _S.get("app") is not None, "telegram": telegram_for_questions()}
     finally:
         st.close()
 
 
-def inbox_act(key: str, action: str, count: Optional[int] = None, text: Optional[str] = None) -> dict:
-    """One item. Answers (``o0``-``o5``, ``s`` snooze, ``a`` ack, ``r`` revise with ``text``) go through the
-    same path as a Telegram tap; ``count`` is the repeat count the page showed, so a question that came back
-    since is not answered blind. ``read`` / ``unread`` mark it; ``clear`` takes it out of Waiting: a notice is
-    cleared, an open question is acknowledged (its plugin sees an Ack, as from the Telegram button)."""
+def inbox_answer(key: str, action: str, count: Optional[int] = None, text: Optional[str] = None) -> dict:
+    """One question from the Advanced Inbox. Answers (``o0``-``o5``, ``s`` snooze, ``a`` ack, ``r`` revise with
+    ``text``) go through the same path as a Telegram tap; ``count`` is the repeat count the page showed, so a
+    question that came back since is not answered blind. ``clear`` is an Ack; ``read`` / ``unread`` mark it."""
     if action not in ANSWERS + MARKS:
         return {"ok": False, "message": "Unknown action."}
     st = store()
@@ -658,16 +670,11 @@ def inbox_act(key: str, action: str, count: Optional[int] = None, text: Optional
         if action in ("read", "unread"):
             ok = st.mark_read([row["key"]], read=action == "read") > 0
             said = "Marked read." if action == "read" else "Marked unread."
-        elif action == "clear" and row["state"] == core.NOTICE:
-            ok, said = st.clear_notices([row["key"]]) > 0, "Cleared."
-        elif row["state"] == core.NOTICE:
-            return {"ok": False, "message": "A notice has nothing to answer."}
         else:
-            if action == "clear":
-                action = "a"
+            action = "a" if action == "clear" else action
             if count is not None and int(count) != row["count"]:
                 return {"ok": False, "message": "This question changed since the page loaded; refresh.",
-                        "item": _item(row, runbooks())}
+                        "item": _question(row, runbooks())}
             if action == "r":
                 if not str(text or "").strip():
                     return {"ok": False, "message": "A revision needs some text."}
@@ -680,7 +687,7 @@ def inbox_act(key: str, action: str, count: Optional[int] = None, text: Optional
                 st.mark_read([row["key"]])
                 _nudge()
         after = st.get(row["key"])
-        item = _item(after, runbooks()) if after else None
+        item = _question(after, runbooks()) if after else None
     finally:
         st.close()
     if ok:
@@ -688,38 +695,16 @@ def inbox_act(key: str, action: str, count: Optional[int] = None, text: Optional
     return {"ok": ok, "message": said, "item": item}
 
 
-def inbox_bulk(action: str, section: Optional[str] = None) -> dict:
-    """``read``: mark everything waiting in ``section`` (or every section) read. ``clear``: clear the notices
-    there that are already read. Questions are never answered in bulk."""
-    if action not in ("read", "clear") or (section is not None and section not in SECTION_LABELS):
-        return {"ok": False, "message": "Unknown action or section."}
+def inbox_mark(keys: list, read: bool = True) -> int:
+    """Mark questions read (or unread) in bulk. Never answers them."""
     st = store()
     try:
-        rows = [r for r in _visible(st, False) if section is None or _section(r) == section]
-        if action == "read":
-            n = st.mark_read([r["key"] for r in rows])
-            said = f"Marked {n} read."
-        else:
-            n = st.clear_notices([r["key"] for r in rows if r["state"] == core.NOTICE and r.get("read_at")])
-            said = f"Cleared {n} read notice{'s' if n != 1 else ''}."
+        n = st.mark_read([str(k) for k in keys or []], read=read)
     finally:
         st.close()
     if n:
         _broadcast()
-    return {"ok": n > 0, "message": said, "changed": n}
-
-
-def notify(event: dict, route: str = "auto") -> str:
-    """Post a notice from inside Hermes (other plugins use ``clarify_spool.py notify``). Same contract: returns
-    ``inbox``, ``telegram`` (the caller sends it) or ``inbox+telegram``. Raises ValueError for a bad notice."""
-    core.clean_event({**event, "op": "notify"})
-    to_inbox, to_telegram = core.route(route, core.inbox_active(data_dir()))
-    if to_inbox:
-        try:
-            core.spool_write(data_dir(), {**event, "op": "notify"})
-        except OSError:
-            return "telegram"
-    return "inbox+telegram" if to_inbox and to_telegram else ("inbox" if to_inbox else "telegram")
+    return n
 
 
 def _nudge() -> None:
@@ -735,18 +720,18 @@ def _nudge() -> None:
 
 
 def _broadcast() -> None:
-    """Tell connected Desktop windows the inbox changed (``plugin.advanced-clarify.inbox.changed``). The page
-    also polls, so a Hermes without the event stream only loses the instant refresh."""
+    """Tell connected Desktop windows the questions changed (``plugin.advanced-clarify.questions.changed``,
+    which the Advanced Inbox page listens to). The page also polls, so a Hermes without the event stream only
+    loses the instant refresh."""
     try:
         from hermes_cli.plugin_events import broadcast_plugin_event
-        broadcast_plugin_event(PLUGIN, "inbox.changed", {})
+        broadcast_plugin_event(PLUGIN, "questions.changed", {})
     except Exception:
         pass
 
 
 def _signature(st: core.Store) -> tuple:
-    return tuple((r["key"], r["state"], r["count"]) for r in st.rows(core.ACTIVE + (core.NOTICE,),
-                                                                    "cleared_at IS NULL"))
+    return tuple((r["key"], r["state"], r["count"]) for r in st.rows(core.ACTIVE))
 
 
 # --------------------------------------------------------------------------- /clarify-review
@@ -833,7 +818,7 @@ def _cli_setup(parser: Any) -> None:
     a.add_argument("--need")
     a.add_argument("--option", action="append", default=[], metavar="LABEL")
     a.add_argument("--recommended")
-    a.add_argument("--inbox-only", action="store_true", help="Answer in the Desktop Inbox only, never Telegram")
+    a.add_argument("--inbox-only", action="store_true", help="Answer in the Advanced Inbox only, never Telegram")
     a.add_argument("text", nargs="?", default="")
     for name, text in (("clear", "The problem went away: mark it resolved"),
                        ("answer", "Print the last answer (exit 0 answered, 1 not yet, 2 unknown key)")):
@@ -841,22 +826,10 @@ def _cli_setup(parser: Any) -> None:
     ls = sub.add_parser("list", help="List questions")
     ls.add_argument("--all", action="store_true")
     ls.add_argument("--json", action="store_true")
-    add_notify_arguments(sub.add_parser(
-        "notify", help="Post an Inbox notice; prints inbox, telegram or inbox+telegram (what is left to send)"))
-    sub.add_parser("inbox-active", help="Exit 0 when a Desktop window opened the Inbox lately, else 1")
 
 
 def _cli(args: Any) -> None:
     cmd = args.clarify_cmd
-    if cmd == "inbox-active":
-        sys.exit(0 if core.inbox_active(data_dir()) else 1)
-    if cmd == "notify":
-        try:
-            print(notify(notice_event(args, os.environ.get("HERMES_PROFILE") or _S["profile"]), args.route))
-        except ValueError as exc:
-            print(f"hermes clarify: {exc}", file=sys.stderr)
-            sys.exit(2)
-        sys.exit(0)
     if cmd in ("ask", "clear"):
         ev = {"op": cmd, "key": args.key}
         if cmd == "ask":

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fast path for host scripts: ``hermes clarify ask|clear|answer|notify`` without starting Hermes.
+"""Fast path for host scripts: ``hermes clarify ask|clear|answer`` without starting Hermes.
 
 Stdlib only, no Hermes imports. It loads this plugin's ``core.py`` from its own directory and writes
 exactly the spool file the CLI writes, so the gateway cannot tell the two apart. Same arguments,
@@ -74,22 +74,6 @@ def spool(event: dict) -> str:
             f"not delivered: {exc}; {(out.stdout + out.stderr).strip()[:300]}"
 
 
-def notify(event: dict, route: str = "auto") -> str:
-    """Post an Inbox notice under a plugin's ``notices`` setting (``auto``, ``inbox``, ``telegram``, ``both``).
-    Returns what the caller still has to do: ``inbox`` (done), ``telegram`` (send it yourself) or
-    ``inbox+telegram``. A spool that cannot be written falls back to ``telegram``, so no notice is lost.
-    Raises ValueError for a bad event."""
-    core = _core()
-    core.clean_event({**event, "op": "notify"})  # a bad notice is refused whichever way it would go
-    to_inbox, to_telegram = core.route(route, core.inbox_active(data_dir()))
-    if to_inbox:
-        try:
-            core.spool_write(data_dir(), {**event, "op": "notify"})
-        except OSError:
-            return "telegram"
-    return "inbox+telegram" if to_inbox and to_telegram else ("inbox" if to_inbox else "telegram")
-
-
 def answer(key: str) -> tuple[int, str, str]:
     """``(exit code, stdout, state)`` exactly like ``hermes clarify answer``."""
     core, path = _core(), data_dir() / "clarify.db"
@@ -116,46 +100,16 @@ def parser() -> argparse.ArgumentParser:
     a.add_argument("--need")
     a.add_argument("--option", action="append", default=[], metavar="LABEL")
     a.add_argument("--recommended")
-    a.add_argument("--inbox-only", action="store_true", help="Answer in the Desktop Inbox only, never Telegram")
+    a.add_argument("--inbox-only", action="store_true", help="Answer in the Advanced Inbox only, never Telegram")
     a.add_argument("text", nargs="?", default="")
     sub.add_parser("clear", help="The problem went away: mark it resolved").add_argument("--key", required=True)
     sub.add_parser("answer", help="Print the last answer (exit 0 answered, 1 not yet, 2 unknown key)") \
         .add_argument("--key", required=True)
-    add_notify_arguments(sub.add_parser(
-        "notify", help="Post an Inbox notice; prints inbox, telegram or inbox+telegram (what is left to send)"))
-    sub.add_parser("inbox-active", help="Exit 0 when a Desktop window opened the Inbox lately, else 1")
     return p
-
-
-def add_notify_arguments(n: argparse.ArgumentParser) -> None:
-    """Shared with ``hermes clarify notify``."""
-    n.add_argument("--route", default="auto", choices=("auto", "inbox", "telegram", "both"),
-                   help="auto: the Inbox while a Desktop window uses it, else Telegram")
-    n.add_argument("--section", default="clarify", help="clarify, skill-review, cron, kanban or alerts")
-    n.add_argument("--level", default="info", choices=("info", "success", "warning", "error"))
-    n.add_argument("--key", help="Stable id: the same key updates one notice instead of adding another")
-    n.add_argument("--title")
-    n.add_argument("--card", dest="task", help="Kanban card the notice is about")
-    n.add_argument("--board")
-    n.add_argument("text", nargs="?", default="")
-
-
-def notice_event(args: argparse.Namespace, profile: str) -> dict:
-    return {"key": args.key, "title": args.title, "text": args.text, "section": args.section,
-            "level": args.level, "task": args.task, "board": args.board, "profile": profile, "source": "notice"}
 
 
 def main(argv: Optional[list] = None) -> int:
     args = parser().parse_args(argv)
-    if args.clarify_cmd == "notify":
-        try:
-            print(notify(notice_event(args, os.environ.get("HERMES_PROFILE") or "default"), args.route))
-        except ValueError as exc:
-            print(f"clarify_spool: {exc}", file=sys.stderr)
-            return 2
-        return 0
-    if args.clarify_cmd == "inbox-active":
-        return 0 if _core().inbox_active(data_dir()) else 1
     if args.clarify_cmd == "answer":
         code, out, state = answer(args.key)
         if out:
