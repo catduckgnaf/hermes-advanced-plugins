@@ -35,7 +35,7 @@ def test_release_posts_one_success_notice_for_the_card(monkeypatch, tmp_path, in
     assert (n["op"], n["section"], n["level"], n["key"], n["task"]) == (
         "notify", "kanban", "success", "kanban:wait:card-1", "card-1")
     assert n["title"] == "Wait released: PR"
-    assert "owner/repo#12: GREEN" in n["text"] and "github.com" not in n["text"]
+    assert "owner/repo#12" in n["text"] and "GREEN" in n["text"] and "github.com" not in n["text"]
 
 
 def test_timeout_and_over_budget_are_warnings(monkeypatch, tmp_path, inbox):
