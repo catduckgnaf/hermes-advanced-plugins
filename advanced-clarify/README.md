@@ -2,8 +2,6 @@
 
 # Advanced Clarify
 
-![Advanced Clarify](../assets/advanced-clarify.jpg)
-
 Part of [Advanced plugins by catduckgnaf](../README.md).
 
 Core `clarify` only works when the owner is live in the chat, so Kanban workers, cron runs and host scripts have nobody to ask and fall back to plain `hermes send` texts that repeat daily with no buttons, no reason and no fix. Advanced Clarify is clarify for those places: one Telegram message per question, with buttons, edited in place when the same thing happens again, and the answer carried back to whoever asked.

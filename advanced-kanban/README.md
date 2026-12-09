@@ -2,8 +2,6 @@
 
 # Advanced Kanban
 
-![Advanced Kanban](../assets/advanced-kanban.jpg)
-
 Part of [Advanced plugins by catduckgnaf](../README.md).
 
 Simple on purpose: one tool and one hook. A worker wait schedules the current card; it does not create a gate or a follow-up card.
