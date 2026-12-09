@@ -436,8 +436,13 @@ def test_review_from_a_chat_needs_owner_ids(env):
     acl._S["ctx"] = SimpleNamespace(get_config=lambda key, default=None: ["111"] if key == "owner_ids" else default,
                                     ask_choice=lambda q, c: asked.append(c) or "o1")
     stranger, owner = SimpleNamespace(user_id="222"), SimpleNamespace(user_id=111)
+    telegram = SimpleNamespace(platform=SimpleNamespace(value="telegram"), user_id="222")
     for args in ("", "revise a use the spare disk"):
         assert acl.review(args, source=stranger).startswith("Only the owner")
+        assert acl.review(args, source=telegram).startswith("Only the owner")
+    # Hermes 1.0 runs CLI, TUI and Desktop plugin commands through the gateway with a ``local`` source.
+    desktop = SimpleNamespace(platform=SimpleNamespace(value="local"), user_id=None)
+    assert not acl.review("revise nope x", source=desktop).startswith("Only the owner")
     assert not asked and st.get("a")["state"] == "open"
     assert acl.review("", source=owner).startswith("Reviewed: 1")
     assert st.get("a")["answer"] == "Fix"

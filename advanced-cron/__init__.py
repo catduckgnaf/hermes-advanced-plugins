@@ -446,10 +446,19 @@ def owners() -> set:
     return {str(x).strip() for x in ids if str(x).strip()}
 
 
-def is_owner(source: Any) -> bool:
-    """The local CLI and TUI pass no source and may always review; a messaging sender must be listed in
-    ``owner_ids``. An empty or ``*`` list refuses every chat, like Advanced Clarify's buttons."""
+def is_local(source: Any) -> bool:
+    """The owner's own surfaces: no source (Hermes 0.23 CLI/TUI) or the gateway's ``local`` platform, which
+    Hermes 1.0 stamps on plugin commands from the CLI, TUI and Desktop. Messaging chats carry their platform."""
     if source is None:
+        return True
+    platform = getattr(source, "platform", None)
+    return str(getattr(platform, "value", platform) or "").lower() == "local"
+
+
+def is_owner(source: Any) -> bool:
+    """The local CLI, TUI and Desktop may always review; a messaging sender must be listed in
+    ``owner_ids``. An empty or ``*`` list refuses every chat, like Advanced Clarify's buttons."""
+    if is_local(source):
         return True
     ids = owners()
     return bool(ids) and "*" not in ids and str(getattr(source, "user_id", None)) in ids

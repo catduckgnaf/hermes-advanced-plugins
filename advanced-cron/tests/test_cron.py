@@ -233,6 +233,11 @@ def test_cron_review_from_a_chat_needs_owner_ids(plugin, failing):
     from types import SimpleNamespace
     plugin.ctx.answers = ["ack"]
     stranger, owner = SimpleNamespace(user_id="222"), SimpleNamespace(user_id=111)
+    # Hermes 1.0 runs CLI, TUI and Desktop plugin commands through the gateway with a ``local`` source.
+    desktop = SimpleNamespace(platform=SimpleNamespace(value="local"), user_id=None)
+    telegram = SimpleNamespace(platform=SimpleNamespace(value="telegram"), user_id="222")
+    assert not plugin.review("list", source=desktop).startswith("Only the owner")
+    assert plugin.review("list", source=telegram).startswith("Only the owner")
     assert plugin.review("", source=stranger).startswith("Only the owner")  # empty owner_ids refuses chats
     plugin.ctx.settings["owner_ids"] = ["111"]
     for args in ("", "list"):
