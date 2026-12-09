@@ -68,7 +68,7 @@ All settings are optional. Put them in the root profile's `config.yaml` under `p
 | `max_age_days` | `14` | Incidents already open and older than this when first seen are not announced (they still show in `/cron-review`) |
 | `notify_recovered` | `true` | Plain-text mode: send a "Recovered" line when core resolves an incident |
 | `owner_ids` | empty | Telegram user ids allowed to run `/cron-review` from a chat; empty or `*` refuses every chat. The local CLI, TUI and Desktop are always allowed. |
-| `notices` | `auto` | Where FYI lines go (a recovered job, a Bot Chat copy, a redirect): `auto` = the Advanced Inbox while a Desktop window reads it, else Telegram; `inbox`, `telegram` or `both`. Without Advanced Clarify they stay on Telegram. With Clarify questions a recovery also posts an Inbox notice (the question's Telegram message already says resolved). Incident questions are not affected. |
+| `notices` | `auto` | Where FYI lines go (a recovered job, a Bot Chat copy, a redirect): `auto` = the Advanced Inbox while a Desktop window reads it, else Telegram; `inbox`, `telegram` or `both`. Without Advanced Inbox they stay on Telegram. With Clarify questions a recovery also posts an Inbox notice (the question's Telegram message already says resolved). Incident questions are not affected. |
 | `halt_as_failure` | `true` | Record a cron run stopped by the tool-loop guardrail as failed (read in the profile that runs the job) |
 
 ### `bot_chat_output`
@@ -95,7 +95,7 @@ Jobs with `deliver: local` (and `failure_deliver: local`) are never changed or c
   - `send -t <telegram_target> -q [-s <subject>] -- <text>`
 
   Nothing runs unless you press a button, answer `/cron-review`, run the CLI, or set `bot_chat_output: redirect`. The only exceptions are the notices themselves and the `clarify` calls that read your answers.
-- **Messages sent:** one notice per new or re-opened incident, through Advanced Clarify (which edits it on repeats and on recovery) or through `hermes send`. In plain-text mode, also one "Recovered" line per notified incident, one reminder after a snooze runs out, and one copy per new Bot Chat output in `copy` mode. In `redirect` mode, one line per pass that moved jobs. Everything goes to the one `telegram_target`, or to Advanced Clarify's chat. The recovered, copy and redirect lines are notices: `hermes clarify notify` posts them to the Advanced Inbox when the `notices` route says so, and only what it leaves for Telegram is sent there.
+- **Messages sent:** one notice per new or re-opened incident, through Advanced Clarify (which edits it on repeats and on recovery) or through `hermes send`. In plain-text mode, also one "Recovered" line per notified incident, one reminder after a snooze runs out, and one copy per new Bot Chat output in `copy` mode. In `redirect` mode, one line per pass that moved jobs. Everything goes to the one `telegram_target`, or to Advanced Clarify's chat. The recovered, copy and redirect lines are notices: `hermes advanced-inbox notify` posts them to the Advanced Inbox when the `notices` route says so, and only what it leaves for Telegram is sent there.
 - **Changes to replies:** with `halt_as_failure`, only a cron run's final reply that is core's guardrail halt text, which gets `[CRON_FAILURE]` and one explanatory line in front. Nothing else is rewritten.
 - **No other network**, no model calls, no telemetry, no credentials read.
 

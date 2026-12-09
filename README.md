@@ -40,21 +40,27 @@ A routine can fail in a profile whose bot chat I don't regularly open. For examp
 
 *Demo rendered from Advanced Cron and Advanced Clarify output using synthetic data, not a live Telegram screenshot.*
 
+## One place to act
+
+On Hermes 1.0 I wanted all of this off Telegram: one page in the Desktop app where I can answer a question, approve a skill or memory proposal, or read and clear a notice.
+
+[Advanced Inbox](advanced-inbox/) is that page, with a section per plugin plus one for alerts from my own scripts and watchdogs. Questions are answered through Advanced Clarify's own code, so the result is the same as a Telegram tap. Each plugin's notices go there while I use the Inbox and to Telegram otherwise (`notices: auto`), so nothing is lost on an install without the Desktop app. Hermes' own Inbox, the results of finished scheduled jobs, stays a separate page.
+
 ## Install and updates
 
-All four require Hermes Agent 0.23.5 or newer. Install only the plugins you need. For now, install directly from this repository, for example:
+Kanban, Clarify, Skill Review and Cron require Hermes Agent 0.23.5 or newer; Advanced Inbox requires Hermes Agent and Hermes Desktop 1.0. Install only the plugins you need. For now, install directly from this repository, for example:
 
 ```bash
 hermes plugins install 'catduckgnaf/hermes-advanced-plugins#advanced-kanban' --enable
 ```
 
-Replace `advanced-kanban` with `advanced-clarify`, `advanced-skill-review`, or `advanced-cron` for the others. Enable the plugin in each applicable profile and the gateway profile as described in its README; gateway features need a restart. See each plugin's README for prerequisites, settings, disclosures and uninstall instructions. Direct Git installs are not reviewed catalog installs. Use `hermes plugins list` to inspect the installed source and `hermes plugins check-updates` to check for updates without applying them. Run `hermes plugins update <name>` only when you want to apply an update. Older Hermes versions may not support the monorepo source syntax.
+Replace `advanced-kanban` with `advanced-clarify`, `advanced-skill-review`, `advanced-cron` or `advanced-inbox` for the others. Enable the plugin in each applicable profile and the gateway profile as described in its README; gateway features need a restart. See each plugin's README for prerequisites, settings, disclosures and uninstall instructions. Direct Git installs are not reviewed catalog installs. Use `hermes plugins list` to inspect the installed source and `hermes plugins check-updates` to check for updates without applying them. Run `hermes plugins update <name>` only when you want to apply an update. Older Hermes versions may not support the monorepo source syntax.
 
 The four entries have been [submitted to the Hermes plugin catalog](https://github.com/NousResearch/hermes-agent/pull/162075), but that PR is still open and they are not yet available by catalog name. Once accepted, the catalog is an index in `NousResearch/hermes-agent`, not the source repository: these plugins remain maintained here. The [catalog documentation](https://hermes-agent.nousresearch.com/docs/user-guide/features/plugin-catalog) explains that catalog installs use a reviewed commit pin and `hermes plugins update <name>` follows later reviewed pins, not this repository's latest branch tip. Until then, do not use the bare catalog names to install them.
 
 ## Before enabling
 
-These plugins do not patch Hermes core, but some use private Hermes APIs or on-disk formats that may change. They can run commands or send messages in the circumstances described in their individual READMEs. In particular, read the disclosures and publishing settings before enabling Skill Review, and review Clarify's `checks` commands (set only in config) and Cron's optional delivery settings. Advanced Cron can use Advanced Clarify for buttons; the other plugins are independently selectable.
+These plugins do not patch Hermes core, but some use private Hermes APIs or on-disk formats that may change. They can run commands or send messages in the circumstances described in their individual READMEs. In particular, read the disclosures and publishing settings before enabling Skill Review, and review Clarify's `checks` commands (set only in config) and Cron's optional delivery settings. Advanced Cron can use Advanced Clarify for buttons, and Advanced Inbox shows Clarify's questions when both are installed; each plugin is still independently selectable.
 
 ## License
 

@@ -1,7 +1,7 @@
 name: advanced-cron
 label: Advanced Cron
 kind: standalone
-version: 1.2.3
+version: 1.2.4
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-cron
 description: >
