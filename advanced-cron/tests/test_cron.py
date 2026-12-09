@@ -299,6 +299,69 @@ def test_copy_sends_new_output_only(plugin, hermes):
     assert not plugin.runner.named("cron", "edit")
 
 
+def notices(plugin):
+    return plugin.runner.named("clarify", "notify")
+
+
+def test_recovery_in_clarify_mode_posts_an_inbox_notice_only(plugin, failing, ledger):
+    root, prof, inc = failing
+    plugin.runner.notify_out = "telegram"  # even when the Inbox is not read: Telegram already saw "resolved"
+    plugin.scan(root)
+    ledger.succeed(prof, JOB["id"])
+    plugin.scan(root)
+    [call] = notices(plugin)
+    assert call[call.index("--route") + 1] == "auto" and call[call.index("--section") + 1] == "cron"
+    assert call[call.index("--level") + 1] == "success" and call[call.index("--key") + 1] == f"cron:recovered:shop:{inc}"
+    assert call[-1].startswith("Recovered: Shop routine job")
+    assert not plugin.runner.named("send")
+
+
+@pytest.mark.parametrize("left, sent", [("inbox", 0), ("inbox+telegram", 1), ("telegram", 1), ("", 1)])
+def test_plain_mode_recovered_follows_the_notices_route(plugin, failing, ledger, left, sent):
+    root, prof, inc = failing
+    plugin.ctx.settings.update(notify="telegram", notices="inbox")
+    plugin.scan(root)  # plain-text incident notice: always Telegram, it needs a decision
+    assert len(plugin.runner.named("send")) == 1 and not notices(plugin)
+    plugin.runner.notify_out = left
+    ledger.succeed(prof, JOB["id"])
+    plugin._S["clarify"] = (True, time.monotonic())  # Advanced Clarify is installed: notices can use the Inbox
+    plugin.ctx.settings["notify"] = "auto"
+    plugin.scan(root)
+    [call] = notices(plugin)
+    assert call[call.index("--route") + 1] == "inbox"
+    assert len(plugin.runner.named("send")) == 1 + sent
+
+
+def test_without_clarify_notices_stay_on_telegram(plugin, hermes):
+    root, prof = hermes
+    write_jobs(prof, DIGEST)
+    out = prof / "cron" / "output" / DIGEST["id"]
+    out.mkdir(parents=True)
+    (out / "2026-11-30_07-31-02.md").write_text("old")
+    plugin.ctx.settings.update(bot_chat_output="copy", notify="off", notices="inbox")
+    plugin.scan(root)
+    (out / "2026-12-02_07-31-01.md").write_text("# Cron Job: x\n\n---\n\n- 3 new messages")
+    plugin.scan(root)
+    assert not notices(plugin) and len(plugin.runner.named("send")) == 1
+
+
+def test_copy_goes_to_the_inbox_when_routed_there(plugin, hermes):
+    root, prof = hermes
+    write_jobs(prof, DIGEST)
+    out = prof / "cron" / "output" / DIGEST["id"]
+    out.mkdir(parents=True)
+    (out / "2026-11-30_07-31-02.md").write_text("old")
+    plugin.ctx.settings.update(bot_chat_output="copy", notify="clarify")
+    plugin.runner.notify_out = "inbox"
+    plugin.scan(root)
+    (out / "2026-12-02_07-31-01.md").write_text("# Cron Job: x\n\n---\n\n- 3 new messages")
+    plugin.scan(root)
+    [call] = notices(plugin)
+    assert call[call.index("--key") + 1] == f"cron:copy:shop:{DIGEST['id']}"
+    assert call[call.index("--title") + 1] == "Shop / Inbox daily digest (also in Bot Chat)"
+    assert call[-1] == "- 3 new messages" and not plugin.runner.named("send")
+
+
 def test_core_helpers(plugin):
     core = plugin.core
     assert core.redirected("bot-chat:office", "telegram") == "telegram"

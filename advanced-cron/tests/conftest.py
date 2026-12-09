@@ -59,9 +59,12 @@ class Runner:
 
     def __init__(self):
         self.calls, self.rows, self.fail, self.cards = [], {}, set(), {}
+        self.notify_out = "ok"  # what `hermes clarify notify` prints: inbox, telegram or inbox+telegram
 
     def __call__(self, *args, timeout=120):
         self.calls.append(list(args))
+        if args[:2] == ("clarify", "notify") and "clarify" not in self.fail:
+            return True, self.notify_out
         if args[:2] == ("clarify", "list"):
             return True, json.dumps(list(self.rows.values()))
         if args[:2] == ("kanban", "show"):
