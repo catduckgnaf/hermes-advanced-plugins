@@ -1,3 +1,5 @@
+![advanced-inbox](assets/catalog-banner.png)
+
 # Advanced Inbox
 
 Part of [Advanced plugins by catduckgnaf](../README.md).

@@ -1,3 +1,5 @@
+![advanced-cron](assets/catalog-banner.png)
+
 # Advanced Cron
 
 ![Advanced Cron](../assets/advanced-cron.jpg)

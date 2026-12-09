@@ -1,3 +1,5 @@
+![advanced-skill-review](assets/catalog-banner.png)
+
 # Advanced Skill Review
 
 ![Advanced Skill Review](../assets/advanced-skill-review.jpg)

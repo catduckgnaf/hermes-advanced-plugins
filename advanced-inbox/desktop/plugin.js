@@ -241,7 +241,7 @@ function SettingsPage({ ctx }) {
     jsx('h3', { children: 'Where notices go' }),
     jsx('p', { children: 'Each plugin has a notices setting (auto, inbox, telegram or both) in its plugin settings. With ' +
       'auto, notices come here while you use the Advanced Inbox and go to Telegram (or the skill digest) otherwise. ' +
-      'Hermes' own Inbox (finished scheduled jobs) is separate.' })
+      "Hermes' own Inbox (finished scheduled jobs) is separate." })
   ] })
 }
 

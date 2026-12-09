@@ -1,3 +1,5 @@
+![advanced-kanban](assets/catalog-banner.png)
+
 # Advanced Kanban
 
 ![Advanced Kanban](../assets/advanced-kanban.jpg)

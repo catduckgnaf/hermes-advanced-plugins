@@ -24,6 +24,12 @@ jobs:
         with:
           python-version: "3.13"
       - uses: astral-sh/setup-uv@v5
+      - name: Check Desktop plugin syntax
+        working-directory: hermes-advanced-plugins
+        run: |
+          for f in */desktop/plugin.js; do
+            node --check --input-type=module < "$f" || { echo "::error file=$f::syntax error"; exit 1; }
+          done
       - name: Install Hermes test runtime
         working-directory: hermes-agent
         run: |

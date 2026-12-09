@@ -1,3 +1,5 @@
+![advanced-clarify](assets/catalog-banner.png)
+
 # Advanced Clarify
 
 ![Advanced Clarify](../assets/advanced-clarify.jpg)
