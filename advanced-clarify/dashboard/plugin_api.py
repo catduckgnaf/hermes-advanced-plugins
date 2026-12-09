@@ -70,18 +70,29 @@ def _plugin() -> Any:
 
 class Act(BaseModel):
     key: str = Field(min_length=1, max_length=120)
-    action: str = Field(min_length=1, max_length=2)
+    action: str = Field(min_length=1, max_length=6)
     count: Optional[int] = None
     text: Optional[str] = Field(default=None, max_length=2000)
+
+
+class Bulk(BaseModel):
+    action: str = Field(min_length=1, max_length=6)
+    section: Optional[str] = Field(default=None, max_length=32)
 
 
 # Plain ``def`` routes: FastAPI runs them in its thread pool, since answering may run ``hermes kanban``.
 
 @router.get("/items")
-def items(all: bool = False) -> dict:
-    return _plugin().inbox_items(include_done=all)
+def items(view: str = "waiting", seen: bool = False) -> dict:
+    """``seen=true`` is sent by the open Inbox page: it records that the owner reads the Inbox."""
+    return _plugin().inbox_items(view=view, seen=seen)
 
 
 @router.post("/act")
 def act(body: Act) -> dict:
     return _plugin().inbox_act(body.key, body.action, count=body.count, text=body.text)
+
+
+@router.post("/bulk")
+def bulk(body: Bulk) -> dict:
+    return _plugin().inbox_bulk(body.action, section=body.section)

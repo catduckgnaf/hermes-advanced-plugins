@@ -18,6 +18,14 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 ACTIVE = ("open", "snoozed", "acked")
+NOTICE = "notice"   # state of an inbox notice: no answer, only read and cleared
+# Inbox sections, one per plugin that posts to it; a question's section comes from its key prefix.
+SECTIONS = ("clarify", "skill-review", "cron", "kanban")
+SECTION_PREFIXES = (("skill-review:", "skill-review"), ("memory-review:", "skill-review"),
+                    ("cron:", "cron"), ("kanban:", "kanban"))
+LEVELS = ("info", "success", "warning", "error")
+INBOX_ACTIVE_DAYS = 14  # notices go to the Inbox (route auto) while a Desktop window opened it this recently
+NOTICE_DAYS = 30        # cleared notices, and read ones, are dropped after this long
 CB_RE = re.compile(r"^acl:([0-9a-f]{10}):(o[0-5]|s|a|r)$")
 KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,119}$")
 OPTION_ACTIONS = ("answer", "snooze", "ack", "kanban")
@@ -39,14 +47,33 @@ def parse_duration(value: Any, default: Optional[int] = None) -> Optional[int]:
     return int(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": DAY, "w": 7 * DAY}[m.group(2).lower()]
 
 
+def section_for(key: str, section: Any = None) -> str:
+    """The Inbox section: the event's own if valid, else from the key prefix, else ``clarify``."""
+    if section in SECTIONS:
+        return section
+    return next((s for prefix, s in SECTION_PREFIXES if key.startswith(prefix)), "clarify")
+
+
 def clean_event(ev: dict) -> dict:
-    """Validate and normalise one spool event (ask or clear). Raises ValueError."""
+    """Validate and normalise one spool event (ask, clear or notify). Raises ValueError. A notify without a
+    key gets a unique one; with a key, a repeat updates that notice instead of adding another."""
     op = ev.get("op")
+    if op == "notify" and not str(ev.get("key") or "").strip():
+        ev = {**ev, "key": f"notice:{time.time_ns():x}{secrets.token_hex(2)}"}
     key = str(ev.get("key") or "").strip()
-    if op not in ("ask", "clear") or not KEY_RE.match(key):
-        raise ValueError("event needs op ask|clear and a key of letters, digits and ._:/@- (max 120)")
+    if op not in ("ask", "clear", "notify") or not KEY_RE.match(key):
+        raise ValueError("event needs op ask|clear|notify and a key of letters, digits and ._:/@- (max 120)")
     out: dict[str, Any] = {"op": op, "key": key, "ts": float(ev.get("ts") or time.time())}
     if op == "clear":
+        return out
+    if op == "notify":
+        for field, limit in (("title", 120), ("text", 2000), ("profile", 64), ("source", 16), ("task", 64),
+                             ("board", 64)):
+            out[field] = str(ev.get(field) or "").strip()[:limit] or None
+        if not out["text"] and not out["title"]:
+            raise ValueError("notify needs text or a title")
+        out["section"] = section_for(key, ev.get("section"))
+        out["level"] = ev.get("level") if ev.get("level") in LEVELS else "info"
         return out
     for field, limit in (("title", 120), ("text", 2000), ("why", 1000), ("need", 500), ("recommended", 40),
                          ("profile", 64), ("source", 16), ("task", 64), ("board", 64)):
@@ -61,6 +88,7 @@ def clean_event(ev: dict) -> dict:
         if label:
             options.append({"label": label, "description": str(opt.get("description") or "").strip()[:200]})
     out["options"] = options
+    out["section"] = section_for(key, ev.get("section"))
     return out
 
 
@@ -217,6 +245,37 @@ def delivery(row: dict) -> Optional[str]:
     return "send" if row["state"] == "open" else None
 
 
+def inbox_active(data_dir: Path, now: Optional[float] = None) -> bool:
+    """Has a Desktop window opened the Inbox in the last ``INBOX_ACTIVE_DAYS``? Read-only; False when there
+    is no store yet. This is what route ``auto`` asks before choosing the Inbox over Telegram."""
+    path = Path(data_dir) / "clarify.db"
+    if not path.exists():
+        return False
+    try:
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+        try:
+            r = db.execute("SELECT v FROM meta WHERE k='inbox_seen'").fetchone()
+        finally:
+            db.close()
+        seen = float(r[0]) if r else 0.0
+    except (sqlite3.Error, ValueError):
+        return False
+    return (now if now is not None else time.time()) - seen < INBOX_ACTIVE_DAYS * DAY
+
+
+def route(setting: Any, active: bool) -> tuple[bool, bool]:
+    """``(to_inbox, to_telegram)`` for a notice under a plugin's ``notices`` setting: ``inbox``, ``telegram``,
+    ``both``, or ``auto`` (the default: the Inbox while a Desktop window uses it, else Telegram)."""
+    value = str(setting or "auto").strip().lower()
+    if value == "inbox":
+        return True, False
+    if value == "telegram":
+        return False, True
+    if value == "both":
+        return True, True
+    return (True, False) if active else (False, True)
+
+
 # --------------------------------------------------------------------------- store
 
 SCHEMA = """
@@ -225,9 +284,13 @@ CREATE TABLE IF NOT EXISTS q(
   profile TEXT, source TEXT, task TEXT, board TEXT, state TEXT NOT NULL DEFAULT 'open',
   count INTEGER NOT NULL DEFAULT 1, first_seen REAL, last_seen REAL, answer TEXT, answered_at REAL,
   snooze_until REAL, note TEXT, chat TEXT, msg TEXT, nonce TEXT UNIQUE, dirty INTEGER NOT NULL DEFAULT 1,
-  kanban TEXT, kanban_at REAL, checked_at REAL, revise_msg TEXT);
+  kanban TEXT, kanban_at REAL, checked_at REAL, revise_msg TEXT, section TEXT, level TEXT, read_at REAL,
+  cleared_at REAL);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 """
+# Columns added after 1.0: (name, type) added to older stores on open.
+_ADDED = (("revise_msg", "TEXT"), ("section", "TEXT"), ("level", "TEXT"), ("read_at", "REAL"),
+          ("cleared_at", "REAL"))
 
 
 class Store:
@@ -240,8 +303,9 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(q)")}
-        if "revise_msg" not in cols:  # stores made by 1.0.x
-            self.db.execute("ALTER TABLE q ADD COLUMN revise_msg TEXT")
+        for name, kind in _ADDED:  # stores made by earlier versions
+            if name not in cols:
+                self.db.execute(f"ALTER TABLE q ADD COLUMN {name} {kind}")
 
     def close(self) -> None:
         self.db.close()
@@ -274,16 +338,36 @@ class Store:
         ev = clean_event(ev)
         key, now = ev["key"], ev["ts"]
 
+        def notice(row: Optional[dict]) -> str:
+            fields = {k: ev[k] for k in ("title", "text", "profile", "source", "task", "board", "section", "level")}
+            if row and row["state"] != NOTICE:
+                raise ValueError(f"{key} is a question, not a notice")
+            if not row:
+                cols = ", ".join(fields)
+                self.db.execute(f"INSERT INTO q(key, {cols}, state, first_seen, last_seen, dirty) "
+                                f"VALUES(?, {', '.join('?' * len(fields))}, ?, ?, ?, 0)",
+                                (key, *fields.values(), NOTICE, now, now))
+                return "new"
+            # The same notice again: updated, unread and back in the Inbox.
+            sets = ", ".join(f"{k}=?" for k in fields)
+            self.db.execute(f"UPDATE q SET {sets}, count=count+1, last_seen=?, read_at=NULL, cleared_at=NULL "
+                            "WHERE key=?", (*fields.values(), now, key))
+            return "repeat"
+
         def tx() -> str:
             row = self.get(key)
+            if ev["op"] == "notify":
+                return notice(row)
             if ev["op"] == "clear":
-                if not row or row["state"] == "resolved":
+                if not row or row["state"] in ("resolved", NOTICE):
                     return "ignored"
                 self.db.execute("UPDATE q SET state='resolved', answered_at=?, note='cleared by its source', "
                                 "nonce=NULL, dirty=1 WHERE key=?", (now, key))
                 return "cleared"
+            if row and row["state"] == NOTICE:
+                raise ValueError(f"{key} is a notice, not a question")
             fields = {k: ev[k] for k in ("title", "text", "why", "need", "recommended", "profile", "source",
-                                         "task", "board")}
+                                         "task", "board", "section")}
             fields["options"] = json.dumps(ev["options"])
             if not row:
                 cols = ", ".join(fields)
@@ -296,7 +380,7 @@ class Store:
             if row["state"] == "resolved":  # it came back: new question, new message
                 self.db.execute(f"UPDATE q SET {sets}, state='open', count=count+1, last_seen=?, answer=NULL, "
                                 "answered_at=NULL, note=NULL, msg=NULL, nonce=?, dirty=1, kanban=NULL, "
-                                "revise_msg=NULL WHERE key=?",
+                                "revise_msg=NULL, read_at=NULL, cleared_at=NULL WHERE key=?",
                                 (*vals, now, secrets.token_hex(5), key))
                 return "reopened"
             self.db.execute(f"UPDATE q SET {sets}, count=count+1, last_seen=?, dirty=1 WHERE key=?",
@@ -349,8 +433,51 @@ class Store:
     def wake_snoozed(self) -> int:
         """Snoozes that ran out become open again with a fresh message (an edit would not notify)."""
         return self.db.execute("UPDATE q SET state='open', snooze_until=NULL, msg=NULL, nonce=lower(hex("
-                               "randomblob(5))), dirty=1 WHERE state='snoozed' AND snooze_until<=?",
+                               "randomblob(5))), dirty=1, read_at=NULL WHERE state='snoozed' AND snooze_until<=?",
                                (self.clock(),)).rowcount
+
+    # ------------------------------------------------------------------ Inbox: notices, read and cleared
+
+    def notices(self, *, cleared: bool = False) -> list[dict]:
+        where = "1" if cleared else "cleared_at IS NULL"
+        return self.rows((NOTICE,), where)
+
+    def mark_read(self, keys: list, read: bool = True) -> int:
+        """Read (or unread again) the given questions and notices. Returns how many changed."""
+        if not keys:
+            return 0
+        marks = ",".join("?" * len(keys))
+        value = self.clock() if read else None
+        cond = "read_at IS NULL" if read else "read_at IS NOT NULL"
+        return self.db.execute(f"UPDATE q SET read_at=? WHERE key IN ({marks}) AND {cond}",
+                               (value, *keys)).rowcount
+
+    def clear_notices(self, keys: list) -> int:
+        """Clear notices from the Inbox (kept for ``NOTICE_DAYS``, shown under All). Questions are untouched:
+        clearing one is answering it (Ack), which goes through the plugin's answer path."""
+        if not keys:
+            return 0
+        marks = ",".join("?" * len(keys))
+        now = self.clock()
+        return self.db.execute(f"UPDATE q SET cleared_at=?, read_at=COALESCE(read_at, ?) WHERE key IN ({marks}) "
+                               f"AND state=? AND cleared_at IS NULL", (now, now, *keys, NOTICE)).rowcount
+
+    def purge_notices(self) -> int:
+        """Drop notices cleared, or read, more than ``NOTICE_DAYS`` ago."""
+        cutoff = self.clock() - NOTICE_DAYS * DAY
+        return self.db.execute("DELETE FROM q WHERE state=? AND (cleared_at<? OR (cleared_at IS NULL AND "
+                               "read_at<?))", (NOTICE, cutoff, cutoff)).rowcount
+
+    def touch_inbox(self) -> None:
+        """A Desktop window opened the Inbox: notices with route ``auto`` go there for a while."""
+        self.db.execute("INSERT OR REPLACE INTO meta VALUES('inbox_seen', ?)", (str(self.clock()),))
+
+    def inbox_seen(self) -> float:
+        r = self.db.execute("SELECT v FROM meta WHERE k='inbox_seen'").fetchone()
+        try:
+            return float(r[0]) if r else 0.0
+        except ValueError:
+            return 0.0
 
     def mark_delivered(self, key: str, chat: Optional[str] = None, msg: Optional[str] = None) -> None:
         self.db.execute("UPDATE q SET dirty=0, chat=COALESCE(?, chat), msg=COALESCE(?, msg) WHERE key=?",
