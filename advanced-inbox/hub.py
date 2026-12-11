@@ -70,13 +70,21 @@ def _in_profile() -> bool:
         return False
 
 
-def _clarify_dirs() -> list[Path]:
+def _clarify_enabled() -> bool:
     try:
-        from hermes_constants import get_default_hermes_root, get_hermes_home
-        homes = [Path(get_hermes_home()), Path(get_default_hermes_root())]
+        from hermes_cli.config import load_config_readonly
+        enabled = ((load_config_readonly() or {}).get("plugins") or {}).get("enabled") or []
+        if isinstance(enabled, dict):
+            return bool(enabled.get(CLARIFY))
+        return CLARIFY in enabled
     except Exception:
-        homes = [core.root_home()]
-    return [h / "plugins" / CLARIFY for h in dict.fromkeys(homes)]
+        return False
+
+
+def _clarify_dirs() -> list[Path]:
+    if not _clarify_enabled():
+        return []
+    return [core.profile_home() / "plugins" / CLARIFY]
 
 
 def find_clarify() -> Optional[Any]:

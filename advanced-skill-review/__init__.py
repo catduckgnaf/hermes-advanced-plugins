@@ -253,7 +253,7 @@ def _supersede(root: Path, rec: dict, old_id: str) -> str:
 
 NEXT_STEP = ("Staged for review. Now call skill_proposal_explain with pending_id {pid}: why and what changes, in "
              "plain words, no recommendation. The owner decides it from a daily digest; do not ask for approval "
-             "in chat, tell them to run /skills, or mention the proposal at all unless they ask.")
+             "in chat.")
 
 
 def _on_tool_result(tool_name: str = "", result: Any = None, **_: Any) -> Optional[str]:

@@ -35,6 +35,24 @@ def get(key):
 
 # ------------------------------------------------------------------ store and routing
 
+def test_data_dir_is_profile_local_unless_shared(env, monkeypatch, tmp_path):
+    monkeypatch.delenv("ADVANCED_INBOX_DIR", raising=False)
+    profile, root = tmp_path / "profiles" / "shop", tmp_path / "root"
+    monkeypatch.setattr(core, "profile_home", lambda: profile)
+    monkeypatch.setattr(core, "root_home", lambda: root)
+    monkeypatch.setattr(core, "shared_inbox", lambda: False)
+    assert core.data_dir() == profile / "plugin-data" / "advanced-inbox"
+    monkeypatch.setattr(core, "shared_inbox", lambda: True)
+    assert core.data_dir() == root / "plugin-data" / "advanced-inbox"
+
+
+def test_disabled_clarify_is_not_loaded(monkeypatch, tmp_path):
+    monkeypatch.setattr(hub_mod, "_clarify_enabled", lambda: False)
+    monkeypatch.setattr(hub_mod.core, "profile_home", lambda: tmp_path)
+    assert hub_mod._clarify_dirs() == []
+    assert hub_mod.find_clarify() is None
+
+
 def test_a_repeated_notice_updates_in_place_and_comes_back_unread(env):
     assert post(key="n:b", title="Backup ok", text="first", section="cron") == "new"
     with core.Store() as st:
