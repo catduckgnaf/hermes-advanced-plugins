@@ -59,14 +59,35 @@ def _env_int(name: str, default: int) -> int:
 # card (a kanban_show was 20-56k chars on 2026-12-06). 2026-12-05..07: 27, 63 and 42 runs a day ended
 # in a plugin wait. Each card gets this many plugin releases per RELEASE_WINDOW_S; after that a wait is
 # refused, and a release that would exceed it leaves the card blocked for a human instead.
-MAX_RELEASES = _env_int("HERMES_ADVANCED_KANBAN_MAX_RELEASES", 4)
+def _config_int(key: str, env_name: str, default: int) -> int:
+    """Read a plugin setting, with the old environment variable as a deprecated fallback."""
+    ctx = _S.get("ctx")
+    if ctx is not None:
+        try:
+            value = ctx.get_config(key, None)
+            if value is not None:
+                return max(0, int(value))
+        except (TypeError, ValueError):
+            return default
+        except Exception:
+            pass
+    return _env_int(env_name, default)
+
+
+def _configured_limits() -> tuple[int, int]:
+    return (_config_int("max_releases", "HERMES_ADVANCED_KANBAN_MAX_RELEASES", 4),
+            _config_int("rate_limit_streak", "HERMES_ADVANCED_KANBAN_RATE_LIMIT_STREAK", 3))
+
+
+# Defaults remain available before the plugin context is registered.
+MAX_RELEASES = 4
 RELEASE_WINDOW_S = 24 * 3600
 RELEASE_PREFIX = "Advanced Kanban wait outcome:"
 BUDGET_PREFIX = "Advanced Kanban respawn budget spent:"
 # Core requeues a worker that exits rate-limited without counting a failure and retries it every
 # cooldown forever (2026-12-07: 34 runs on 5 cards overnight). After this many consecutive
 # rate-limited runs the plugin parks the card in Scheduled, doubling the pause each time. 0 = off.
-RL_STREAK = _env_int("HERMES_ADVANCED_KANBAN_RATE_LIMIT_STREAK", 3)
+RL_STREAK = 3
 RL_BACKOFF_BASE_S = 3600
 RL_BACKOFF_MAX_S = 6 * 3600
 BACKOFF_REASON = "advanced-kanban backoff"
@@ -446,17 +467,14 @@ def _no_pr_urls(text: str) -> str:
 # --------------------------------------------------------------------------- Advanced Inbox notices
 
 def _inbox_spool() -> Optional[Path]:
-    """Advanced Inbox's stdlib ``inbox_spool.py`` (this home's plugins, else the root's), or None."""
+    """Advanced Inbox's stdlib ``inbox_spool.py`` from this profile's plugin directory, or None."""
     try:
-        from hermes_constants import get_default_hermes_root, get_hermes_home
-        homes = [Path(get_hermes_home()), Path(get_default_hermes_root())]
+        from hermes_constants import get_hermes_home
+        home = Path(get_hermes_home())
     except Exception:
-        homes = [Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")]
-    for home in dict.fromkeys(homes):
-        path = home / "plugins" / "advanced-inbox" / "inbox_spool.py"
-        if path.is_file():
-            return path
-    return None
+        home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+    path = home / "plugins" / "advanced-inbox" / "inbox_spool.py"
+    return path if path.is_file() else None
 
 
 def _notices_setting() -> str:
@@ -718,7 +736,9 @@ def _visibility_gate() -> Any:
 
 
 def register(ctx: Any) -> None:
+    global MAX_RELEASES, RL_STREAK
     _S["ctx"] = ctx
+    MAX_RELEASES, RL_STREAK = _configured_limits()
     # Its own toolset: `hermes plugins disable` removes the plugin's toolset from every saved
     # platform_toolsets list, so registering into core's `kanban` would strip that core toolset fleet-wide.
     ctx.register_tool(name="kanban_wait_then", toolset=TOOLSET, schema=SCHEMA, handler=_wait_then,

@@ -581,26 +581,24 @@ _INBOX: dict[str, Any] = {"core": None, "checked": 0.0, "active": False}
 
 
 def _inbox_core() -> Any:
-    """Advanced Inbox's stdlib ``core.py`` (to ask whether the Inbox is in use), loaded by path, or None."""
+    """Advanced Inbox's stdlib ``core.py`` from this profile's plugin directory, or None."""
     if _INBOX["core"] is None:
         try:
-            from hermes_constants import get_default_hermes_root, get_hermes_home
-            homes = [Path(get_hermes_home()), Path(get_default_hermes_root())]
+            from hermes_constants import get_hermes_home
+            home = Path(get_hermes_home())
         except Exception:
-            homes = [Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")]
-        for home in dict.fromkeys(homes):
-            path = home / "plugins" / "advanced-inbox" / "core.py"
-            if path.is_file():
-                import importlib.util
-                spec = importlib.util.spec_from_file_location("_advanced_clarify_inbox_core", path)
-                mod = importlib.util.module_from_spec(spec)
-                try:
-                    spec.loader.exec_module(mod)
-                except Exception as exc:
-                    log.warning("could not load %s: %s", path, exc)
-                    return None
-                _INBOX["core"] = mod
-                break
+            home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+        path = home / "plugins" / "advanced-inbox" / "core.py"
+        if path.is_file():
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("_advanced_clarify_inbox_core", path)
+            mod = importlib.util.module_from_spec(spec)
+            try:
+                spec.loader.exec_module(mod)
+            except Exception as exc:
+                log.warning("could not load %s: %s", path, exc)
+                return None
+            _INBOX["core"] = mod
     return _INBOX["core"]
 
 

@@ -10,6 +10,18 @@ ak = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ak)
 
 
+def test_plugin_settings_override_deprecated_environment(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setenv("HERMES_ADVANCED_KANBAN_MAX_RELEASES", "9")
+    monkeypatch.setenv("HERMES_ADVANCED_KANBAN_RATE_LIMIT_STREAK", "8")
+    settings = {"max_releases": 5, "rate_limit_streak": 2}
+    ak._S["ctx"] = SimpleNamespace(get_config=lambda key, default=None: settings.get(key, default))
+    assert ak._configured_limits() == (5, 2)
+    settings.clear()
+    assert ak._configured_limits() == (9, 8)
+    ak._S["ctx"] = None
+
+
 def test_repo_segments_reject_dot_and_dotdot():
     for repo in ('./repo', 'owner/.', '../repo', 'owner/..'):
         try:

@@ -38,7 +38,17 @@ Every release returns the card to Ready, where core starts a fresh worker that r
 
 ## Rate-limit backoff
 
-Core requeues a worker that exits rate-limited without counting a failure and retries it after a 5-minute cooldown, indefinitely. After 3 consecutive rate-limited runs on a Ready card, the gateway pass parks the card in Scheduled for 1 hour, then 2, 4 and at most 6 hours for each further rate-limited run, and releases it with no comment. It acts only within 4 minutes of the latest rate-limited run, while core's own cooldown still holds the card. Any other run outcome resets the streak. Set `HERMES_ADVANCED_KANBAN_RATE_LIMIT_STREAK=0` to turn this off.
+Core requeues a worker that exits rate-limited without counting a failure and retries it after a 5-minute cooldown, indefinitely. After 3 consecutive rate-limited runs on a Ready card, the gateway pass parks the card in Scheduled for 1 hour, then 2, 4 and at most 6 hours for each further rate-limited run, and releases it with no comment. It acts only within 4 minutes of the latest rate-limited run, while core's own cooldown still holds the card. Any other run outcome resets the streak. Set `rate_limit_streak: 0` in the plugin settings to turn this off.
+
+Set these under `plugins.entries.advanced-kanban.settings` in each profile:
+
+| Setting | Default | Effect |
+| --- | ---: | --- |
+| `max_releases` | `4` | Maximum wait releases per card per 24 hours; `0` disables the limit. |
+| `rate_limit_streak` | `3` | Consecutive rate-limited runs before backoff; `0` disables backoff. |
+| `notices` | `auto` | Advanced Inbox route: `auto`, `inbox` or `off`. |
+
+The former `HERMES_ADVANCED_KANBAN_MAX_RELEASES` and `HERMES_ADVANCED_KANBAN_RATE_LIMIT_STREAK` environment variables remain supported as deprecated fallbacks when the corresponding plugin setting is unset.
 
 ## Install
 

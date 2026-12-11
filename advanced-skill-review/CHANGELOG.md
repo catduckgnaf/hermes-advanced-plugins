@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.7
+
+- Keep the instruction not to ask for approval in chat after a proposal is staged; remove the instruction to hide its existence from the user.
+
 ## 1.5.6
 
 - The Inbox is its own plugin, [Advanced Inbox](../advanced-inbox/): notices go there (`inbox_spool.py`), and proposals are asked there only when both Advanced Inbox and Advanced Clarify are installed.

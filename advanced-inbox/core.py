@@ -1,8 +1,6 @@
 """advanced-inbox core: the notice store, routing and the "is the Inbox read" signal.
 
-Stdlib only and no Hermes imports, so the gateway, ``inbox_spool.py`` (host scripts and the other advanced
-plugins) and the tests share one code path. One Inbox per Hermes install: the store lives under the root home,
-``<root>/plugin-data/advanced-inbox/inbox.db``, whatever profile posts to it.
+The store is per-profile by default. A profile can opt into the root inbox with the ``shared_inbox`` setting.
 
 A notice is news with nothing to answer: a cron job recovered, a skill change was published, a Kanban wait
 released, a watchdog alert. Every notice has a key; posting the same key again updates that notice and makes
@@ -49,11 +47,37 @@ def root_home() -> Path:
         return home.parent.parent if home.parent.name == "profiles" else home
 
 
+def profile_home() -> Path:
+    """The active profile home, resolved on every call."""
+    try:
+        from hermes_constants import get_hermes_home
+        return Path(get_hermes_home()).expanduser()
+    except Exception:
+        return Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes").expanduser()
+
+
+def shared_inbox() -> bool:
+    """Whether this profile explicitly opts into the root shared Inbox."""
+    try:
+        from hermes_cli.config import load_config_readonly
+        config = load_config_readonly() or {}
+        plugins = config.get("plugins") or {}
+        entries = plugins.get("entries") or {} if isinstance(plugins, dict) else {}
+        entry = entries.get(PLUGIN) or {} if isinstance(entries, dict) else {}
+        if not isinstance(entry, dict):
+            return False
+        settings = entry.get("settings")
+        return isinstance(settings, dict) and settings.get("shared_inbox") is True
+    except Exception:
+        return False
+
+
 def data_dir() -> Path:
-    """``ADVANCED_INBOX_DIR`` (tests) or ``<root>/plugin-data/advanced-inbox``."""
+    """``ADVANCED_INBOX_DIR`` (tests) or the active profile's plugin data; shared only by explicit opt-in."""
     if os.environ.get("ADVANCED_INBOX_DIR"):
         return Path(os.environ["ADVANCED_INBOX_DIR"])
-    return root_home() / "plugin-data" / PLUGIN
+    home = root_home() if shared_inbox() else profile_home()
+    return home / "plugin-data" / PLUGIN
 
 
 def clean(ev: dict) -> dict:
