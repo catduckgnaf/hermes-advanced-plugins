@@ -1,69 +1,73 @@
-# Advanced plugins by catduckgnaf
+# Hermes Advanced Plugins
 
-A card finished its work but still needed CI. I'd come back later and find it waiting for me to wake it up. I had similar gaps when a worker needed an answer, a skill change needed my review, or a scheduled job failed while I was away from its bot chat.
+Five plugins by catduck for the parts of Hermes I kept coming back to check: CI, questions from workers, proposed changes, and failed scheduled jobs. Install the ones you need. They extend stock [Hermes Agent](https://github.com/NousResearch/hermes-agent) without patching it.
 
-I thought these would be simple things. There are genuinely great tools for Hermes that tackle bigger workflows, but some bundled more than I needed. I wanted a few small additions I could choose separately, while keeping stock [Hermes Agent](https://github.com/NousResearch/hermes-agent).
+A worker could finish its part of a PR and still need me to come back when CI finished. Apparently I was the callback. Now the card waits for its own checks and comes back with the result.
 
-I modeled the approach after [Advanced Delegation](https://github.com/NousResearch/hermes-official-plugins/tree/main/advanced-delegation): extend the parts of Hermes that already work rather than replace them. Advanced Delegation is a design model, not a dependency of these plugins. This repository is maintained by catduck, not Nous Research.
+| If you want to… | Install |
+| --- | --- |
+| Park a card until CI, a review, a merge, or a time | [Advanced Kanban](advanced-kanban/) |
+| Answer a worker's question after its session has ended | [Advanced Clarify](advanced-clarify/) |
+| See what a proposed skill or memory change does before you decide | [Advanced Skill Review](advanced-skill-review/) |
+| Hear about a failed scheduled job and decide what to do | [Advanced Cron](advanced-cron/) |
+| Deal with those notices and questions in Hermes Desktop | [Advanced Inbox](advanced-inbox/) |
 
-## Cards that wait for CI
+![Advanced Inbox sample data showing its title, category tabs, and actions on a skill proposal](assets/advanced-inbox-sample.png)
 
-With [Advanced Kanban](advanced-kanban/), the worker calls `kanban_wait_then` for the PR's CI, describing what the next worker should do for a pass or failure. The plugin creates a `WAIT:` gate and a follow-up card. When the checks finish or the deadline passes, the gateway closes the gate with the outcome; stock Kanban can then start the follow-up after its other dependencies are satisfied. It can also wait for an Actions run, a review, a merge, or a time. GitHub checks use the gateway user's authenticated `gh` CLI, read-only.
+*Sample-data capture. The Advanced Inbox page lets you review a proposal here without going back to the chat that created it. [View the full capture](advanced-inbox/assets/advanced-inbox-all.png).*
 
-## Questions while I'm away
+## What each plugin does
 
-A scheduled backup can fail while I'm away. A plain message may tell me something went wrong, but not what decision the script needs, and the same alert can arrive again tomorrow.
+### Let the card wait for CI
 
-[Advanced Clarify](advanced-clarify/) lets a script ask with a stable key such as `backup:nightly`, a reason, and choices. The gateway can send a Telegram question; repeats update the same message, and an answer is available to the script. A Kanban worker can ask through `clarify_later` and have its card unblocked when an owner answers. `/clarify-review` also walks open questions in chat. Delivery requires a configured Telegram gateway; scripts can use the included spool helper without starting Hermes.
+A worker calls [`kanban_wait_then`](advanced-kanban/) with the condition and what the next worker should do. The **same card** moves to Scheduled. When the condition is met or times out, the plugin comments with the outcome and returns that card to Ready. Stock Kanban still decides when it runs; a card linked to a PR can remain Ready for up to 24 hours before core respawns it. GitHub waits use the gateway user's authenticated `gh` CLI and do not write to GitHub.
 
-![Demo backup question explaining the failed attempts, with retry, fix card, snooze, acknowledge and revise choices](assets/clarify-demo.png)
+**Simulated demo, not a live run:** one card, `DEMO-KB-017`, moves through the wait and is not replaced by a follow-up card.
 
-*Demo rendered from plugin output using synthetic data, not a live Telegram screenshot.*
+```text
+DEMO-KB-017  Scheduled
+  waiting for CI on the PR head
 
-## Skill changes awaiting review
+DEMO-KB-017  Ready
+  outcome comment: CI passed; continue with the review instructions
+```
 
-I'd get a message asking me to type `approve skill 45763`. I had the number, but no idea what the skill did or what I was about to change. Those words and the number are an illustration, not a stock Hermes command or a real proposal ID.
+Ready means eligible for stock Kanban to pick up, not that a worker starts immediately.
 
-[Advanced Skill Review](advanced-skill-review/) asks the agent to explain a staged proposal in plain words, then sends me one digest a day listing everything waiting, across profiles. In `/skill-review` I see what the skill change does and why, and approve or reject it; that decision is final. The routine checks (already applied, duplicate, no longer applies) are plain code, and no model recommends what I should decide. The explanation depends on the agent providing it; if none is supplied, the digest says so.
+### Ask a question that can wait for an answer
 
-**Illustrative example:** A backup skill runs scheduled backups. A proposal would make it retry once after a timeout instead of failing immediately, because a temporary connection problem may clear on retry. I can review that reason and change before deciding.
+[Advanced Clarify](advanced-clarify/) lets a worker or script give you a reason and choices. A nightly backup can ask what to do after a failure; if the same question comes up again, a stable key lets it update the existing question. Answer through Telegram or through Advanced Inbox with Clarify enabled. A blocked Kanban worker can pick up your answer when its card is unblocked.
 
-On supported managed-copy setups, the optional publisher can open a PR for an approved change and sync it after the repo merges it. Publishing defaults to `auto` when its prerequisites are detected; set `publish: off` if that is not wanted.
+[See a sample backup question](assets/clarify-demo.png) *(rendered from simulated fixture output, not a Telegram screenshot).*
 
-## Failed routines
+### See what a proposal changes before approving it
 
-A routine can fail in a profile whose bot chat I don't regularly open. For example, a weekly report job may fail and leave an incident that I don't notice until the report is missing.
+[Advanced Skill Review](advanced-skill-review/) puts the proposed change and the agent's reason in front of you. If the agent didn't supply a reason, the review says so. Approve or reject in `/skill-review` or through the supported Inbox setup. You make the decision. The optional publisher can open a PR on supported managed-copy setups; it doesn't merge it. Read the publishing defaults before enabling it.
 
-[Advanced Cron](advanced-cron/) scans cron incidents across profiles from the gateway and notifies me. With Advanced Clarify enabled, an incident can offer Rerun, Fix, Snooze and Ack; repeats update the existing message and recovery resolves it. Without Clarify, it sends a plain notice with commands instead. It can also mark a cron run stopped by the tool-loop guardrail as failed, and optionally copy or redirect bot chat output. Those delivery changes are off by default.
+### Find out when a routine fails
 
-![Demo weekly report timeout incident with rerun, fix, snooze, acknowledge and revise choices](assets/cron-demo.png)
+[Advanced Cron](advanced-cron/) watches the gateway profile by default. You can opt other profiles in. With Clarify enabled, a failed run can offer Rerun, Fix, Snooze, or Ack; without it, you get a notice with commands. Repeated failures can update the same incident rather than starting a new conversation about the same backup.
 
-*Demo rendered from Advanced Cron and Advanced Clarify output using synthetic data, not a live Telegram screenshot.*
+[See a sample failed run](assets/cron-demo.png) *(rendered from simulated fixture output, not a Telegram screenshot).*
 
-## One place to act
+### Handle it from Desktop
 
-On Hermes 1.0 I wanted all of this off Telegram: one page in the Desktop app where I can answer a question, approve a skill or memory proposal, or read and clear a notice.
+[Advanced Inbox](advanced-inbox/) is a separate page from Hermes' built-in Inbox for scheduled job results. It groups notices from the advanced plugins and your own scripts. With Clarify enabled in the active profile, you can answer questions from the page. Inbox storage is profile-local by default; check each plugin's delivery settings before assuming a notice will also appear in Telegram.
 
-![Advanced Inbox](advanced-inbox/assets/advanced-inbox-all.png)
+## Install and update
 
-[Advanced Inbox](advanced-inbox/) is that page, with a section per plugin plus one for alerts from my own scripts and watchdogs. Questions are answered through Advanced Clarify's own code, so the result is the same as a Telegram tap. Each plugin's notices go there while I use the Inbox and to Telegram otherwise (`notices: auto`), so nothing is lost on an install without the Desktop app. Hermes' own Inbox, the results of finished scheduled jobs, stays a separate page.
-
-## Install and updates
-
-Kanban, Clarify, Skill Review and Cron require Hermes Agent 0.23.5 or newer; Advanced Inbox requires Hermes Agent and Hermes Desktop 1.0. Install only the plugins you need. For now, install directly from this repository, for example:
+Advanced Kanban, Clarify, Skill Review, and Cron require Hermes Agent 0.23.5 or later. Advanced Inbox requires Hermes Agent and Hermes Desktop 1.0 or later.
 
 ```bash
 hermes plugins install 'catduckgnaf/hermes-advanced-plugins#advanced-kanban' --enable
 ```
 
-Replace `advanced-kanban` with `advanced-clarify`, `advanced-skill-review`, `advanced-cron` or `advanced-inbox` for the others. Enable the plugin in each applicable profile and the gateway profile as described in its README; gateway features need a restart. See each plugin's README for prerequisites, settings, disclosures and uninstall instructions. Direct Git installs are not reviewed catalog installs. Use `hermes plugins list` to inspect the installed source and `hermes plugins check-updates` to check for updates without applying them. Run `hermes plugins update <name>` only when you want to apply an update. Older Hermes versions may not support the monorepo source syntax.
+Replace `advanced-kanban` with the plugin you want. Follow its README for which profiles to enable it in and whether to restart the gateway. Use `hermes plugins list` to confirm the source, `hermes plugins check-updates` to see what's available, and `hermes plugins update <name>` to apply a specific update.
 
-The four entries have been [submitted to the Hermes plugin catalog](https://github.com/NousResearch/hermes-agent/pull/162075), but that PR is still open and they are not yet available by catalog name. Once accepted, the catalog is an index in `NousResearch/hermes-agent`, not the source repository: these plugins remain maintained here. The [catalog documentation](https://hermes-agent.nousresearch.com/docs/user-guide/features/plugin-catalog) explains that catalog installs use a reviewed commit pin and `hermes plugins update <name>` follows later reviewed pins, not this repository's latest branch tip. Until then, do not use the bare catalog names to install them.
+All five have been [submitted to the Hermes plugin catalog](https://github.com/NousResearch/hermes-agent/pull/162075). While that PR is open, use the direct Git install above. Direct installs are not reviewed catalog installs. Catalog installs follow reviewed commit pins, not this repository's branch tip.
 
 ## Before enabling
 
-These plugins do not patch Hermes core, but some use private Hermes APIs or on-disk formats that may change. They can run commands or send messages in the circumstances described in their individual READMEs. In particular, read the disclosures and publishing settings before enabling Skill Review, and review Clarify's `checks` commands (set only in config) and Cron's optional delivery settings. Advanced Cron can use Advanced Clarify for buttons, and Advanced Inbox shows Clarify's questions when both are installed; each plugin is still independently selectable.
+Each plugin README explains the commands it can run, where it writes data, and what it sends. Read the settings for Skill Review publishing, Clarify check commands, and Cron delivery before enabling those features. Some plugins use Hermes internals or on-disk formats that can change between releases.
 
-## License
-
-MIT. By catduck.
+[Advanced Delegation](https://github.com/NousResearch/hermes-official-plugins/tree/main/advanced-delegation) was the design example, not a dependency. This project is maintained by catduck, not Nous Research. [MIT](LICENSE).
