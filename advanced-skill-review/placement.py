@@ -166,7 +166,7 @@ def _validate(root: Path) -> tuple[Path, Path, str, str, dict]:
     for profile in INCLUDE + EXCLUDE:
         cfg = _home(root, profile) / "config.yaml"
         disabled, text = _config_disabled(cfg)
-        if disabled and profile not in ENABLE_PROFILES:
+        if disabled and profile in INCLUDE and profile not in ENABLE_PROFILES:
             raise ValueError(f"{profile} disables Humanizer; refusing to override its local setting")
         if profile == "lawfirm" and disabled and text.count("  - humanizer\n") != 1:
             raise ValueError("lawfirm config is not the recognized Humanizer-disable baseline")

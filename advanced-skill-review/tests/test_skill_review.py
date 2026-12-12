@@ -50,7 +50,7 @@ def sent(plugin, monkeypatch):
 
 def test_registers_tool_hooks_and_command(plugin):
     assert plugin.ctx.tools["skill_proposal_explain"][0] == "advanced-skill-review"  # never core's `skills`
-    assert set(plugin.ctx.tools) == {"skill_proposal_explain"}
+    assert set(plugin.ctx.tools) == {"skill_proposal_explain", "skill_placement_propose"}
     assert set(plugin.ctx.hooks) == {"transform_tool_result", "on_kanban_dispatch_tick"}
     assert "skill-review" in plugin.ctx.commands
 

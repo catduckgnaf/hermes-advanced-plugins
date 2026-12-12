@@ -1051,7 +1051,7 @@ def _bulk(root: Path, action: str, args: list[str], source: Any) -> str:
     return "\n".join((line("Applied", applied), line("Skipped", skipped), line("Rejected", rejected)))
 
 
-def _placement_tool(**_: Any) -> str:
+def _placement_tool(args: Any = None, **_: Any) -> str:
     """Stage the fixed Humanizer plan; never apply it."""
     if _caller_profile() != str(_setting("digest_profile") or "default"):
         return json.dumps({"ok": False, "error": "placement proposals must be staged from the digest profile"})
