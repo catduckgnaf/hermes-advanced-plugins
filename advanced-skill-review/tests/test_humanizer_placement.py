@@ -476,7 +476,7 @@ def test_a_pending_placement_is_in_the_daily_digest_until_decided(fleet, monkeyp
 
 def test_a_superseded_proposal_cannot_be_approved(fleet):
     first = propose(fleet)
-    (fleet.repo / "references" / "patterns.md").write_text(REFERENCE + "More.\n")
+    change_canonical_package(fleet)
     second = propose(fleet)
     assert first != second
     ok, out = approve(fleet, first)
