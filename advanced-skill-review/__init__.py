@@ -482,7 +482,8 @@ def _due_digest(root: Path, state: dict, now: float, skip: frozenset = frozenset
     notices = state.pop("notices", [])
     state["digest"] = {"date": day, "at": int(now), "keys": [r["_key"] for r in ready], "card": None,
                        "board": _setting("board") or "default"}
-    text = _digest_text(root, state, ready, shown, failures, notices) if ready or failures or notices else None
+    placements = placement.pending(root)
+    text = _digest_text(root, state, ready, shown, failures, notices) if ready or failures or notices or placements else None
     return {"day": day, "text": text, "prev_card": last.get("card"), "prev_board": last.get("board")}
 
 

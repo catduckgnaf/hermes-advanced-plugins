@@ -122,6 +122,14 @@ def propose(fleet):
     return out["id"]
 
 
+def change_canonical_package(fleet):
+    """Model an authorized canonical edit with unchanged local copies synchronized to it."""
+    changed = SKILL_MD + "\nMore.\n"
+    (fleet.repo / "SKILL.md").write_text(changed)
+    for name in ("default", "personal", "work", "ang", "pixelandpatina"):
+        (home_of(fleet.root, name) / "skills" / REL / "SKILL.md").write_text(changed)
+
+
 def approve(fleet, pid):
     return pl(fleet).decide(fleet.root, pid, "approve")
 
@@ -163,7 +171,7 @@ def test_proposal_is_an_exact_diff_bound_to_the_package_hash(fleet):
     assert "-  - humanizer" in plan["diff"] and '+    "humanizer": {R, "ang", "pcrealty", "personal", "pixelandpatina", "work", "fastmail", "lawfirm", "lawmatters", "lawschool"},' in plan["diff"]
     assert plan["digest"] == pl(fleet).build(fleet.root)["digest"]  # stable
     assert out["id"] == plan["digest"][:12]
-    (fleet.repo / "SKILL.md").write_text(SKILL_MD + "\nMore.\n")  # same plan, different package content
+    change_canonical_package(fleet)  # same plan shape, synchronized copies, different package content
     other = pl(fleet).build(fleet.root)
     assert other["package"] != pkg and other["digest"] != plan["digest"]
 
@@ -274,7 +282,7 @@ def test_denial_is_final_and_changes_nothing(fleet):
     assert not ok and "rejected" in out
     again = pl(fleet).propose(fleet.root)
     assert not again["ok"] and "rejected" in again["message"]
-    (fleet.repo / "references" / "patterns.md").write_text(REFERENCE + "More.\n")  # a different diff is a new question
+    change_canonical_package(fleet)  # a changed package is a new question; all extant copies still match it
     assert pl(fleet).propose(fleet.root)["ok"]
 
 

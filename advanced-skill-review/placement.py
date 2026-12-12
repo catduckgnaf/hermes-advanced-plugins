@@ -83,6 +83,15 @@ def _config_disabled(path: Path) -> tuple[bool, str]:
     return "humanizer" in names, text
 
 
+def _recognized_lawfirm_disable(text: str) -> bool:
+    """Accept only the expected Law Firm disable list, not any YAML containing Humanizer."""
+    match = re.search(r"(?m)^  disabled:\s*\n((?:^  - .+\n)*)", text)
+    if not match:
+        return False
+    names = re.findall(r"(?m)^  - ([A-Za-z0-9_-]+)\s*$", match.group(1))
+    return names == ["architecture-diagram", "gif-search", "humanizer", "llama-cpp", "xurl"]
+
+
 def _scan_copies(root: Path) -> dict[str, str]:
     found: dict[str, str] = {}
     for profile in INCLUDE + EXCLUDE:
@@ -168,7 +177,7 @@ def _validate(root: Path) -> tuple[Path, Path, str, str, dict]:
         disabled, text = _config_disabled(cfg)
         if disabled and profile in INCLUDE and profile not in ENABLE_PROFILES:
             raise ValueError(f"{profile} disables Humanizer; refusing to override its local setting")
-        if profile == "lawfirm" and disabled and text.count("  - humanizer\n") != 1:
+        if profile == "lawfirm" and disabled and not _recognized_lawfirm_disable(text):
             raise ValueError("lawfirm config is not the recognized Humanizer-disable baseline")
         if profile == "lawfirm" and not disabled and OLD_GUARD in guard_text:
             raise ValueError("lawfirm config is not the recognized Humanizer-disable baseline")
