@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -141,6 +142,39 @@ def _write_atomic(path: Path, data: str) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(data, encoding="utf-8")
     os.replace(tmp, path)
+
+
+def _snapshot_path(path: Path) -> dict:
+    if path.is_symlink():
+        return {"exists": True, "symlink": os.readlink(path)}
+    if path.is_dir():
+        dirs = [str(p.relative_to(path)) for p in path.rglob("*") if p.is_dir()]
+        files = {str(p.relative_to(path)): p.read_bytes() for p in path.rglob("*") if p.is_file()}
+        return {"exists": True, "dirs": dirs, "files": files}
+    return {"exists": path.exists(), "file": path.read_bytes() if path.is_file() else None}
+
+
+def _restore_path(path: Path, snapshot: dict) -> None:
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+    if not snapshot["exists"]:
+        return
+    if "symlink" in snapshot:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(snapshot["symlink"])
+    elif "dirs" in snapshot:
+        path.mkdir(parents=True, exist_ok=True)
+        for rel in snapshot["dirs"]:
+            (path / rel).mkdir(parents=True, exist_ok=True)
+        for rel, data in snapshot["files"].items():
+            target = path / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(snapshot["file"])
 
 
 def _validate(root: Path) -> tuple[Path, Path, str, str, dict]:
@@ -293,26 +327,31 @@ def decide(root: Path, pid: str, action: str) -> tuple[bool, str]:
         rec["status"] = "failed"
         _save(root, state)
         return False, "managed skills_sync.py is missing"
-    backups = {_guard(root): _guard(root).read_text(), _home(root, "lawfirm") / "config.yaml": (_home(root, "lawfirm") / "config.yaml").read_text()}
-    changed = []
+    cfg_path = _home(root, "lawfirm") / "config.yaml"
+    guard_path = _guard(root)
+    sync_state_path = root / "state" / "skills-sync.json"
+    touched = [cfg_path, guard_path, sync_state_path]
+    touched.extend(_home(root, op["profile"]) / "skills" / REL for op in plan["ops"])
+    backups = {path: _snapshot_path(path) for path in touched}
     try:
         for op in plan["ops"]:
             subprocess.run([sys.executable, str(sync_script), "add", "root" if op["profile"] == "default" else op["profile"], REL, str(source_dir(root))],
                            check=True, capture_output=True, text=True, timeout=120)
-        cfg_path = _home(root, "lawfirm") / "config.yaml"
         if cfg_path.read_text() != plan["config_new"]:
             _write_atomic(cfg_path, plan["config_new"])
-            changed.append(cfg_path)
-        guard_path = _guard(root)
         if guard_path.read_text() != plan["guard_new"]:
             _write_atomic(guard_path, plan["guard_new"])
-            changed.append(guard_path)
     except Exception as exc:
-        for path in reversed(changed):
-            _write_atomic(path, backups[path])
+        rollback_errors = []
+        for path in reversed(touched):
+            try:
+                _restore_path(path, backups[path])
+            except Exception as rollback_exc:
+                rollback_errors.append(f"{path}: {rollback_exc}")
         rec["status"] = "failed"
         _save(root, state)
-        return False, str(exc)
+        detail = f"{exc}; rollback failed: {'; '.join(rollback_errors)}" if rollback_errors else str(exc)
+        return False, detail
     rec["status"] = "applied"
     rec["decided_at"] = int(time.time())
     _save(root, state)

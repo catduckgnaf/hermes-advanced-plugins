@@ -2,7 +2,7 @@
 
 ## 1.5.8
 
-- Add a fixed Humanizer placement proposal to the owner digest. The tool stages the exact canonical package hash and profile/config diff; only an owner decision from the digest profile applies it through `skills_sync.py`. Drift, unknown config, excluded-profile copies, and a missing canonical source fail closed.
+- Add a fixed Humanizer placement proposal to the owner digest. The tool stages the exact canonical package hash and profile/config diff; only an owner decision from the digest profile applies it through `skills_sync.py`. Drift, unknown config, excluded-profile copies, and a missing canonical source fail closed. Failed application restores every touched skill copy and sync record before marking the proposal failed.
 
 ## 1.5.7
 

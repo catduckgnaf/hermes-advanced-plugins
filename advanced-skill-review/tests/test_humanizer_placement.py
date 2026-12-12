@@ -381,6 +381,30 @@ def test_unrecognized_law_firm_config_fails_closed(fleet, text):
 
 # --------------------------------------------------------------------------- failure and rollback
 
+def test_failed_later_add_restores_every_placement_input(fleet, monkeypatch):
+    pid = propose(fleet)
+    before = snapshot(fleet.root) | snapshot(fleet.tmp / ".config")
+    real = subprocess.run
+    calls = []
+
+    def fail_second_add(argv, *args, **kwargs):
+        calls.append(argv)
+        if len(calls) == 2:
+            raise subprocess.CalledProcessError(1, argv, stderr="later add failed")
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(pl(fleet).subprocess, "run", fail_second_add)
+    ok, out = approve(fleet, pid)
+    assert not ok and "later add failed" in out
+    assert len(calls) == 2
+    assert snapshot(fleet.root) | snapshot(fleet.tmp / ".config") == before
+    assert fleet.lawfirm.read_text() == LAWFIRM_CONFIG
+    assert json.loads((fleet.root / "state" / "skills-sync.json").read_text()) == {"copies": {}}
+    rec = json.loads((fleet.root / "plugin-data" / "advanced-skill-review" / "state.json").read_text())["placements"][pid]
+    assert rec["status"] == "failed"
+    assert not pl(fleet).decide(fleet.root, pid, "approve")[0]
+
+
 def test_a_failed_guard_write_restores_the_config_and_does_not_report_success(fleet, monkeypatch):
     pid = propose(fleet)
     cfg_before, guard_before = fleet.lawfirm.read_bytes(), fleet.guard.read_bytes()
