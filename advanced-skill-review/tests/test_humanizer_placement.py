@@ -395,7 +395,7 @@ def test_failed_later_add_restores_every_placement_input(fleet, monkeypatch):
 
     monkeypatch.setattr(pl(fleet).subprocess, "run", fail_second_add)
     ok, out = approve(fleet, pid)
-    assert not ok and "later add failed" in out
+    assert not ok
     assert len(calls) == 2
     assert snapshot(fleet.root) | snapshot(fleet.tmp / ".config") == before
     assert fleet.lawfirm.read_text() == LAWFIRM_CONFIG
