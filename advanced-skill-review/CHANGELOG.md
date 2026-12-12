@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.8
+
+- Add a fixed Humanizer placement proposal to the owner digest. The tool stages the exact canonical package hash and profile/config diff; only an owner decision from the digest profile applies it through `skills_sync.py`. Drift, unknown config, excluded-profile copies, and a missing canonical source fail closed.
+
 ## 1.5.7
 
 - Keep the instruction not to ask for approval in chat after a proposal is staged; remove the instruction to hide its existence from the user.

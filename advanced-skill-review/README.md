@@ -52,6 +52,10 @@ Enable it in every profile whose agents or Kanban workers stage skills and in th
 - `/skill-review list`: read-only list with the explanations. Surfaces that cannot ask a question get this list.
 - `/skill-review revise <id> <what to change>`: send it back to its profile with your words.
 - `/skill-review retry <id>`: apply a failed approval again.
+- `/skill-review placement status`: read-only live placement state for the fixed Humanizer profile set.
+- `/skill-review placement propose`: stage a fixed proposal for the canonical Humanizer package; it does not change profiles.
+- `/skill-review placement show <id>`: inspect the proposed profile mapping, exact guard/config changes, and canonical package hash.
+- `/skill-review placement approve <id>` or `reject <id>`: owner-only final decision from the digest profile. Approval applies the exact proposal through `skills_sync.py`; stale inputs or unsupported local settings fail closed.
 - `/skill-review approve all [profile] [--yes]` and `/skill-review reject all [profile] [--yes]`: decide every pending proposal (or one profile's) at once. They ask once with the count; `--yes` skips that only locally. Approval applies oldest first, skipping superseded or busy proposals and continuing past failures. Related batch cards close when nothing on them is pending.
 - From a messaging chat, every form needs the sender in `owner_ids`; the local CLI, TUI and Desktop need no id.
 - `/skill-review evaluate` was removed in 1.5.2 (it started model reviews); the scan's deterministic checks replace it.

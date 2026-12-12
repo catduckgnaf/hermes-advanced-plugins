@@ -233,7 +233,7 @@ def test_guard_allowlist_gains_exactly_the_four_profiles(fleet):
 
 
 def test_only_the_law_firm_humanizer_disable_is_removed(fleet):
-    import yaml
+    from hermes_yaml import safe_load
     before_text = fleet.lawfirm.read_text()
     others = {n: (home_of(fleet.root, n) / "config.yaml").read_bytes() for n in INCLUDED + EXCLUDED
               if n not in ("lawfirm", "default") and (home_of(fleet.root, n) / "config.yaml").exists()}
@@ -241,7 +241,7 @@ def test_only_the_law_firm_humanizer_disable_is_removed(fleet):
     assert ok, out
     after_text = fleet.lawfirm.read_text()
     assert before_text.replace("  - humanizer\n", "") == after_text  # one line, nothing else moved
-    b, a = yaml.safe_load(before_text), yaml.safe_load(after_text)
+    b, a = safe_load(before_text), safe_load(after_text)
     assert b["skills"]["disabled"] == ["architecture-diagram", "gif-search", "humanizer", "llama-cpp", "xurl"]
     assert a["skills"]["disabled"] == ["architecture-diagram", "gif-search", "llama-cpp", "xurl"]
     b["skills"]["disabled"] = a["skills"]["disabled"]

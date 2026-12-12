@@ -33,7 +33,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
-from . import actions, asker, freshness, memory, publish, store
+from . import actions, asker, freshness, memory, placement, publish, store
 
 log = logging.getLogger("advanced-skill-review")
 
@@ -512,6 +512,13 @@ def _digest_text(root: Path, state: dict, ready: list[dict], shown: set, failure
         lines.append("\nApprovals that failed:\n" + "\n".join(f"- {f}" for f in failures))
     if notices:
         lines.append("\nSince the last digest:\n" + "\n".join(f"- {store._brief(t, 200)}" for t in notices[-10:]))
+    placements = placement.pending(root)
+    if placements:
+        lines.append("\nHumanizer placement proposals (not applied):")
+        for rec in placements:
+            lines.append(f"- {rec['id']} canonical package sha256 {rec['package']}: "
+                         f"/skill-review placement show {rec['id']}; "
+                         f"the owner can decide with /skill-review placement approve|reject {rec['id']}")
     if ready:
         lines.append("\nDecide with /skill-review (Approve or Reject each; your decision is final), or "
                      "/skill-review approve all | reject all.")
@@ -1044,16 +1051,56 @@ def _bulk(root: Path, action: str, args: list[str], source: Any) -> str:
     return "\n".join((line("Applied", applied), line("Skipped", skipped), line("Rejected", rejected)))
 
 
+def _placement_tool(**_: Any) -> str:
+    """Stage the fixed Humanizer plan; never apply it."""
+    if _caller_profile() != str(_setting("digest_profile") or "default"):
+        return json.dumps({"ok": False, "error": "placement proposals must be staged from the digest profile"})
+    result = placement.propose(store.root_home())
+    return json.dumps(result)
+
+
+PLACEMENT_SCHEMA = {
+    "name": "skill_placement_propose",
+    "description": "Stage the fixed Humanizer placement proposal for the owner to review; this tool never applies it.",
+    "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+}
+
+
+def _placement_command(root: Path, parts: list[str], source: Any) -> str:
+    if len(parts) == 1 or parts[1] == "status":
+        return placement.status(root)
+    if parts[1] == "show" and len(parts) == 3:
+        return placement.show(root, parts[2])
+    if parts[1] == "propose" and len(parts) == 2:
+        if not _owner_may_review(source):
+            return "Only the owner can stage Humanizer placement from a chat."
+        if _caller_profile() != str(_setting("digest_profile") or "default"):
+            return "Placement must be staged from the configured digest profile."
+        result = placement.propose(root)
+        return result.get("message", result.get("error", "Placement proposal failed."))
+    if parts[1] in ("approve", "reject") and len(parts) == 3:
+        if not _owner_may_review(source):
+            return "Only the owner can decide Humanizer placement from a chat."
+        if _caller_profile() != str(_setting("digest_profile") or "default"):
+            return "Placement decisions are only accepted from the digest profile."
+        ok, out = placement.decide(root, parts[2], parts[1])
+        return out
+    return "Usage: /skill-review placement [status|propose|show <id>|approve <id>|reject <id>]"
+
+
 USAGE = ("[list|<id>|revise <id> <what to change>|retry <id>|approve all [profile] [--yes]|"
-         "reject all [profile] [--yes]]")
+         "reject all [profile] [--yes]|placement status|placement propose|placement show <id>|"
+         "placement approve|reject <id>]")
 
 
 def _command(raw_args: str = "", source: Any = None, **_: Any) -> str:
-    if not _owner_may_review(source):
-        return "Only the owner can review skill proposals from a chat (plugin setting owner_ids)."
     root = store.root_home()
     arg = (raw_args or "").strip()
     parts = arg.split()
+    if parts and parts[0] == "placement":
+        return _placement_command(root, parts, source)
+    if not _owner_may_review(source):
+        return "Only the owner can review skill proposals from a chat (plugin setting owner_ids)."
     if len(parts) >= 2 and parts[0] in ("approve", "reject") and parts[1] == "all":
         return _bulk(root, parts[0], parts[2:], source)
     if parts and parts[0] == "evaluate":
@@ -1116,6 +1163,8 @@ def register(ctx: Any) -> None:
     # Its own toolset: `hermes plugins disable` removes the plugin's toolset from every saved
     # platform_toolsets list, so registering into core's `skills` stripped that core toolset fleet-wide.
     ctx.register_tool(name="skill_proposal_explain", toolset="advanced-skill-review", schema=SCHEMA, handler=_explain)
+    ctx.register_tool(name="skill_placement_propose", toolset="advanced-skill-review", schema=PLACEMENT_SCHEMA,
+                      handler=_placement_tool)
     ctx.register_hook("transform_tool_result", _on_tool_result)
     ctx.register_hook("on_kanban_dispatch_tick", _on_tick)
     ctx.register_command("skill-review", _command, description="Review pending skill proposals", args_hint=USAGE)

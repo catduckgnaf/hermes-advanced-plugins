@@ -1,7 +1,7 @@
 name: advanced-skill-review
 label: Advanced Skill Review
 kind: standalone
-version: 1.5.7
+version: 1.5.8
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-skill-review
 description: >
@@ -17,6 +17,7 @@ description: >
 requires_hermes: ">=0.23.5"
 provides_tools:
   - skill_proposal_explain
+  - skill_placement_propose
 hooks:
   - transform_tool_result
   - on_kanban_dispatch_tick
