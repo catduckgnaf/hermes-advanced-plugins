@@ -1,7 +1,7 @@
 name: advanced-inbox
 label: Advanced Inbox
 kind: standalone
-version: 0.1.1
+version: 0.1.2
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-inbox
 description: >
@@ -19,3 +19,9 @@ provides_hooks:
   - on_kanban_dispatch_tick
 provides_cli_commands:
   - advanced-inbox
+config_schema:
+  shared_inbox:
+    type: boolean
+    label: Share one Inbox across profiles
+    description: Off keeps this profile's notices in its own home. On uses one Inbox under the root home, shared with every profile that also turns this on.
+    default: false

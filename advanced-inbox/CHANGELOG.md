@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2
+
+- **Settings in the page.** A Settings button in the page header shows pop-ups (editable) and, for the active profile, whether the Inbox is shared and whether Clarify questions come through. **Edit in Settings** opens Hermes' own form for the plugin.
+- `shared_inbox` is now declared in `config_schema`, so Settings ▸ Plugins and `hermes plugins config advanced-inbox` show it.
+- Backend: `GET /settings` (read only).
+
 ## 0.1.1
 
 - Keep notices in each active profile's Inbox by default; opt into the root shared Inbox with `shared_inbox: true`.
