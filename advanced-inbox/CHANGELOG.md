@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.2
+## 0.1.3
 
 - Add the Inbox-only Custom section for requested reports, preserving multi-line text and preventing Telegram routing.
 

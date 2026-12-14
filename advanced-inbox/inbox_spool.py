@@ -68,7 +68,7 @@ def main(argv: Optional[list] = None) -> int:
         return 0 if core.inbox_active() else 1
     try:
         print(core.notify(notice_event(args), args.route))
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         print(f"inbox_spool: {exc}", file=sys.stderr)
         return 2
     return 0

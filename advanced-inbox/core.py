@@ -219,13 +219,16 @@ class Store:
 def notify(ev: dict, route_setting: Any = "auto", path: Optional[Path] = None) -> str:
     """Post a notice under a plugin's ``notices`` route. Returns what the caller still has to do: ``inbox``
     (done), ``telegram`` (send it yourself) or ``inbox+telegram``. A store that cannot be written falls back
-    to ``telegram``, so no notice is lost. Raises ValueError for a bad notice, whichever way it would go."""
+    to ``telegram``, so no notice is lost; Inbox-only Custom failures raise ``OSError``. Raises ValueError for
+    a bad notice, whichever way it would go."""
     clean(ev)
     to_inbox, to_telegram = route(route_setting, inbox_active(path), ev.get("section"))
     if to_inbox:
         try:
             with Store(path) as st:
                 st.post(ev)
-        except (OSError, sqlite3.Error):
-            return "inbox" if ev.get("section") == "custom" else "telegram"
+        except (OSError, sqlite3.Error) as exc:
+            if ev.get("section") == "custom":
+                raise OSError("could not store inbox-only custom notice") from exc
+            return "telegram"
     return "inbox+telegram" if to_inbox and to_telegram else ("inbox" if to_inbox else "telegram")

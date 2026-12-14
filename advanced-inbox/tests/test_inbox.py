@@ -109,6 +109,25 @@ def test_custom_spool_notice_is_stored_without_telegram_route(env, capsys):
     assert core.inbox_active() and not core.inbox_active(now=seen + 15 * core.DAY)
 
 
+def test_custom_store_failure_is_detectable_without_telegram_fallback(env, monkeypatch):
+    class BrokenStore:
+        def __init__(self, path=None):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, ev):
+            raise OSError("read-only store")
+
+    monkeypatch.setattr(core, "Store", BrokenStore)
+    with pytest.raises(OSError, match="could not store inbox-only custom notice"):
+        core.notify({"title": "Weekly cleanup", "section": "custom"}, "telegram")
+
+
 def test_notify_posts_only_what_belongs_in_the_inbox(env):
     ev = {"title": "Recovered: nightly", "section": "cron", "level": "success"}
     assert core.notify(ev, "auto") == "telegram" and not (env.dir / "inbox.db").exists()
