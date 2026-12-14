@@ -225,6 +225,8 @@ function InboxPage({ ctx }) {
   const foot = data && jsx('div', { className: 'acl-inbox-foot', children: [
     !data.clarify ? 'Questions need Advanced Clarify; this Inbox shows notices only.' : '',
     data.clarify && !data.telegram ? 'New questions come here instead of Telegram while you use this Inbox.' : '',
+    data.hidden_wait_released > 0
+      ? ` ${data.hidden_wait_released} successful Wait released notice${data.hidden_wait_released === 1 ? '' : 's'} hidden; Settings ▸ Plugins ▸ Advanced Inbox shows them.` : '',
     data.spooled > 0 ? ` ${data.spooled} more waiting for the gateway to pick up.` : '',
     data.clarify && !data.delivering ? ' The gateway delivery loop is not running in this process; answers apply on its next pass.' : ''
   ].join('').trim() || null })
@@ -244,7 +246,11 @@ function SettingsPage({ ctx }) {
     jsx('h3', { children: 'Where notices go' }),
     jsx('p', { children: 'Each plugin has a notices setting (auto, inbox, telegram or both) in its plugin settings. With ' +
       'auto, notices come here while you use the Advanced Inbox and go to Telegram (or the skill digest) otherwise. ' +
-      "Hermes' own Inbox (finished scheduled jobs) is separate." })
+      "Hermes' own Inbox (finished scheduled jobs) is separate." }),
+    jsx('h3', { children: 'Wait released notices' }),
+    jsx('p', { children: 'A Kanban wait that released normally is hidden by default, and is not counted as unread. ' +
+      'Timeouts, spent release budgets and errors always show. Turn on Show successful Wait released notices ' +
+      'under Settings ▸ Plugins ▸ Advanced Inbox to see them; nothing is deleted either way.' })
   ] })
 }
 

@@ -122,12 +122,20 @@ class Hub:
     """One request's view of the Inbox. ``clarify`` is the seam module (``find_clarify`` by default)."""
 
     def __init__(self, store_path: Optional[Path] = None, clarify: Optional[Callable[[], Any]] = None,
-                 broadcast: Optional[Callable[[], None]] = None):
+                 broadcast: Optional[Callable[[], None]] = None, show_wait_released: Optional[bool] = None):
         self.store_path = store_path
         self.clarify = (clarify or find_clarify)()
         self.broadcast = broadcast or _broadcast
+        # The ``show_wait_released`` plugin setting, read once per request unless a caller passes it.
+        self.show_wait_released = core.show_wait_released() if show_wait_released is None else show_wait_released
 
     # ------------------------------------------------------------------ reading
+
+    def _shown(self, rows: list[dict]) -> list[dict]:
+        """Rows the owner asked to see. Successful Wait released notices are hidden unless the setting shows them.
+        Hidden is a view, never a delete: the rows stay in the store with their read state, and they are left out
+        of every list, count and bulk action until the setting is turned on."""
+        return rows if self.show_wait_released else [r for r in rows if not core.is_wait_released(r)]
 
     def _notice(self, row: dict) -> dict:
         return {"key": row["key"], "type": "notice", "section": row["section"], "level": row["level"],
@@ -155,8 +163,9 @@ class Hub:
         with core.Store(self.store_path) as st:
             if seen:
                 st.touch()
-            notices = [self._notice(r) for r in st.notices(cleared=everything)]
-            waiting_notices = notices if not everything else [self._notice(r) for r in st.notices()]
+            notices = [self._notice(r) for r in self._shown(st.notices(cleared=everything))]
+            waiting_notices = notices if not everything else [self._notice(r) for r in self._shown(st.notices())]
+            hidden = 0 if self.show_wait_released else sum(core.is_wait_released(r) for r in st.notices())
         q = self._questions(everything)
         questions = q.get("items") or []
         waiting_q = questions if not everything else (self._questions(False).get("items") or [])
@@ -178,6 +187,7 @@ class Hub:
                 "unread": sum(c["unread"] for c in sections.values()),
                 "needs_you": sum(c["needs_you"] for c in sections.values()),
                 "tasks": sorted({i["task"] for i in waiting_q if i.get("task") and i.get("needs_you")}),
+                "hidden_wait_released": hidden,
                 "clarify": self.clarify is not None, "spooled": q.get("spooled", 0),
                 "delivering": q.get("delivering", False), "telegram": q.get("telegram", True)}
 
@@ -211,7 +221,7 @@ class Hub:
             return {"ok": False, "message": "Unknown action or section."}
         n = 0
         with core.Store(self.store_path) as st:
-            rows = [r for r in st.notices() if section is None or r["section"] == section]
+            rows = [r for r in self._shown(st.notices()) if section is None or r["section"] == section]
             if action == "read":
                 n += st.mark_read([r["key"] for r in rows])
             else:

@@ -19,3 +19,9 @@ provides_hooks:
   - on_kanban_dispatch_tick
 provides_cli_commands:
   - advanced-inbox
+config_schema:
+  show_wait_released:
+    type: boolean
+    label: Show successful Wait released notices
+    description: Off (the default) hides the Kanban notice for a wait that released normally, and leaves it out of the unread count, badges and pop-ups. Timeouts, spent release budgets and errors always show. The notice is kept either way; turning this on shows it again.
+    default: false
