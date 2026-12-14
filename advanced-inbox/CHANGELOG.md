@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Hide Hermes' built-in Inbox sidebar row by default, through the supported `sidebarNav.prefs` contribution (`hide: ['inbox']` only). Switch it back under Settings ▸ Plugins ▸ Advanced Inbox ▸ Hermes' built-in Inbox.
+
 ## 0.1.1
 
 - Keep notices in each active profile's Inbox by default; opt into the root shared Inbox with `shared_inbox: true`.
