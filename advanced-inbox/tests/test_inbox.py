@@ -97,11 +97,11 @@ def test_custom_spool_notice_is_stored_without_telegram_route(env, capsys):
     sp = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(sp)
     assert sp.main(["notify", "--route", "telegram", "--section", "custom", "--key", "custom:weekly",
-                    "--title", "Weekly cleanup", "Removed item A\\nKept item B"]) == 0
+                    "--title", "Weekly cleanup", "Removed item A\nKept item B"]) == 0
     assert capsys.readouterr().out.strip() == "inbox"
     saved = get("custom:weekly")
     assert saved["section"] == "custom"
-    assert saved["text"] == "Removed item A\\nKept item B"
+    assert saved["text"] == "Removed item A\nKept item B"
     assert not core.inbox_active()
     with core.Store() as st:
         st.touch()
