@@ -68,7 +68,7 @@ def _cli(args: Any) -> None:
     if args.inbox_cmd == "notify":
         try:
             print(core.notify(notice_event(args), args.route))
-        except ValueError as exc:
+        except (ValueError, OSError) as exc:
             print(f"hermes advanced-inbox: {exc}", file=sys.stderr)
             sys.exit(2)
         sys.exit(0)
