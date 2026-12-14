@@ -21,7 +21,7 @@ PLUGIN = "advanced-inbox"
 KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,119}$")
 # One section per source; questions come from Advanced Clarify and carry their own section.
 SECTIONS = {"clarify": "Questions", "skill-review": "Skills & memory", "cron": "Cron", "kanban": "Kanban",
-            "alerts": "Alerts"}
+            "alerts": "Alerts", "custom": "Custom"}
 LEVELS = ("info", "success", "warning", "error")
 ROUTES = ("auto", "inbox", "telegram", "both")
 DAY = 86400
@@ -96,9 +96,10 @@ def clean(ev: dict) -> dict:
     return out
 
 
-def route(setting: Any, active: bool) -> tuple[bool, bool]:
-    """``(to_inbox, to_telegram)`` under a plugin's ``notices`` setting: ``inbox``, ``telegram``, ``both``, or
-    ``auto`` (the default: the Inbox while a Desktop window uses it, else Telegram)."""
+def route(setting: Any, active: bool, section: Optional[str] = None) -> tuple[bool, bool]:
+    """``(to_inbox, to_telegram)`` under a plugin's ``notices`` setting. Custom notices are Inbox-only."""
+    if section == "custom":
+        return True, False
     value = str(setting or "auto").strip().lower()
     if value == "inbox":
         return True, False
@@ -220,11 +221,11 @@ def notify(ev: dict, route_setting: Any = "auto", path: Optional[Path] = None) -
     (done), ``telegram`` (send it yourself) or ``inbox+telegram``. A store that cannot be written falls back
     to ``telegram``, so no notice is lost. Raises ValueError for a bad notice, whichever way it would go."""
     clean(ev)
-    to_inbox, to_telegram = route(route_setting, inbox_active(path))
+    to_inbox, to_telegram = route(route_setting, inbox_active(path), ev.get("section"))
     if to_inbox:
         try:
             with Store(path) as st:
                 st.post(ev)
         except (OSError, sqlite3.Error):
-            return "telegram"
+            return "inbox" if ev.get("section") == "custom" else "telegram"
     return "inbox+telegram" if to_inbox and to_telegram else ("inbox" if to_inbox else "telegram")

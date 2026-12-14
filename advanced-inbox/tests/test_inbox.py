@@ -68,6 +68,8 @@ def test_clean_defaults_and_refusals(env):
         core.clean({"title": ""})
     with pytest.raises(ValueError):
         core.clean({"key": "bad key!", "title": "x"})
+    custom = core.clean({"title": "x", "section": "custom"})
+    assert custom["section"] == "custom"
     ev = core.clean({"title": "x", "section": "nope", "level": "loud"})
     assert ev["key"].startswith("notice:") and ev["section"] == "alerts" and ev["level"] == "info"
 
