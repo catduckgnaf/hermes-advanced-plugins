@@ -264,7 +264,7 @@ function SettingsPage({ ctx, inPage, onHideInbox = setHideInbox }) {
       'Settings ▸ Notifications ▸ Plugin notifications switch must be on too.' }),
     jsx(SegmentedControl, { value: mode, options: POPUPS, onChange: id => { $popups.set(id); ctx.storage.set('popups', id) } }),
     jsx('h3', { children: 'Hermes\' built-in Inbox' }),
-    jsx('p', { children: 'Hide the sidebar row of Hermes\' own Inbox (finished scheduled jobs). Advanced Cron incident and recovery notices may appear here when Advanced Cron is installed; scheduled-job results do not. Shown keeps the built-in Inbox visible.' }),
+    jsx('p', { children: 'Hide the sidebar row of Hermes\' own Inbox (finished scheduled jobs). Advanced Cron incident, recovery, copy, and redirect notices may appear here when Advanced Cron is installed; scheduled-job results do not. Shown keeps the built-in Inbox visible.' }),
     jsx(SegmentedControl, { value: hideInbox ? 'hidden' : 'shown', options: HIDE_INBOX_OPTIONS, onChange: id => onHideInbox(id === 'hidden') }),
     jsx('h3', { children: 'Where notices go' }),
     jsx('p', { children: 'Each plugin has a notices setting (auto, inbox, telegram or both) in its plugin settings. With ' +
