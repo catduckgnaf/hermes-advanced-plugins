@@ -4,6 +4,7 @@ kind: standalone
 version: 1.2.4
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-cron
+image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/main/advanced-cron/assets/catalog-banner.png
 description: >
   Nothing a cron job does gets lost in a bot chat. The gateway profile reads its own cron failure incidents by default; an explicit `profiles` allowlist opts into shared incidents. It sends one Telegram notice per new or re-opened incident (profile, job, failure
   type, error, last good run, next run) with Rerun, Fix, Snooze 1d and Ack; repeats edit the same

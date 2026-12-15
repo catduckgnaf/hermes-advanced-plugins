@@ -4,6 +4,7 @@ kind: standalone
 version: 0.1.5
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-inbox
+image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/main/advanced-inbox/assets/catalog-banner.png
 description: >
   One page in Hermes Desktop for everything the advanced plugins used to send to Telegram, with sections for Questions, Skills & memory, Cron, Kanban, Alerts and Custom notices. Act on it there: answer Advanced Clarify questions
   with the same choices as the Telegram message, approve or reject skill and memory proposals, and read or

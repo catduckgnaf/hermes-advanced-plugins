@@ -4,6 +4,7 @@ kind: standalone
 version: 1.2.0
 author: Catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-kanban
+image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/main/advanced-kanban/assets/catalog-banner.png
 description: >
   Waits schedule the current card in place; no WAIT or follow-up card is
   created by workers. The gateway checks CI, workflow runs, PR reviews,
