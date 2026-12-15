@@ -56,16 +56,11 @@ PLUGINS = {
     "advanced-vault": ("Vault", "vault", ["Notes", "Wikilinks", "Backlinks"], ["Read-only view"]),
 }
 
-NOISE = ("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='300' height='300'>"
-         "<filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/>"
-         "<feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .09 0'/></filter>"
-         "<rect width='300' height='300' filter='url(%23n)'/></svg>")
 
 CSS = """
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{width:2400px;height:1200px;overflow:hidden;background:#06080d}
 body{position:relative;font-family:Bahnschrift,'Segoe UI',sans-serif}
-.grain{position:absolute;inset:0;background-image:url("NOISE");z-index:5;pointer-events:none;mix-blend-mode:screen}
 svg{position:absolute;inset:0}
 .glyph *{fill:none;stroke:#f1e8d4;stroke-width:11;stroke-linecap:round;stroke-linejoin:round}
 .glyph .f *{fill:#f1e8d4;stroke:none}
@@ -123,7 +118,7 @@ def label(x, y, text, anchor):
 
 def page(title, glyph, sources, stops):
     cx, cy, r = 520, 380, 250
-    css = CSS.replace("NOISE", NOISE)
+    css = CSS
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>{css}</style></head><body>
 <svg width="{W}" height="{H}" viewBox="0 0 {W} {H}" xmlns="http://www.w3.org/2000/svg">
   <defs>
@@ -165,7 +160,6 @@ def page(title, glyph, sources, stops):
 </svg>
 <div class="title"><div class="kick">COMMUNITY PLUGIN</div><h1 id="t">ADVANCED {html.escape(title.upper())}</h1></div>
 <div class="sig">catduck.</div>
-<div class="grain"></div>
 <script>
   const t = document.getElementById('t'); let s = 250;
   while (t.getBoundingClientRect().width > 1880 && s > 120) {{ s -= 4; t.style.fontSize = s + 'px'; }}
