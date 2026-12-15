@@ -251,12 +251,20 @@ def test_review_first_goes_to_reviewer_before_owner(plugin, hermes, monkeypatch,
     assert any("do NOT recommend" in comment.body for comment in review_comments)
     assert f"coding:{pid}" in plugin._held(root)  # out of /skill-review until explained
     plugin.ctx.profile_name = "default"
-    assert explain(plugin, pid, why="Adds a port check the skill lacks.")["ok"]
+    assert explain(plugin, pid, why="The skill lacks port-state coverage.",
+                   changes="Add an explicit port-state check.",
+                   recommendation="Add a port-state check",
+                   what_to_check="Verify the check covers disconnected ports.",
+                   options=["Add the check", "Keep current behavior"])["ok"]
     plugin.ctx.profile_name = "coding"
     assert not explain(plugin, pid)["ok"]  # the reviewer's explanation stands
     plugin.scan()
     assert not sent and f"coding:{pid}" not in plugin._held(root)
-    assert "Adds a port check" in plugin.ctx.commands["skill-review"]("list")
+    text = plugin.ctx.commands["skill-review"]("list")
+    assert "Reviewer default recommends" in text
+    assert "Add a port-state check" in text
+    assert "Verify the check covers disconnected ports." in text
+    assert "Add the check" in text and "Keep current behavior" in text
 
 
 def test_revision_explanation_requires_identifying_addressed_review_points(plugin, hermes, monkeypatch):
