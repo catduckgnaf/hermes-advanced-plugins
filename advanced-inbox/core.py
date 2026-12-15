@@ -27,6 +27,7 @@ ROUTES = ("auto", "inbox", "telegram", "both")
 DAY = 86400
 ACTIVE_DAYS = 14   # route auto picks the Inbox while a Desktop window opened it this recently
 KEEP_DAYS = 30     # notices cleared, or read, this long ago are dropped
+WAIT_KEY_PREFIX = "kanban:wait:"   # Advanced Kanban's wait notice key, one per card
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS notice(
@@ -56,20 +57,37 @@ def profile_home() -> Path:
         return Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes").expanduser()
 
 
-def shared_inbox() -> bool:
-    """Whether this profile explicitly opts into the root shared Inbox."""
+def plugin_settings() -> dict:
+    """This plugin's ``plugins.entries.advanced-inbox.settings`` in the active profile's config, read-only.
+    Empty when the config is unreadable or the plugin has no settings, so every setting keeps its default."""
     try:
         from hermes_cli.config import load_config_readonly
         config = load_config_readonly() or {}
         plugins = config.get("plugins") or {}
-        entries = plugins.get("entries") or {} if isinstance(plugins, dict) else {}
-        entry = entries.get(PLUGIN) or {} if isinstance(entries, dict) else {}
-        if not isinstance(entry, dict):
-            return False
-        settings = entry.get("settings")
-        return isinstance(settings, dict) and settings.get("shared_inbox") is True
+        entries = plugins.get("entries") if isinstance(plugins, dict) else None
+        entry = entries.get(PLUGIN) if isinstance(entries, dict) else None
+        settings = entry.get("settings") if isinstance(entry, dict) else None
+        return settings if isinstance(settings, dict) else {}
     except Exception:
-        return False
+        return {}
+
+
+def shared_inbox() -> bool:
+    """Whether this profile explicitly opts into the root shared Inbox."""
+    return plugin_settings().get("shared_inbox") is True
+
+
+def show_wait_released() -> bool:
+    """Whether successful Kanban "Wait released" notices are shown. Default False: only an explicit ``true``."""
+    return plugin_settings().get("show_wait_released") is True
+
+
+def is_wait_released(notice: dict) -> bool:
+    """A successful Kanban wait release: Advanced Kanban's one notice per card (``kanban:wait:<card>``) at level
+    ``success``. A timeout or a spent release budget (``warning``), an ``error`` and every other notice are not.
+    Works on a stored row and on a hub item alike."""
+    return (notice.get("section") == "kanban" and notice.get("level") == "success"
+            and str(notice.get("key") or "").startswith(WAIT_KEY_PREFIX))
 
 
 def data_dir() -> Path:
@@ -193,9 +211,13 @@ class Store:
                                f"({marks}) AND cleared_at IS NULL", (now, now, *keys)).rowcount
 
     def purge(self) -> int:
+        """Drop notices cleared, or read, more than ``KEEP_DAYS`` ago. A successful Wait released notice is hidden
+        by default and so may never be read or cleared: it also goes once it was last posted ``KEEP_DAYS`` ago."""
         cutoff = self.clock() - KEEP_DAYS * DAY
-        return self.db.execute("DELETE FROM notice WHERE cleared_at<? OR (cleared_at IS NULL AND read_at<?)",
-                               (cutoff, cutoff)).rowcount
+        return self.db.execute(
+            "DELETE FROM notice WHERE cleared_at<? OR (cleared_at IS NULL AND read_at<?) OR (section='kanban' AND "
+            "level='success' AND substr(key, 1, ?)=? AND last_seen<?)",
+            (cutoff, cutoff, len(WAIT_KEY_PREFIX), WAIT_KEY_PREFIX, cutoff)).rowcount
 
     def touch(self) -> None:
         """A Desktop window opened the Inbox: route ``auto`` sends notices here for a while."""

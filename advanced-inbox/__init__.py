@@ -28,7 +28,10 @@ TICK_SECONDS = 30
 
 
 def _signature(st: core.Store) -> tuple:
-    return tuple((r["key"], r["count"], r["read_at"] is None) for r in st.notices())
+    """What a Desktop window would show: hidden Wait released notices change nothing there, so no refresh."""
+    show = core.show_wait_released()
+    return tuple((r["key"], r["count"], r["read_at"] is None) for r in st.notices()
+                 if show or not core.is_wait_released(r))
 
 
 def _on_tick(dry_run: bool = False, **_: Any) -> None:
