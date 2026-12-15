@@ -79,8 +79,8 @@ const STATE_LINE = {
 
 // Pop-up choice, shared by the settings page and the watcher; persisted in ctx.storage.
 const $popups = atom('needs-you')
-// Hide Hermes' built-in Inbox row (default on); persisted in ctx.storage under 'hideBuiltinInbox'.
-const $hideInbox = atom(true)
+// Hide Hermes' built-in Inbox row only when explicitly chosen; persisted in ctx.storage under 'hideBuiltinInbox'.
+const $hideInbox = atom(false)
 // Set in register(); the Settings page and the in-page panel both call it.
 let setHideInbox = () => {}
 
@@ -264,8 +264,7 @@ function SettingsPage({ ctx, inPage, onHideInbox = setHideInbox }) {
       'Settings ▸ Notifications ▸ Plugin notifications switch must be on too.' }),
     jsx(SegmentedControl, { value: mode, options: POPUPS, onChange: id => { $popups.set(id); ctx.storage.set('popups', id) } }),
     jsx('h3', { children: 'Hermes\' built-in Inbox' }),
-    jsx('p', { children: 'Hide the sidebar row of Hermes\' own Inbox (finished scheduled jobs; the Cron section here shows ' +
-      'the same runs). Shown brings it back.' }),
+    jsx('p', { children: 'Hide the sidebar row of Hermes\' own Inbox (finished scheduled jobs). Advanced Cron incident, recovery, copy, and redirect notices may appear here when Advanced Cron is installed; scheduled-job results do not. Shown keeps the built-in Inbox visible.' }),
     jsx(SegmentedControl, { value: hideInbox ? 'hidden' : 'shown', options: HIDE_INBOX_OPTIONS, onChange: id => onHideInbox(id === 'hidden') }),
     jsx('h3', { children: 'Where notices go' }),
     jsx('p', { children: 'Each plugin has a notices setting (auto, inbox, telegram or both) in its plugin settings. With ' +
@@ -317,7 +316,7 @@ export default {
         : () => {}
     }
     setHideInbox = hide => { ctx.storage.set('hideBuiltinInbox', hide); applyHideInbox(hide) }
-    applyHideInbox(ctx.storage.get('hideBuiltinInbox', true) !== false)
+    applyHideInbox(ctx.storage.get('hideBuiltinInbox', false) === true)
     ctx.onDispose(() => disposeHide())
 
     ctx.registerSettingsPage({ id: 'inbox', title: 'Advanced Inbox', icon: 'inbox', render: () => jsx(SettingsPage, { ctx, onHideInbox: setHideInbox }) })

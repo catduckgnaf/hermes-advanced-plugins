@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.5
+
+- Keep Hermes' built-in Inbox shown by default. An explicit Hidden choice remains in `ctx.storage` across plugin updates.
+- Clarify that ordinary finished scheduled-job results appear only in Hermes' own Inbox; the Cron section here is for Advanced Cron incident, recovery, copy, and redirect notices and is available when Advanced Cron is installed.
+
 ## 0.1.4
 
 - README disclosure lists the read-only `GET /settings` endpoint.
