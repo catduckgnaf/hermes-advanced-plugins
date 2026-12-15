@@ -211,9 +211,13 @@ class Store:
                                f"({marks}) AND cleared_at IS NULL", (now, now, *keys)).rowcount
 
     def purge(self) -> int:
+        """Drop notices cleared, or read, more than ``KEEP_DAYS`` ago. A successful Wait released notice is hidden
+        by default and so may never be read or cleared: it also goes once it was last posted ``KEEP_DAYS`` ago."""
         cutoff = self.clock() - KEEP_DAYS * DAY
-        return self.db.execute("DELETE FROM notice WHERE cleared_at<? OR (cleared_at IS NULL AND read_at<?)",
-                               (cutoff, cutoff)).rowcount
+        return self.db.execute(
+            "DELETE FROM notice WHERE cleared_at<? OR (cleared_at IS NULL AND read_at<?) OR (section='kanban' AND "
+            "level='success' AND substr(key, 1, ?)=? AND last_seen<?)",
+            (cutoff, cutoff, len(WAIT_KEY_PREFIX), WAIT_KEY_PREFIX, cutoff)).rowcount
 
     def touch(self) -> None:
         """A Desktop window opened the Inbox: route ``auto`` sends notices here for a while."""

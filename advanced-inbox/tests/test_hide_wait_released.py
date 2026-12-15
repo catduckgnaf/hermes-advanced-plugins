@@ -157,6 +157,17 @@ def test_bulk_actions_leave_hidden_notices_alone(env):
     assert hub(True).items()["unread"] == 1
 
 
+def test_a_hidden_success_ages_out_unread_like_any_old_notice(env):
+    released()
+    released(key="kanban:wait:t_2")
+    post(key="kanban:wait:t_3", section="kanban", level="warning", title="Wait timed out")
+    with core.Store() as st:
+        old = st.clock() - (core.KEEP_DAYS + 1) * core.DAY
+        st.db.execute("UPDATE notice SET last_seen=?, first_seen=? WHERE key IN (?, ?)", (old, old, WAIT, "kanban:wait:t_3"))
+        assert st.purge() == 1
+    assert row(WAIT) is None and row("kanban:wait:t_2")["read_at"] is None and row("kanban:wait:t_3")
+
+
 def test_a_repeat_while_hidden_keeps_counting_and_stays_hidden(env):
     released()
     released()
