@@ -215,14 +215,13 @@ def _explain(args: Any, **_: Any) -> str:
         store.save_explanation(root, rec["_key"], exp, review=review, validate=validate_submission)
         note = _supersede(root, rec, str(args.get("supersedes") or "").strip())
         if reviewer and not review:
-            nxt = (f"Recorded. {reviewer} adds a neutral explanation in its daily batch, then the owner decides from "
-                   f"the daily digest. Do not open a review card or message anyone about it.")
+            nxt = (f"Recorded for owner review in the daily digest. {reviewer} adds a neutral explanation in its "
+                   f"daily batch first.")
         elif review:
             nxt = ("Recorded. The owner decides from the daily digest; never approve or reject it yourself. "
                    "Complete your batch card once every proposal on it is explained.")
         else:
-            nxt = ("Recorded. The owner decides from the daily digest. Do not mention it in chat unless the owner asks; "
-                   "the digest is the only notice.")
+            nxt = "Recorded for owner review in the daily digest."
         return json.dumps({"ok": True, "pending_id": rec["id"], "profile": rec["_profile"], "next": nxt + note})
     except Exception as exc:
         return json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
@@ -279,7 +278,7 @@ def _on_tool_result(tool_name: str = "", result: Any = None, **_: Any) -> Option
         return None
     data["next_step"] = NEXT_STEP.format(pid=data["pending_id"])
     if _reviewer():
-        data["next_step"] += f" {_reviewer()} explains it too; do not open a review card or hand it over yourself."
+        data["next_step"] += f" {_reviewer()} also explains it in its daily batch; no review card is needed."
     return json.dumps(data, ensure_ascii=False)
 
 
