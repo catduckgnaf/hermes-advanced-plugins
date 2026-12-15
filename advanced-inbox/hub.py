@@ -118,6 +118,16 @@ def find_clarify() -> Optional[Any]:
         return mod if getattr(mod, "INBOX_SEAM", None) else None
 
 
+def settings_view() -> dict:
+    """Read-only view for the page's Settings panel: where this profile's notices live and whether Clarify
+    questions come through. Editing happens in Hermes' own Settings ▸ Plugins form."""
+    try:
+        return {"ok": True, "shared_inbox": core.shared_inbox(), "store": str(core.data_dir()),
+                "clarify": _clarify_enabled()}
+    except Exception as exc:
+        return {"ok": False, "message": f"settings unavailable: {exc}"}
+
+
 class Hub:
     """One request's view of the Inbox. ``clarify`` is the seam module (``find_clarify`` by default)."""
 

@@ -4,8 +4,9 @@
 // this plugin's backend (dashboard/plugin_api.py at /api/plugins/advanced-inbox/), which answers questions
 // through Advanced Clarify's seam: an answer here also edits a Telegram message and carries back to Kanban.
 import {
-  atom, Badge, Button, EmptyState, ErrorState, GlyphSpinner, host, KANBAN_CARD_AREAS, PALETTE_AREA, queryClient,
-  relativeTime, ROUTES_AREA, SegmentedControl, SIDEBAR_NAV_AREA, Textarea, useMutation, useQuery, useValue
+  atom, Badge, Button, EmptyState, ErrorState, GlyphSpinner, host, KANBAN_CARD_AREAS, ListRow, PALETTE_AREA,
+  pluginSettingsHref, queryClient, relativeTime, ROUTES_AREA, SegmentedControl, SIDEBAR_NAV_AREA, SIDEBAR_NAV_PREFS_AREA,
+  Textarea, useMutation, useQuery, useValue
 } from '@hermes/plugin-sdk'
 import { useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
@@ -18,14 +19,18 @@ const EVENTS = [`plugin.${ID}.inbox.changed`, 'plugin.advanced-clarify.questions
 const KEY = [ID, 'inbox']
 const POLL_MS = 15_000
 const WATCH_MS = 60_000
-const SECTIONS = ['all', 'clarify', 'skill-review', 'cron', 'kanban', 'alerts']
+const SECTIONS = ['all', 'clarify', 'skill-review', 'cron', 'kanban', 'alerts', 'custom']
 // Shown before the first answer (or when it fails); the backend's own labels win once it answers.
-const SECTION_LABELS = { clarify: 'Questions', 'skill-review': 'Skills & memory', cron: 'Cron', kanban: 'Kanban', alerts: 'Alerts' }
+const SECTION_LABELS = { clarify: 'Questions', 'skill-review': 'Skills & memory', cron: 'Cron', kanban: 'Kanban', alerts: 'Alerts', custom: 'Custom' }
 // acl-* class names are kept from the first version of this page (it shipped inside Advanced Clarify).
 const POPUPS = [
   { id: 'off', label: 'Off' },
   { id: 'needs-you', label: 'Needs you' },
   { id: 'everything', label: 'Everything' }
+]
+const HIDE_INBOX_OPTIONS = [
+  { id: 'hidden', label: 'Hidden' },
+  { id: 'shown', label: 'Shown' }
 ]
 const LEVEL_BADGE = { success: 'success', warning: 'warn', error: 'destructive' }
 
@@ -58,6 +63,8 @@ const CSS = `
 .acl-revise{display:flex;flex-direction:column;gap:6px;margin-top:3px}
 .acl-revise-row{display:flex;gap:6px;justify-content:flex-end}
 .acl-inbox-foot{font-size:11px;color:var(--ui-text-quaternary)}
+.acl-panel{border:1px solid var(--ui-stroke-secondary);border-radius:10px;padding:14px 16px;background:var(--ui-bg-secondary)}
+.acl-panel .acl-settings{max-width:none}
 .acl-settings{display:flex;flex-direction:column;gap:10px;max-width:560px;padding:4px 0}
 .acl-settings h3{font-size:13px;font-weight:600;margin:0}
 .acl-settings p{font-size:12px;line-height:18px;color:var(--ui-text-secondary);margin:0}
@@ -72,6 +79,10 @@ const STATE_LINE = {
 
 // Pop-up choice, shared by the settings page and the watcher; persisted in ctx.storage.
 const $popups = atom('needs-you')
+// Hide Hermes' built-in Inbox row (default on); persisted in ctx.storage under 'hideBuiltinInbox'.
+const $hideInbox = atom(true)
+// Set in register(); the Settings page and the in-page panel both call it.
+let setHideInbox = () => {}
 
 function ago(seconds) {
   return seconds ? relativeTime(seconds * 1000) : ''
@@ -156,6 +167,7 @@ function Item({ item, act, busy, showSection }) {
 
 function InboxPage({ ctx }) {
   const [view, setView] = useState('waiting')
+  const [showSettings, setShowSettings] = useState(false)
   const [section, setSection] = useState(() => ctx.storage.get('section', 'all'))
   const pick = id => { setSection(id); ctx.storage.set('section', id) }
   const query = useQuery({
@@ -192,6 +204,8 @@ function InboxPage({ ctx }) {
           data.unread ? `${data.unread} unread` : ''].filter(Boolean).join(' · ')
       : '' }),
     query.isFetching && jsx(GlyphSpinner, { ariaLabel: 'Refreshing' }),
+    jsx(Button, { size: 'sm', variant: showSettings ? 'secondary' : 'ghost', onClick: () => setShowSettings(v => !v),
+      'aria-pressed': showSettings, children: 'Settings' }),
     jsx(SegmentedControl, { value: view, onChange: setView,
       options: [{ id: 'waiting', label: 'Waiting' }, { id: 'all', label: 'All' }] })
   ] })
@@ -215,7 +229,7 @@ function InboxPage({ ctx }) {
     body = jsx(GlyphSpinner, { ariaLabel: 'Loading' })
   } else if (items.length === 0) {
     body = jsx(EmptyState, { title: view === 'all' ? 'Nothing here yet' : 'Nothing waiting',
-      description: 'Questions, skill and memory proposals, cron failures, Kanban waits and alerts show up here.' })
+      description: 'Questions, skill and memory proposals, cron failures, Kanban waits, alerts and custom notices show up here.' })
   } else {
     body = jsx('div', { className: 'acl-inbox-list', children: items.map(item =>
       jsx(Item, { item, busy: act.isPending, showSection: section === 'all', act: b => act.mutate(b) },
@@ -232,17 +246,27 @@ function InboxPage({ ctx }) {
   ].join('').trim() || null })
 
   return jsx('div', { className: 'acl-inbox', children: jsxs('div', { className: 'acl-inbox-inner',
-    children: [head, bar, body, foot] }) })
+    children: [head, showSettings && jsx('div', { className: 'acl-panel', children: jsx(SettingsPage, { ctx, inPage: true }) }),
+      bar, body, foot] }) })
 }
 
-function SettingsPage({ ctx }) {
+// Shown in the page (Settings button) and under Settings ▸ Plugins. Pop-ups live on this computer; storage is
+// the active profile's setting, shown read only and edited in Hermes' own plugin settings form.
+function SettingsPage({ ctx, inPage, onHideInbox = setHideInbox }) {
   const mode = useValue($popups)
+  const hideInbox = useValue($hideInbox)
+  const query = useQuery({ queryKey: [ID, 'settings'], queryFn: () => ctx.rest('/settings') })
+  const s = query.data
   return jsxs('div', { className: 'acl-settings', children: [
     jsx('h3', { children: 'Pop-up notifications' }),
     jsx('p', { children: 'A Windows or macOS notification when something new reaches the Inbox while you are away from ' +
       'Hermes. Needs you: questions and proposals waiting on a decision, plus warnings and errors. The app\'s own ' +
       'Settings ▸ Notifications ▸ Plugin notifications switch must be on too.' }),
     jsx(SegmentedControl, { value: mode, options: POPUPS, onChange: id => { $popups.set(id); ctx.storage.set('popups', id) } }),
+    jsx('h3', { children: 'Hermes\' built-in Inbox' }),
+    jsx('p', { children: 'Hide the sidebar row of Hermes\' own Inbox (finished scheduled jobs; the Cron section here shows ' +
+      'the same runs). Shown brings it back.' }),
+    jsx(SegmentedControl, { value: hideInbox ? 'hidden' : 'shown', options: HIDE_INBOX_OPTIONS, onChange: id => onHideInbox(id === 'hidden') }),
     jsx('h3', { children: 'Where notices go' }),
     jsx('p', { children: 'Each plugin has a notices setting (auto, inbox, telegram or both) in its plugin settings. With ' +
       'auto, notices come here while you use the Advanced Inbox and go to Telegram (or the skill digest) otherwise. ' +
@@ -250,7 +274,16 @@ function SettingsPage({ ctx }) {
     jsx('h3', { children: 'Wait released notices' }),
     jsx('p', { children: 'A Kanban wait that released normally is hidden by default, and is not counted as unread. ' +
       'Timeouts, spent release budgets and errors always show. Turn on Show successful Wait released notices ' +
-      'under Settings ▸ Plugins ▸ Advanced Inbox to see them; nothing is deleted either way.' })
+      'under Settings ▸ Plugins ▸ Advanced Inbox to see them; nothing is deleted either way.' }),
+    jsx('h3', { children: 'This profile' }),
+    s && s.ok ? jsxs('div', { children: [
+      jsx(ListRow, { title: 'Shared Inbox', description: 'One Inbox under the root home for every profile that turns this on.',
+        action: jsx(Badge, { children: s.shared_inbox ? 'On' : 'Off' }) }),
+      jsx(ListRow, { title: 'Questions', description: 'Advanced Clarify questions appear here only when Clarify is enabled in this profile.',
+        action: jsx(Badge, { children: s.clarify ? 'Clarify on' : 'Clarify off' }) })
+    ] }) : jsx('p', { children: query.isError || (s && !s.ok) ? (s?.message || 'Settings unavailable for this profile.') : 'Loading…' }),
+    inPage && jsx('div', { children: jsx(Button, { size: 'sm', onClick: () => host.navigate(pluginSettingsHref(ID)),
+      children: 'Edit in Settings' }) })
   ] })
 }
 
@@ -272,7 +305,22 @@ export default {
         keywords: ['inbox', 'clarify', 'questions', 'skill review', 'memory', 'cron', 'notifications'],
         run: () => host.navigate(PATH) } }
     ])
-    ctx.registerSettingsPage({ id: 'inbox', title: 'Advanced Inbox', icon: 'inbox', render: () => jsx(SettingsPage, { ctx }) })
+
+    // Supported way to hide Hermes' built-in Inbox row: contribute a sidebar-nav preference. Only the `inbox`
+    // id is ever listed; a host that does not know it ignores it. Removed automatically on disable.
+    let disposeHide = () => {}
+    const applyHideInbox = hide => {
+      $hideInbox.set(hide)
+      disposeHide()
+      disposeHide = hide
+        ? ctx.register({ id: 'hide-builtin-inbox', area: SIDEBAR_NAV_PREFS_AREA, data: { hide: ['inbox'] } })
+        : () => {}
+    }
+    setHideInbox = hide => { ctx.storage.set('hideBuiltinInbox', hide); applyHideInbox(hide) }
+    applyHideInbox(ctx.storage.get('hideBuiltinInbox', true) !== false)
+    ctx.onDispose(() => disposeHide())
+
+    ctx.registerSettingsPage({ id: 'inbox', title: 'Advanced Inbox', icon: 'inbox', render: () => jsx(SettingsPage, { ctx, onHideInbox: setHideInbox }) })
 
     // Sidebar row right under Kanban (order 50), with the unread count; re-registered when it changes.
     let disposeNav = () => {}

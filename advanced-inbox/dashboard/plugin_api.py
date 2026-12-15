@@ -64,6 +64,11 @@ class Bulk(BaseModel):
 
 # Plain ``def`` routes: FastAPI runs them in its thread pool, since answering may run ``hermes kanban``.
 
+@router.get("/settings")
+def settings() -> dict:
+    return _hub_module().settings_view()
+
+
 @router.get("/items")
 def items(view: str = "waiting", seen: bool = False) -> dict:
     """``seen=true`` is sent by the open page: it records that the owner reads the Inbox."""

@@ -14,7 +14,7 @@ One page in Hermes Desktop for everything the advanced plugins used to send to T
 
 ## How it works
 
-- **Sections.** One per source, each with its unread count: **Questions** ([Advanced Clarify](../advanced-clarify/)), **Skills & memory** ([Advanced Skill Review](../advanced-skill-review/)), **Cron** ([Advanced Cron](../advanced-cron/)), **Kanban** ([Advanced Kanban](../advanced-kanban/)) and **Alerts** (host scripts and watchdogs). **Waiting** shows what still needs you or is unread; **All** adds the rest.
+- **Sections.** One per source, each with its unread count: **Questions** ([Advanced Clarify](../advanced-clarify/)), **Skills & memory** ([Advanced Skill Review](../advanced-skill-review/)), **Cron** ([Advanced Cron](../advanced-cron/)), **Kanban** ([Advanced Kanban](../advanced-kanban/)), **Alerts** (host scripts and watchdogs) and **Custom** (reports catduck asked to receive, Inbox only). **Waiting** shows what still needs you or is unread; **All** adds the rest.
 - **Questions** come from Advanced Clarify and are answered here with the same choices as the Telegram message: the options (recommended first), Snooze 1d, Revise (typed in the page) and Clear (an Ack). The answer runs Clarify's own code, exactly as a Telegram tap: a Telegram message is edited, a Kanban worker's card gets its comment and unblock. Skill and memory proposals arrive this way: approve or reject them here. Without Advanced Clarify the Inbox shows notices only.
 - **Notices** are news with nothing to answer: a cron job recovered, a skill change was published, a Kanban wait released, a watchdog alert. Each has a key, so the same event again updates one notice (and makes it unread) instead of adding another. Read, unread and clear them one at a time, or **Mark all read** and **Clear read** per section. Notices cleared, or read, more than 30 days ago are dropped.
 - **Wait released notices.** A Kanban wait that released normally is hidden by default: it is not listed, not counted as unread and raises no badge or pop-up. Timeouts, spent release budgets and errors always show. Turn on **Show successful Wait released notices** (`show_wait_released`, Settings ▸ Plugins ▸ Advanced Inbox, or `hermes plugins config advanced-inbox`) to list them again. The setting only filters the view: the notice stays in the store, so nothing is lost, and the page footer says how many are hidden.
@@ -35,27 +35,32 @@ From any script, without starting Hermes (stdlib only):
 
 ```bash
 INBOX="python3 $HOME/.hermes/plugins/advanced-inbox/inbox_spool.py"
-$INBOX notify --route auto --section alerts --level warning --key backup:nightly \
-  --title "Nightly backup failed" "Checksum mismatch, nothing new was kept."
+$INBOX notify --route inbox --section custom --level success --key cleanup:weekly --title "Weekly cleanup" "Removed 3 duplicates.\\nKept 12 messages for review."
 ```
+
+Custom reports always stay in the Inbox, regardless of route, and preserve line breaks. For alert notices, use `--section alerts`.
 
 It prints what is left for the caller: `inbox` (done), `telegram` (send it yourself, as before) or `inbox+telegram`. `hermes advanced-inbox notify` takes the same arguments.
 
 | Command | What it does |
 | --- | --- |
-| `hermes advanced-inbox notify [--route auto\|inbox\|telegram\|both] [--section S] [--level info\|success\|warning\|error] [--key K] [--card C] [--board B] [--title T] "text"` | Post a notice (sections: clarify, skill-review, cron, kanban, alerts) |
+| `hermes advanced-inbox notify [--route auto\|inbox\|telegram\|both] [--section S] [--level info\|success\|warning\|error] [--key K] [--card C] [--board B] [--title T] "text"` | Post a notice (sections: clarify, skill-review, cron, kanban, alerts, custom) |
 | `hermes advanced-inbox inbox-active` | Exit 0 when a Desktop window opened the Inbox in the last 14 days |
 | `hermes advanced-inbox list [--all] [--json]` | Notices and questions, as the page shows them |
 | `python3 <plugin dir>/inbox_spool.py notify\|inbox-active ...` | The same without Hermes start-up |
 
-`ADVANCED_INBOX_DIR` overrides the data directory (tests use it). The plugin setting `shared_inbox` defaults to `false`; profiles must opt in individually to use the root shared Inbox. The plugin setting `show_wait_released` defaults to `false` (successful Wait released notices hidden); it is read from the active profile's config.
+The page's **Settings** button shows pop-ups and this profile's storage and Clarify state; **Edit in Settings** opens Hermes' own form (Settings ▸ Plugins ▸ Advanced Inbox), where `shared_inbox` is a switch. `ADVANCED_INBOX_DIR` overrides the data directory (tests use it). The plugin setting `shared_inbox` defaults to `false`; profiles must opt in individually to use the root shared Inbox.
+
+## Hiding the built-in Inbox
+
+Hermes' own Inbox (finished scheduled jobs) and this Inbox sit side by side in the sidebar. Advanced Inbox hides the built-in row by default, using the supported `sidebarNav.prefs` contribution (`SIDEBAR_NAV_PREFS_AREA`). It lists only the `inbox` row and nothing else; on a host that does not know that row id the contribution is a no-op. The finished runs are still in the Cron section here, and the built-in page stays reachable at `/inbox`. To get the row back, set **Hermes' built-in Inbox** to *Shown* under Settings ▸ Plugins ▸ Advanced Inbox (kept in `ctx.storage`), or disable the plugin: the contribution is removed with it. The plugin setting `show_wait_released` defaults to `false` (successful Wait released notices hidden); it is read from the active profile's config.
 
 ## Disclosure
 
 - **Files written:** `<active profile home>/plugin-data/advanced-inbox/inbox.db` (+ `-wal`/`-shm`): notices, read and cleared times, and when a Desktop window last opened the page. With `shared_inbox: true`, the root home's Inbox is used. Nothing else, and never SOUL.md, MEMORY.md, USER.md or core files.
 - **Backend:** `GET /api/plugins/advanced-inbox/items`, `POST /act` (answer, snooze, revise, clear, read or unread one item) and `POST /bulk` (mark a section read, clear its read notices), inside Hermes' authenticated dashboard mount. Questions are changed only through Advanced Clarify's seam (`inbox_questions`, `inbox_answer`, `inbox_mark`), the same code as a Telegram tap. When Clarify is not loaded in this process, the backend loads its installed copy only if `advanced-clarify` is enabled in the active profile; it never loads another profile's or the root home's copy. Questions are never answered in bulk. After a change it broadcasts `plugin.advanced-inbox.inbox.changed` to connected Desktop windows (no payload).
 - **Hooks:** one, `on_kanban_dispatch_tick` (at most every 30 s): drops old notices and broadcasts when they changed.
-- **Desktop page (`desktop/plugin.js`):** imports only `@hermes/plugin-sdk`, `react` and `react/jsx-runtime`; talks only to its own backend through `ctx.rest`; registers one page, one sidebar row, one palette command, one settings page and one Kanban card badge. It polls its backend once a minute for the unread count and pop-ups, shows native notifications through `ctx.os.notify` only as the pop-up setting allows, and keeps two preferences (pop-ups, last section) in `ctx.storage`. It writes no files.
+- **Desktop page (`desktop/plugin.js`):** imports only `@hermes/plugin-sdk`, `react` and `react/jsx-runtime`; talks only to its own backend through `ctx.rest`; registers one page, one sidebar row, one sidebar-nav preference hiding only the built-in `inbox` row, one palette command, one settings page and one Kanban card badge. It polls its backend once a minute for the unread count and pop-ups, shows native notifications through `ctx.os.notify` only as the pop-up setting allows, and keeps three preferences (pop-ups, last section, whether the built-in Inbox row is hidden) in `ctx.storage`. It writes no files.
 - **Commands run:** none. **No network**, no model calls, no telemetry, no credentials read. Notices never carry a command, and this plugin never sends Telegram messages; the plugin posting a notice sends its own when the route says so.
 
 ## Uninstall

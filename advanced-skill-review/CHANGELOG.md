@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.8
+
+- `kanban_card` defaults to `auto`: no digest card while the Advanced Inbox asks the proposals, since the card repeats it. An unassigned blocked card with no question in it was being unblocked by board supervisors and left Ready, unassigned and never run. `true` keeps the card.
+
 ## 1.5.7
 
 - Keep the instruction not to ask for approval in chat after a proposal is staged; remove the instruction to hide its existence from the user.

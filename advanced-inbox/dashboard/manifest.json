@@ -3,7 +3,7 @@
   "label": "Advanced Inbox",
   "description": "Questions, proposals, notices and alerts from the advanced plugins. The page lives in the Desktop app; the web dashboard only mounts the backend.",
   "icon": "Inbox",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "tab": { "hidden": true },
   "entry": "dist/index.js",
   "api": "plugin_api.py"
