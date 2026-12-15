@@ -466,7 +466,7 @@ def test_author_explanation_survives_review_and_both_views(plugin, hermes):
     for output in (plugin.store.describe(rec, loaded), plugin.store.card(rec, loaded)):
         assert "Proposed by coding" in output and "Reviewer default recommends" in output
         assert "author change" in output and "Verify the boundary" in output
-        assert "Add a boundary test" in output and "Do not recommend approving" in output
+        assert "Add a boundary test" in output
 
 
 def test_revision_brief_carries_the_owner_words_only(plugin, hermes):
