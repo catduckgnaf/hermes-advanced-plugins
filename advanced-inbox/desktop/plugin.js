@@ -250,7 +250,7 @@ function InboxPage({ ctx }) {
 
 // Shown in the page (Settings button) and under Settings ▸ Plugins. Pop-ups live on this computer; storage is
 // the active profile's setting, shown read only and edited in Hermes' own plugin settings form.
-function SettingsPage({ ctx, inPage }) {
+function SettingsPage({ ctx, inPage, onHideInbox = setHideInbox }) {
   const mode = useValue($popups)
   const hideInbox = useValue($hideInbox)
   const query = useQuery({ queryKey: [ID, 'settings'], queryFn: () => ctx.rest('/settings') })
@@ -264,7 +264,7 @@ function SettingsPage({ ctx, inPage }) {
     jsx('h3', { children: 'Hermes\' built-in Inbox' }),
     jsx('p', { children: 'Hide the sidebar row of Hermes\' own Inbox (finished scheduled jobs; the Cron section here shows ' +
       'the same runs). Shown brings it back.' }),
-    jsx(SegmentedControl, { value: hideInbox ? 'hidden' : 'shown', options: HIDE_INBOX_OPTIONS, onChange: id => setHideInbox(id === 'hidden') }),
+    jsx(SegmentedControl, { value: hideInbox ? 'hidden' : 'shown', options: HIDE_INBOX_OPTIONS, onChange: id => onHideInbox(id === 'hidden') }),
     jsx('h3', { children: 'Where notices go' }),
     jsx('p', { children: 'Each plugin has a notices setting (auto, inbox, telegram or both) in its plugin settings. With ' +
       'auto, notices come here while you use the Advanced Inbox and go to Telegram (or the skill digest) otherwise. ' +
@@ -314,7 +314,7 @@ export default {
     applyHideInbox(ctx.storage.get('hideBuiltinInbox', true) !== false)
     ctx.onDispose(() => disposeHide())
 
-    ctx.registerSettingsPage({ id: 'inbox', title: 'Advanced Inbox', icon: 'inbox', render: () => jsx(SettingsPage, { ctx }) })
+    ctx.registerSettingsPage({ id: 'inbox', title: 'Advanced Inbox', icon: 'inbox', render: () => jsx(SettingsPage, { ctx, onHideInbox: setHideInbox }) })
 
     // Sidebar row right under Kanban (order 50), with the unread count; re-registered when it changes.
     let disposeNav = () => {}
