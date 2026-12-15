@@ -78,7 +78,7 @@ def test_explain_writes_outside_pending_and_validates(plugin, hermes, monkeypatc
     assert explain(plugin, "nope")["ok"] is False
     assert explain(plugin, pid, changes="")["ok"] is False
     res = explain(plugin, pid)
-    assert res["ok"] and res["profile"] == "coding" and "daily digest" in res["next"]
+    assert res["ok"] and res["profile"] == "coding" and res["next"] == "Recorded for owner review in the daily digest."
     saved = root / "plugin-data" / "advanced-skill-review" / "explanations" / f"coding-{pid}.json"
     author = json.loads(saved.read_text())["author"]
     assert author["notes"] == "The live skill has no port check yet."
@@ -234,7 +234,7 @@ def test_review_first_goes_to_reviewer_before_owner(plugin, hermes, monkeypatch,
     plugin.ctx.settings.update(review_first="default", review_wait_hours=24, all_profiles=True)
     pid, result = stage(monkeypatch, prof, "demo-r")
     hook = plugin.ctx.hooks["transform_tool_result"]
-    assert "explains it too" in json.loads(hook(tool_name="skill_manage", result=result))["next_step"]
+    assert "also explains it" in json.loads(hook(tool_name="skill_manage", result=result))["next_step"]
     plugin.ctx.profile_name = "coding"
     assert "neutral explanation" in explain(plugin, pid)["next"]
     plugin.scan()

@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.4
 
+- README disclosure lists the read-only `GET /settings` endpoint.
 - New setting **Show successful Wait released notices** (`show_wait_released`, default off). A Kanban wait that released normally is now hidden from the Inbox, its unread counts, the sidebar badge and pop-ups. Timeouts, spent release budgets and errors always show. The notice is kept in the store either way: turning the setting on shows it again, and Mark all read and Clear read never touch a hidden notice.
 - A successful Wait released notice is dropped 30 days after it was last posted, read or not, so hidden ones age out like the rest.
 - Hide Hermes' built-in Inbox sidebar row by default, through the supported `sidebarNav.prefs` contribution (`hide: ['inbox']` only). Switch it back under Settings ▸ Plugins ▸ Advanced Inbox ▸ Hermes' built-in Inbox.

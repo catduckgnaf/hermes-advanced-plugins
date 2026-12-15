@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.9
+
+- The `skill_proposal_explain` result is neutral on every path: "Recorded for owner review in the daily digest." No instruction to keep the proposal out of chat or not to message anyone; the digest and the owner-only decision are unchanged.
+
 ## 1.5.8
 
 - `kanban_card` defaults to `auto`: no digest card while the Advanced Inbox asks the proposals, since the card repeats it. An unassigned blocked card with no question in it was being unblocked by board supervisors and left Ready, unassigned and never run. `true` keeps the card.

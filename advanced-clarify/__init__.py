@@ -611,7 +611,7 @@ def telegram_for_questions() -> bool:
         return True
     if mode in ("inbox", "never"):
         return False
-    if time.monotonic() - _INBOX["checked"] > 60:
+    if not _INBOX["checked"] or time.monotonic() - _INBOX["checked"] > 60:  # 0.0: never checked (a fresh host's clock can be < 60)
         mod = _inbox_core()
         try:
             _INBOX["active"] = bool(mod and mod.inbox_active())
