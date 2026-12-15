@@ -225,26 +225,45 @@ def recorded_review(exp: Optional[dict]) -> dict:
 
 
 def _notes(part: dict) -> str:
-    """Neutral notes: ``notes`` (1.5.2+) or the older ``needed``. Recommendations and options are never shown."""
+    """Return optional neutral context from author or reviewer records."""
     return str(part.get("notes") or part.get("needed") or "").strip()
 
 
+def _review_details(part: dict) -> tuple[str, str, list[str]]:
+    """Return the review recommendation, check guidance, and available options."""
+    recommendation = str(part.get("recommendation") or "").strip()
+    options = [str(item).strip() for item in part.get("options") or [] if str(item).strip()]
+    what_to_check = str(part.get("what_to_check") or part.get("needed") or part.get("notes") or "").strip()
+    if recommendation.startswith("option_"):
+        try:
+            index = int(recommendation.split("_", 1)[1]) - 1
+            recommendation = options[index] if 0 <= index < len(options) else recommendation
+        except ValueError:
+            pass
+    return recommendation, what_to_check, options
+
+
 def describe(rec: dict, exp: Optional[dict], reviewer: str = "", fresh: Optional[dict] = None) -> str:
-    """The proposal as the agent explained it, plus a reviewer's neutral notes. No verdicts: the owner decides."""
+    """Show the proposal and reviewer recommendation as distinct labeled parts."""
     author, review = explanation_parts(exp)
     lines = [f"Skill proposal from {rec['_profile']}: {rec.get('action') or '?'} {skill_names(rec)}",
              f"What: {rec.get('summary') or '(no summary)'}"]
     if author:
-        lines += [f"Why: {author.get('why', '(unknown)')}", f"Changes: {author.get('changes', '(unknown)')}"]
+        lines += [f"Proposed by {rec['_profile']}", f"Why: {author.get('why', '(unknown)')}",
+                  f"Changes: {author.get('changes', '(unknown)')}"]
         if _notes(author):
             lines.append(f"Notes: {_notes(author)}")
     else:
-        lines.append("Why: no reason given by the agent.")
+        lines += [f"Proposed by {rec['_profile']}", "Why: no reason given by the agent."]
     if review:
         who = review.get("reviewed_by") or reviewer or "reviewer"
-        lines.append(f"Explained by {who}: {review.get('changes') or ''} {review.get('why') or ''}".rstrip())
-        if _notes(review):
-            lines.append(f"{who} notes: {_notes(review)}")
+        recommendation, what_to_check, options = _review_details(review)
+        lines.append(f"Reviewer {who} recommends")
+        lines.append(f"Recommendation: {recommendation or '(none recorded)'}")
+        if what_to_check:
+            lines.append(f"What to check: {what_to_check}")
+        if options:
+            lines.append("Options: " + "; ".join(options))
     elif reviewer:
         lines.append(f"Not explained by {reviewer} yet.")
     if fresh and fresh.get("status") == "stale":
@@ -264,14 +283,21 @@ def _brief(text: Any, limit: int) -> str:
 
 
 def card(rec: dict, exp: Optional[dict], reviewer: str = "", fresh: Optional[dict] = None) -> str:
-    """Short owner decision card: what changes and why, neutral notes, no recommendation."""
+    """Short owner decision card with distinct proposal and reviewer recommendation parts."""
     author, review = explanation_parts(exp)
-    lines = [f"{skill_names(rec)} (from {rec['_profile']})",
+    lines = [f"{skill_names(rec)} (from {rec['_profile']})", f"Proposed by {rec['_profile']}",
              _brief(author.get("changes") or rec.get("summary"), 180),
              "Why: " + _brief(author.get("why") or "no reason given by the agent", 120)]
-    for who, part in (("Notes", author), (f"{review.get('reviewed_by') or reviewer or 'Reviewer'} notes", review)):
-        if _notes(part):
-            lines.append(f"{who}: " + _brief(_notes(part), 120))
+    if review:
+        who = review.get("reviewed_by") or reviewer or "Reviewer"
+        recommendation, what_to_check, options = _review_details(review)
+        lines.append(f"Reviewer {who} recommends: " + _brief(recommendation or "(none recorded)", 120))
+        if what_to_check:
+            lines.append("What to check: " + _brief(what_to_check, 120))
+        if options:
+            lines.append("Options: " + "; ".join(_brief(option, 80) for option in options))
+    elif _notes(author):
+        lines.append("Notes: " + _brief(_notes(author), 120))
     if fresh and fresh.get("status") == "stale":
         lines.append("Does not apply to the live skill any more; approving it will fail.")
     lines.append(f"id {rec['id']}, staged {_age(rec.get('created_at'))} ago")

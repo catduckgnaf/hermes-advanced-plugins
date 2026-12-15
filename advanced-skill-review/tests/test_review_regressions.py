@@ -60,11 +60,14 @@ def test_failure_is_shown_once_then_retry_applies_it(plugin, hermes, monkeypatch
     assert "No failed approval" in plugin.ctx.commands["skill-review"]("retry nope")
 
 
-def test_reviewer_explanation_is_neutral_and_final(plugin, hermes, monkeypatch):
+def test_reviewer_recommendation_is_separate_and_final(plugin, hermes, monkeypatch):
     root, prof = hermes
     plugin.ctx.settings.update(review_first="default", all_profiles=True)
-    pid, _ = stage(monkeypatch, prof, "demo-neutral")
-    assert _review_as(plugin, pid, monkeypatch, notes="The live skill already restarts the port.")["ok"]
+    pid, _ = stage(monkeypatch, prof, "demo-review")
+    assert _review_as(plugin, pid, monkeypatch, notes="Check the port state.", recommendation="Keep the current approach",
+                      what_to_check="Verify the port stays connected", options=["Keep current", "Add reconnect handling"])["ok"]
     assert not _review_as(plugin, pid, monkeypatch)["ok"]
     text = plugin.ctx.commands["skill-review"]("list")
-    assert "already restarts the port" in text and "recommend" not in text.lower()
+    assert "Proposed by coding" in text and "Reviewer default recommends" in text
+    assert "Keep the current approach" in text and "Verify the port stays connected" in text
+    assert "Keep current" in text and "Add reconnect handling" in text
