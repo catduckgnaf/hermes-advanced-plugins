@@ -38,7 +38,9 @@ from . import actions, asker, freshness, memory, publish, store
 log = logging.getLogger("advanced-skill-review")
 
 TZ = "America/New_York"
-DEFAULTS = {"kanban_card": True, "telegram_message": True, "telegram_target": "",
+DEFAULTS = {# Digest card: auto = only while the Advanced Inbox is not carrying proposals (it asks them
+            # there itself); true or false force it.
+            "kanban_card": "auto", "telegram_message": True, "telegram_target": "",
             # The owner hears about proposals once a day: one digest at this hour (America/New_York), sent
             # by the gateway of digest_profile only.
             "digest_hour": 8, "digest_profile": "default", "digest_max_items": 15,
@@ -124,11 +126,21 @@ def _telegram_on() -> bool:
     return _flag(_setting("telegram"))
 
 
-def _channels() -> set[str]:
+def _kanban_card_on(root: Optional[Path]) -> bool:
+    """`kanban_card`: true or false, or auto (the default): a card only while the Advanced Inbox is not asking
+    the proposals itself. There the card adds nothing, and an unassigned blocked card with no question in it
+    tends to be unblocked by board tooling and left Ready with nobody to run it."""
+    mode = str(_setting("kanban_card")).strip().lower()
+    if mode != "auto":
+        return _flag(_setting("kanban_card"))
+    return not asker.inbox_active(root or store.root_home())
+
+
+def _channels(root: Optional[Path] = None) -> set[str]:
     """Where the daily digest goes: a blocked Kanban card, a Telegram message, both or neither."""
     legacy = _legacy_notify()
     chans = legacy if legacy is not None else (
-        ({"kanban"} if _flag(_setting("kanban_card")) else set())
+        ({"kanban"} if _kanban_card_on(root) else set())
         | ({"telegram"} if _flag(_setting("telegram_message")) else set()))
     return chans if _telegram_on() else chans - {"telegram"}
 
@@ -525,7 +537,7 @@ def _send_digest(root: Path, digest: dict) -> None:
     text = digest.get("text")
     if not text:
         return
-    channels, card = _channels(), None
+    channels, card = _channels(root), None
     if "kanban" in channels:
         try:
             card = actions.open_card(f"digest:{digest['day']}", f"Skill review digest: {digest['day']}",

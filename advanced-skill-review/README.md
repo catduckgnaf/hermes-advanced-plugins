@@ -65,7 +65,7 @@ All optional, under `plugins.entries.advanced-skill-review.settings` in the gate
 | `digest_hour` | `8` | hour (0-23, America/New_York) of the one daily digest |
 | `digest_profile` | `default` | only this profile's gateway sends the digest |
 | `digest_max_items` | `15` | proposals listed in full; the rest are counted, see `/skill-review list` |
-| `kanban_card` | `true` | open one blocked `Skill review digest: <date>` card per digest (closed by the next one) |
+| `kanban_card` | `auto` | open one blocked `Skill review digest: <date>` card per digest (closed by the next one). `auto` skips the card while the [Advanced Inbox](../advanced-inbox/) asks the proposals (Advanced Inbox and Advanced Clarify installed, Inbox read in the last 14 days); `true` or `false` force it |
 | `telegram_message` | `true` | send the digest on Telegram. The older `notify` (`both`, `telegram`, `kanban`, `none`) still works when neither key is set; `none` turns discovery off |
 | `telegram_target` | empty | chat id or `telegram:<chat>[:<thread>]`; empty = the single Telegram owner in the digest profile, else its Telegram home channel |
 | `telegram` | `true` | master switch: `false` sends nothing to Telegram from this plugin |

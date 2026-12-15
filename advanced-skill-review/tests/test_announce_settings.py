@@ -8,8 +8,16 @@ def channels(plugin, **settings):
     return plugin._channels()
 
 
-def test_defaults_announce_both_ways(plugin):
+def test_defaults_announce_both_ways(plugin, monkeypatch):
+    monkeypatch.setattr(plugin.asker, "inbox_active", lambda root: False)
     assert channels(plugin) == {"kanban", "telegram"}
+
+
+def test_auto_card_skipped_while_the_inbox_asks_the_proposals(plugin, monkeypatch):
+    monkeypatch.setattr(plugin.asker, "inbox_active", lambda root: True)
+    assert channels(plugin) == {"telegram"}
+    assert channels(plugin, kanban_card="auto") == {"telegram"}
+    assert channels(plugin, kanban_card=True) == {"kanban", "telegram"}  # true still forces the card
 
 
 def test_kanban_card_off_keeps_telegram(plugin):
