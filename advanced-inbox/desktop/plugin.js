@@ -5,8 +5,8 @@
 // through Advanced Clarify's seam: an answer here also edits a Telegram message and carries back to Kanban.
 import {
   atom, Badge, Button, EmptyState, ErrorState, GlyphSpinner, host, KANBAN_CARD_AREAS, ListRow, PALETTE_AREA,
-  pluginSettingsHref, queryClient, relativeTime, ROUTES_AREA, SegmentedControl, SIDEBAR_NAV_AREA, Textarea,
-  useMutation, useQuery, useValue
+  pluginSettingsHref, queryClient, relativeTime, ROUTES_AREA, SegmentedControl, SIDEBAR_NAV_AREA, SIDEBAR_NAV_PREFS_AREA,
+  Textarea, useMutation, useQuery, useValue
 } from '@hermes/plugin-sdk'
 import { useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
@@ -81,6 +81,8 @@ const STATE_LINE = {
 const $popups = atom('needs-you')
 // Hide Hermes' built-in Inbox row (default on); persisted in ctx.storage under 'hideBuiltinInbox'.
 const $hideInbox = atom(true)
+// Set in register(); the Settings page and the in-page panel both call it.
+let setHideInbox = () => {}
 
 function ago(seconds) {
   return seconds ? relativeTime(seconds * 1000) : ''
@@ -250,6 +252,7 @@ function InboxPage({ ctx }) {
 // the active profile's setting, shown read only and edited in Hermes' own plugin settings form.
 function SettingsPage({ ctx, inPage }) {
   const mode = useValue($popups)
+  const hideInbox = useValue($hideInbox)
   const query = useQuery({ queryKey: [ID, 'settings'], queryFn: () => ctx.rest('/settings') })
   const s = query.data
   return jsxs('div', { className: 'acl-settings', children: [
@@ -261,7 +264,7 @@ function SettingsPage({ ctx, inPage }) {
     jsx('h3', { children: 'Hermes\' built-in Inbox' }),
     jsx('p', { children: 'Hide the sidebar row of Hermes\' own Inbox (finished scheduled jobs; the Cron section here shows ' +
       'the same runs). Shown brings it back.' }),
-    jsx(SegmentedControl, { value: hideInbox ? 'hidden' : 'shown', options: HIDE_INBOX_OPTIONS, onChange: id => onHideInbox(id === 'hidden') }),
+    jsx(SegmentedControl, { value: hideInbox ? 'hidden' : 'shown', options: HIDE_INBOX_OPTIONS, onChange: id => setHideInbox(id === 'hidden') }),
     jsx('h3', { children: 'Where notices go' }),
     jsx('p', { children: 'Each plugin has a notices setting (auto, inbox, telegram or both) in its plugin settings. With ' +
       'auto, notices come here while you use the Advanced Inbox and go to Telegram (or the skill digest) otherwise. ' +
@@ -307,11 +310,11 @@ export default {
         ? ctx.register({ id: 'hide-builtin-inbox', area: SIDEBAR_NAV_PREFS_AREA, data: { hide: ['inbox'] } })
         : () => {}
     }
-    const onHideInbox = hide => { ctx.storage.set('hideBuiltinInbox', hide); applyHideInbox(hide) }
+    setHideInbox = hide => { ctx.storage.set('hideBuiltinInbox', hide); applyHideInbox(hide) }
     applyHideInbox(ctx.storage.get('hideBuiltinInbox', true) !== false)
     ctx.onDispose(() => disposeHide())
 
-    ctx.registerSettingsPage({ id: 'inbox', title: 'Advanced Inbox', icon: 'inbox', render: () => jsx(SettingsPage, { ctx, onHideInbox }) })
+    ctx.registerSettingsPage({ id: 'inbox', title: 'Advanced Inbox', icon: 'inbox', render: () => jsx(SettingsPage, { ctx }) })
 
     // Sidebar row right under Kanban (order 50), with the unread count; re-registered when it changes.
     let disposeNav = () => {}
