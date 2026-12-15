@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3
+
+- Add the Inbox-only Custom section for requested reports, preserving multi-line text and preventing Telegram routing.
+
 ## 0.1.1
 
 - Keep notices in each active profile's Inbox by default; opt into the root shared Inbox with `shared_inbox: true`.
