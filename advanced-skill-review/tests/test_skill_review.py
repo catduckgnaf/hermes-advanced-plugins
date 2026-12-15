@@ -236,7 +236,7 @@ def test_review_first_goes_to_reviewer_before_owner(plugin, hermes, monkeypatch,
     hook = plugin.ctx.hooks["transform_tool_result"]
     assert "also explains it" in json.loads(hook(tool_name="skill_manage", result=result))["next_step"]
     plugin.ctx.profile_name = "coding"
-    assert "neutral explanation" in explain(plugin, pid)["next"]
+    assert "separate recommendation and revision guidance" in explain(plugin, pid)["next"]
     plugin.scan()
     ent = _entry(plugin, root, f"coding:{pid}")
     assert ent.get("review_card") and not ent.get("card") and not sent  # owner not told yet
@@ -257,6 +257,24 @@ def test_review_first_goes_to_reviewer_before_owner(plugin, hermes, monkeypatch,
     plugin.scan()
     assert not sent and f"coding:{pid}" not in plugin._held(root)
     assert "Adds a port check" in plugin.ctx.commands["skill-review"]("list")
+
+
+def test_revision_explanation_requires_identifying_addressed_review_points(plugin, hermes, monkeypatch):
+    root, prof = hermes
+    plugin.ctx.settings.update(review_first="default", all_profiles=True)
+    original, _ = stage(monkeypatch, prof, "reviewed-original")
+    original_rec = plugin.store.find(root, original, profile="coding", all_profiles=True)
+    plugin.store.save_explanation(root, original_rec["_key"], {
+        "reviewed_by": "default", "recommendation": "revise", "what_to_check": "Check the boundary",
+        "options": ["Add boundary test"],
+    }, review=True)
+    revised, _ = stage(monkeypatch, prof, "reviewed-revision")
+    plugin.ctx.profile_name = "coding"
+    assert not explain(plugin, revised, supersedes=original)["ok"]
+    result = explain(plugin, revised, supersedes=original, addressed_review_points="Added the boundary test")
+    assert result["ok"]
+    saved = plugin.store.load_explanation(root, f"coding:{revised}")
+    assert saved["author"]["addressed_review_points"] == "Added the boundary test"
 
 
 def test_review_first_batches_proposals_until_card_is_done(plugin, hermes, monkeypatch):
@@ -466,6 +484,7 @@ def test_author_explanation_survives_review_and_both_views(plugin, hermes):
     for output in (plugin.store.describe(rec, loaded), plugin.store.card(rec, loaded)):
         assert "Proposed by coding" in output and "Reviewer default recommends" in output
         assert "author change" in output and "Verify the boundary" in output
+        assert "owner check" in output
         assert "Add a boundary test" in output
 
 

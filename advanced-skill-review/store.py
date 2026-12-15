@@ -296,7 +296,7 @@ def card(rec: dict, exp: Optional[dict], reviewer: str = "", fresh: Optional[dic
             lines.append("What to check: " + _brief(what_to_check, 120))
         if options:
             lines.append("Options: " + "; ".join(_brief(option, 80) for option in options))
-    elif _notes(author):
+    if _notes(author):
         lines.append("Notes: " + _brief(_notes(author), 120))
     if fresh and fresh.get("status") == "stale":
         lines.append("Does not apply to the live skill any more; approving it will fail.")
