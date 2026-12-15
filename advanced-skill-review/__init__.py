@@ -484,7 +484,7 @@ def _owner_revision(entries: dict, key: str) -> bool:
 
 def _review_brief(rec: dict, exp: Optional[dict]) -> str:
     reviewer = str(_setting("review_first") or "").strip()
-    if reviewer and _caller_profile() == reviewer:
+    if reviewer:
         return (f"Review this staged skill proposal for the owner's daily digest.\n\n{store.describe(rec, exp)}\n\n"
                 f"Inspect it with `/skills diff {rec['id']}` in profile {rec['_profile']} and compare it with the live "
                 f"skill. Then call skill_proposal_explain with pending_id {rec['id']}: preserve the author's proposal "
