@@ -330,3 +330,10 @@ def test_a_profile_sharing_the_root_inbox_reads_the_roots_clarify_settings(tmp_p
 
     _clarify_cfg(prof, deliver="telegram")  # an isolated profile keeps its own
     assert settings.get_config("deliver") == "telegram"
+
+
+def test_settings_view_reports_storage_and_clarify(env, monkeypatch):
+    monkeypatch.setattr(core, "shared_inbox", lambda: False)
+    monkeypatch.setattr(hub_mod, "_clarify_enabled", lambda: True)
+    out = hub_mod.settings_view()
+    assert out == {"ok": True, "shared_inbox": False, "store": str(env.dir), "clarify": True}

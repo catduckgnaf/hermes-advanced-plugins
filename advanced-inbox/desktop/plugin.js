@@ -4,8 +4,9 @@
 // this plugin's backend (dashboard/plugin_api.py at /api/plugins/advanced-inbox/), which answers questions
 // through Advanced Clarify's seam: an answer here also edits a Telegram message and carries back to Kanban.
 import {
-  atom, Badge, Button, EmptyState, ErrorState, GlyphSpinner, host, KANBAN_CARD_AREAS, PALETTE_AREA, queryClient,
-  relativeTime, ROUTES_AREA, SegmentedControl, SIDEBAR_NAV_AREA, SIDEBAR_NAV_PREFS_AREA, Textarea, useMutation, useQuery, useValue
+  atom, Badge, Button, EmptyState, ErrorState, GlyphSpinner, host, KANBAN_CARD_AREAS, ListRow, PALETTE_AREA,
+  pluginSettingsHref, queryClient, relativeTime, ROUTES_AREA, SegmentedControl, SIDEBAR_NAV_AREA, Textarea,
+  useMutation, useQuery, useValue
 } from '@hermes/plugin-sdk'
 import { useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
@@ -62,6 +63,8 @@ const CSS = `
 .acl-revise{display:flex;flex-direction:column;gap:6px;margin-top:3px}
 .acl-revise-row{display:flex;gap:6px;justify-content:flex-end}
 .acl-inbox-foot{font-size:11px;color:var(--ui-text-quaternary)}
+.acl-panel{border:1px solid var(--ui-stroke-secondary);border-radius:10px;padding:14px 16px;background:var(--ui-bg-secondary)}
+.acl-panel .acl-settings{max-width:none}
 .acl-settings{display:flex;flex-direction:column;gap:10px;max-width:560px;padding:4px 0}
 .acl-settings h3{font-size:13px;font-weight:600;margin:0}
 .acl-settings p{font-size:12px;line-height:18px;color:var(--ui-text-secondary);margin:0}
@@ -162,6 +165,7 @@ function Item({ item, act, busy, showSection }) {
 
 function InboxPage({ ctx }) {
   const [view, setView] = useState('waiting')
+  const [showSettings, setShowSettings] = useState(false)
   const [section, setSection] = useState(() => ctx.storage.get('section', 'all'))
   const pick = id => { setSection(id); ctx.storage.set('section', id) }
   const query = useQuery({
@@ -198,6 +202,8 @@ function InboxPage({ ctx }) {
           data.unread ? `${data.unread} unread` : ''].filter(Boolean).join(' · ')
       : '' }),
     query.isFetching && jsx(GlyphSpinner, { ariaLabel: 'Refreshing' }),
+    jsx(Button, { size: 'sm', variant: showSettings ? 'secondary' : 'ghost', onClick: () => setShowSettings(v => !v),
+      'aria-pressed': showSettings, children: 'Settings' }),
     jsx(SegmentedControl, { value: view, onChange: setView,
       options: [{ id: 'waiting', label: 'Waiting' }, { id: 'all', label: 'All' }] })
   ] })
@@ -236,12 +242,16 @@ function InboxPage({ ctx }) {
   ].join('').trim() || null })
 
   return jsx('div', { className: 'acl-inbox', children: jsxs('div', { className: 'acl-inbox-inner',
-    children: [head, bar, body, foot] }) })
+    children: [head, showSettings && jsx('div', { className: 'acl-panel', children: jsx(SettingsPage, { ctx, inPage: true }) }),
+      bar, body, foot] }) })
 }
 
-function SettingsPage({ ctx, onHideInbox }) {
+// Shown in the page (Settings button) and under Settings ▸ Plugins. Pop-ups live on this computer; storage is
+// the active profile's setting, shown read only and edited in Hermes' own plugin settings form.
+function SettingsPage({ ctx, inPage }) {
   const mode = useValue($popups)
-  const hideInbox = useValue($hideInbox)
+  const query = useQuery({ queryKey: [ID, 'settings'], queryFn: () => ctx.rest('/settings') })
+  const s = query.data
   return jsxs('div', { className: 'acl-settings', children: [
     jsx('h3', { children: 'Pop-up notifications' }),
     jsx('p', { children: 'A Windows or macOS notification when something new reaches the Inbox while you are away from ' +
@@ -255,7 +265,16 @@ function SettingsPage({ ctx, onHideInbox }) {
     jsx('h3', { children: 'Where notices go' }),
     jsx('p', { children: 'Each plugin has a notices setting (auto, inbox, telegram or both) in its plugin settings. With ' +
       'auto, notices come here while you use the Advanced Inbox and go to Telegram (or the skill digest) otherwise. ' +
-      "Hermes' own Inbox (finished scheduled jobs) is separate." })
+      "Hermes' own Inbox (finished scheduled jobs) is separate." }),
+    jsx('h3', { children: 'This profile' }),
+    s && s.ok ? jsxs('div', { children: [
+      jsx(ListRow, { title: 'Shared Inbox', description: 'One Inbox under the root home for every profile that turns this on.',
+        action: jsx(Badge, { children: s.shared_inbox ? 'On' : 'Off' }) }),
+      jsx(ListRow, { title: 'Questions', description: 'Advanced Clarify questions appear here only when Clarify is enabled in this profile.',
+        action: jsx(Badge, { children: s.clarify ? 'Clarify on' : 'Clarify off' }) })
+    ] }) : jsx('p', { children: query.isError || (s && !s.ok) ? (s?.message || 'Settings unavailable for this profile.') : 'Loading…' }),
+    inPage && jsx('div', { children: jsx(Button, { size: 'sm', onClick: () => host.navigate(pluginSettingsHref(ID)),
+      children: 'Edit in Settings' }) })
   ] })
 }
 
