@@ -68,6 +68,8 @@ def test_clean_defaults_and_refusals(env):
         core.clean({"title": ""})
     with pytest.raises(ValueError):
         core.clean({"key": "bad key!", "title": "x"})
+    custom = core.clean({"title": "x", "section": "custom"})
+    assert custom["section"] == "custom"
     ev = core.clean({"title": "x", "section": "nope", "level": "loud"})
     assert ev["key"].startswith("notice:") and ev["section"] == "alerts" and ev["level"] == "info"
 
@@ -82,15 +84,48 @@ def test_old_read_and_cleared_notices_are_purged(env):
         assert st.purge() == 2 and [r["key"] for r in st.notices(cleared=True)] == ["keep"]
 
 
-def test_route_and_inbox_active(env):
+def test_custom_route_is_always_inbox_and_existing_routes_are_unchanged(env):
     assert core.route("auto", False) == (False, True) and core.route("auto", True) == (True, False)
     assert core.route("inbox", False) == (True, False) and core.route("telegram", True) == (False, True)
     assert core.route("both", False) == (True, True)
+    assert core.route("auto", False, section="custom") == (True, False)
+    assert core.route("telegram", False, section="custom") == (True, False)
+
+
+def test_custom_spool_notice_is_stored_without_telegram_route(env, capsys):
+    spec = importlib.util.spec_from_file_location("inbox_spool_custom_test", ROOT / "inbox_spool.py")
+    sp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sp)
+    assert sp.main(["notify", "--route", "telegram", "--section", "custom", "--key", "custom:weekly",
+                    "--title", "Weekly cleanup", "Removed item A\nKept item B"]) == 0
+    assert capsys.readouterr().out.strip() == "inbox"
+    saved = get("custom:weekly")
+    assert saved["section"] == "custom"
+    assert saved["text"] == "Removed item A\nKept item B"
     assert not core.inbox_active()
     with core.Store() as st:
         st.touch()
         seen = st.seen()
     assert core.inbox_active() and not core.inbox_active(now=seen + 15 * core.DAY)
+
+
+def test_custom_store_failure_is_detectable_without_telegram_fallback(env, monkeypatch):
+    class BrokenStore:
+        def __init__(self, path=None):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, ev):
+            raise OSError("read-only store")
+
+    monkeypatch.setattr(core, "Store", BrokenStore)
+    with pytest.raises(OSError, match="could not store inbox-only custom notice"):
+        core.notify({"title": "Weekly cleanup", "section": "custom"}, "telegram")
 
 
 def test_notify_posts_only_what_belongs_in_the_inbox(env):

@@ -19,9 +19,9 @@ const EVENTS = [`plugin.${ID}.inbox.changed`, 'plugin.advanced-clarify.questions
 const KEY = [ID, 'inbox']
 const POLL_MS = 15_000
 const WATCH_MS = 60_000
-const SECTIONS = ['all', 'clarify', 'skill-review', 'cron', 'kanban', 'alerts']
+const SECTIONS = ['all', 'clarify', 'skill-review', 'cron', 'kanban', 'alerts', 'custom']
 // Shown before the first answer (or when it fails); the backend's own labels win once it answers.
-const SECTION_LABELS = { clarify: 'Questions', 'skill-review': 'Skills & memory', cron: 'Cron', kanban: 'Kanban', alerts: 'Alerts' }
+const SECTION_LABELS = { clarify: 'Questions', 'skill-review': 'Skills & memory', cron: 'Cron', kanban: 'Kanban', alerts: 'Alerts', custom: 'Custom' }
 // acl-* class names are kept from the first version of this page (it shipped inside Advanced Clarify).
 const POPUPS = [
   { id: 'off', label: 'Off' },
@@ -221,7 +221,7 @@ function InboxPage({ ctx }) {
     body = jsx(GlyphSpinner, { ariaLabel: 'Loading' })
   } else if (items.length === 0) {
     body = jsx(EmptyState, { title: view === 'all' ? 'Nothing here yet' : 'Nothing waiting',
-      description: 'Questions, skill and memory proposals, cron failures, Kanban waits and alerts show up here.' })
+      description: 'Questions, skill and memory proposals, cron failures, Kanban waits, alerts and custom notices show up here.' })
   } else {
     body = jsx('div', { className: 'acl-inbox-list', children: items.map(item =>
       jsx(Item, { item, busy: act.isPending, showSection: section === 'all', act: b => act.mutate(b) },

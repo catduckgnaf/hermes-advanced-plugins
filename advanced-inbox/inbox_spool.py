@@ -37,7 +37,7 @@ def add_notify_arguments(n: argparse.ArgumentParser) -> None:
     """Shared with ``hermes advanced-inbox notify``."""
     n.add_argument("--route", default="auto", choices=("auto", "inbox", "telegram", "both"),
                    help="auto: the Inbox while a Desktop window uses it, else Telegram")
-    n.add_argument("--section", default="alerts", help="clarify, skill-review, cron, kanban or alerts")
+    n.add_argument("--section", default="alerts", help="clarify, skill-review, cron, kanban, alerts or custom")
     n.add_argument("--level", default="info", choices=("info", "success", "warning", "error"))
     n.add_argument("--key", help="Stable id: the same key updates one notice instead of adding another")
     n.add_argument("--title")
@@ -68,7 +68,7 @@ def main(argv: Optional[list] = None) -> int:
         return 0 if core.inbox_active() else 1
     try:
         print(core.notify(notice_event(args), args.route))
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         print(f"inbox_spool: {exc}", file=sys.stderr)
         return 2
     return 0

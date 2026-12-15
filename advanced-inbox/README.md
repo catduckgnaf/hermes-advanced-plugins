@@ -14,7 +14,7 @@ One page in Hermes Desktop for everything the advanced plugins used to send to T
 
 ## How it works
 
-- **Sections.** One per source, each with its unread count: **Questions** ([Advanced Clarify](../advanced-clarify/)), **Skills & memory** ([Advanced Skill Review](../advanced-skill-review/)), **Cron** ([Advanced Cron](../advanced-cron/)), **Kanban** ([Advanced Kanban](../advanced-kanban/)) and **Alerts** (host scripts and watchdogs). **Waiting** shows what still needs you or is unread; **All** adds the rest.
+- **Sections.** One per source, each with its unread count: **Questions** ([Advanced Clarify](../advanced-clarify/)), **Skills & memory** ([Advanced Skill Review](../advanced-skill-review/)), **Cron** ([Advanced Cron](../advanced-cron/)), **Kanban** ([Advanced Kanban](../advanced-kanban/)), **Alerts** (host scripts and watchdogs) and **Custom** (reports catduck asked to receive, Inbox only). **Waiting** shows what still needs you or is unread; **All** adds the rest.
 - **Questions** come from Advanced Clarify and are answered here with the same choices as the Telegram message: the options (recommended first), Snooze 1d, Revise (typed in the page) and Clear (an Ack). The answer runs Clarify's own code, exactly as a Telegram tap: a Telegram message is edited, a Kanban worker's card gets its comment and unblock. Skill and memory proposals arrive this way: approve or reject them here. Without Advanced Clarify the Inbox shows notices only.
 - **Notices** are news with nothing to answer: a cron job recovered, a skill change was published, a Kanban wait released, a watchdog alert. Each has a key, so the same event again updates one notice (and makes it unread) instead of adding another. Read, unread and clear them one at a time, or **Mark all read** and **Clear read** per section. Notices cleared, or read, more than 30 days ago are dropped.
 - **Where notices go.** Each plugin has a `notices` setting. `auto` (the default) sends a notice here while a Desktop window has opened the Inbox in the last 14 days, and to Telegram otherwise, so an install without the Desktop app keeps its Telegram messages. `inbox`, `telegram` and `both` force it. Advanced Clarify's `deliver` setting does the same for questions.
@@ -34,15 +34,16 @@ From any script, without starting Hermes (stdlib only):
 
 ```bash
 INBOX="python3 $HOME/.hermes/plugins/advanced-inbox/inbox_spool.py"
-$INBOX notify --route auto --section alerts --level warning --key backup:nightly \
-  --title "Nightly backup failed" "Checksum mismatch, nothing new was kept."
+$INBOX notify --route inbox --section custom --level success --key cleanup:weekly --title "Weekly cleanup" "Removed 3 duplicates.\\nKept 12 messages for review."
 ```
+
+Custom reports always stay in the Inbox, regardless of route, and preserve line breaks. For alert notices, use `--section alerts`.
 
 It prints what is left for the caller: `inbox` (done), `telegram` (send it yourself, as before) or `inbox+telegram`. `hermes advanced-inbox notify` takes the same arguments.
 
 | Command | What it does |
 | --- | --- |
-| `hermes advanced-inbox notify [--route auto\|inbox\|telegram\|both] [--section S] [--level info\|success\|warning\|error] [--key K] [--card C] [--board B] [--title T] "text"` | Post a notice (sections: clarify, skill-review, cron, kanban, alerts) |
+| `hermes advanced-inbox notify [--route auto\|inbox\|telegram\|both] [--section S] [--level info\|success\|warning\|error] [--key K] [--card C] [--board B] [--title T] "text"` | Post a notice (sections: clarify, skill-review, cron, kanban, alerts, custom) |
 | `hermes advanced-inbox inbox-active` | Exit 0 when a Desktop window opened the Inbox in the last 14 days |
 | `hermes advanced-inbox list [--all] [--json]` | Notices and questions, as the page shows them |
 | `python3 <plugin dir>/inbox_spool.py notify\|inbox-active ...` | The same without Hermes start-up |

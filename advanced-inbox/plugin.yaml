@@ -1,12 +1,11 @@
 name: advanced-inbox
 label: Advanced Inbox
 kind: standalone
-version: 0.1.2
+version: 0.1.3
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-inbox
 description: >
-  One page in Hermes Desktop for everything the advanced plugins used to send to Telegram, with a section per
-  source (Questions, Skills & memory, Cron, Kanban, Alerts). Act on it there: answer Advanced Clarify questions
+  One page in Hermes Desktop for everything the advanced plugins used to send to Telegram, with sections for Questions, Skills & memory, Cron, Kanban, Alerts and Custom notices. Act on it there: answer Advanced Clarify questions
   with the same choices as the Telegram message, approve or reject skill and memory proposals, and read or
   clear notices. Plugins, host scripts and watchdogs post notices with `hermes advanced-inbox notify` or the
   stdlib inbox_spool.py, routed to the Inbox while a Desktop window uses it (else Telegram). Optional pop-ups,
