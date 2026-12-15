@@ -22,9 +22,16 @@ def test_contributes_hide_inbox_only():
     assert SRC.count("hide: [") == 1
 
 
-def test_choice_is_persisted_and_defaults_on():
+def test_choice_is_persisted_and_defaults_shown():
     assert "ctx.storage.set('hideBuiltinInbox'" in SRC
-    assert "ctx.storage.get('hideBuiltinInbox', true)" in SRC
+    assert "ctx.storage.get('hideBuiltinInbox', false) === true" in SRC
+
+
+def test_builtin_inbox_and_cron_disclosure_is_accurate():
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    assert "ordinary finished scheduled-job results appear only in Hermes' own Inbox" in readme
+    assert "the Cron section here shows" not in SRC
+    assert "scheduled-job results do not" in SRC
 
 
 def test_contribution_is_disposed():
@@ -120,10 +127,10 @@ def _run_plugin(tmp_path):
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
 def test_behavior_hidden_shown_and_disposed(tmp_path):
     out = _run_plugin(tmp_path)
-    assert out["default"] == [["inbox"]]                      # no stored choice: hidden, only the inbox row
+    assert out["default"] == []                               # no stored choice: built-in Inbox stays shown
     assert out["shown"] == [] and out["savedShown"] is False  # Shown removes the contribution and persists
     assert out["hiddenAgain"] == [["inbox"]]                  # switching back registers exactly one
     assert out["savedHidden"] is True
     assert out["afterDispose"] == []                          # disabling the plugin drops it
-    assert out["storedFalse"] == []                           # an explicit stored false is respected
-    assert out["storedTrue"] == [["inbox"]]
+    assert out["storedFalse"] == []                           # an explicit stored Shown is respected
+    assert out["storedTrue"] == [["inbox"]]                  # an explicit stored Hidden is respected
