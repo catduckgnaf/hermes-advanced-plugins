@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Hide Hermes' built-in Inbox sidebar row by default, through the supported `sidebarNav.prefs` contribution (`hide: ['inbox']` only). Switch it back under Settings ▸ Plugins ▸ Advanced Inbox ▸ Hermes' built-in Inbox.
 - **Settings in the page.** A Settings button in the page header shows pop-ups (editable) and, for the active profile, whether the Inbox is shared and whether Clarify questions come through. **Edit in Settings** opens Hermes' own form for the plugin.
 - `shared_inbox` is now declared in `config_schema`, so Settings ▸ Plugins and `hermes plugins config advanced-inbox` show it.
 - Backend: `GET /settings` (read only).
