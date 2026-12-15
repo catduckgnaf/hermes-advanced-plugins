@@ -483,6 +483,13 @@ def _owner_revision(entries: dict, key: str) -> bool:
 
 
 def _review_brief(rec: dict, exp: Optional[dict]) -> str:
+    reviewer = str(_setting("review_first") or "").strip()
+    if reviewer and _caller_profile() == reviewer:
+        return (f"Review this staged skill proposal for the owner's daily digest.\n\n{store.describe(rec, exp)}\n\n"
+                f"Inspect it with `/skills diff {rec['id']}` in profile {rec['_profile']} and compare it with the live "
+                f"skill. Then call skill_proposal_explain with pending_id {rec['id']}: preserve the author's proposal "
+                f"separately, and record your recommendation, what to check in a revision, and the available options "
+                f"verbatim. Do not approve, reject, retire or restage anything. The owner decides.")
     return (f"Explain this staged skill proposal for the owner's daily digest.\n\n{store.describe(rec, exp)}\n\n"
             f"Inspect it with `/skills diff {rec['id']}` in profile {rec['_profile']} and compare it with the live "
             f"skill. Then call skill_proposal_explain with pending_id {rec['id']}: in plain words what it changes and "

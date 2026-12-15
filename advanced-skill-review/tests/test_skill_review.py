@@ -248,7 +248,9 @@ def test_review_first_goes_to_reviewer_before_owner(plugin, hermes, monkeypatch,
     finally:
         conn.close()
     assert rc.assignee == "default" and rc.status == "ready"
-    assert any("do NOT recommend" in comment.body for comment in review_comments)
+    assert any("record your recommendation, what to check in a revision, and the available options" in comment.body
+               for comment in review_comments)
+    assert not any("do NOT recommend" in comment.body for comment in review_comments)
     assert f"coding:{pid}" in plugin._held(root)  # out of /skill-review until explained
     plugin.ctx.profile_name = "default"
     assert explain(plugin, pid, why="The skill lacks port-state coverage.",
