@@ -42,6 +42,7 @@ DEFAULTS: dict[str, Any] = {
     "local_reminder": True,           # full mode, flat shape: "output only the summary" line at the end
     "hybrid_max_tokens": 1600,
     "hybrid_temperature": 0.2,
+    "hybrid_detail": "compact",       # compact | rich (longer outcomes and the last 12 results; bigger prompt)
     "hybrid_min_sections": 2,         # fewer model sections than this counts as a failed hybrid call
     "rules_fallback": False,
     "required_headings": list(CORE_HEADINGS),
@@ -99,7 +100,7 @@ def summarize(messages: list[dict[str, Any]], *, call_local: Callable[..., dict[
     elif mode == "hybrid":
         t0 = time.monotonic()
         try:
-            resp = call_local(hybrid.messages(req), int(s["hybrid_max_tokens"]), s["hybrid_temperature"])
+            resp = call_local(hybrid.messages(req, s["hybrid_detail"]), int(s["hybrid_max_tokens"]), s["hybrid_temperature"])
             sections = hybrid.parse_sections(_text(resp))
         except Exception as exc:  # local model down, timeout, bad reply: core's route takes it
             sections, err = {}, f"{type(exc).__name__}: {exc}"[:200]

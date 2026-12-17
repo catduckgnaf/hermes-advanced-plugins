@@ -177,3 +177,13 @@ def test_a_different_call_of_the_same_tool_is_not_a_fix(ac):
     msgs[7] = {"role": "tool", "tool_call_id": "c3", "content": _json.dumps({"output": "x", "exit_code": 0})}
     text = ac.rules.build(ac.request.parse(msgs))
     assert "fixed by #3" not in text and "not fixed in these turns" in text
+
+
+def test_iterative_update_keeps_previous_blockers_without_placeholder_noise(ac):
+    prev = ("## Goal\nG\n\n## Completed Actions\n1. a - ok\n\n## Active State\nx\n\n## Blocked\n- SyntaxError in app.py\n\n"
+            "## Relevant Files\n- app.py\n\n## Critical Context\ny")
+    text = ac.rules.build(ac.request.parse(typed_request(previous=prev)))
+    blocked = text.split("## Blocked\n", 1)[1].split("\n## ", 1)[0]
+    assert blocked.strip() == "- SyntaxError in app.py"
+    files = text.split("## Relevant Files\n", 1)[1].split("\n## ", 1)[0]
+    assert files.startswith("- app.py") and "None recorded" not in files

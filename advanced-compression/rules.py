@@ -273,11 +273,14 @@ def build(req: CompactionRequest, semantic: dict[str, str] | None = None) -> str
     errors = [c for c in f.calls if c.ok is False]
     unfixed = [c for c in errors if not later_success(f, c)]
 
+    placeholder = re.compile(r"^(none|not |no tool|no unresolved|no user|nothing)", re.I)
+
     def merged(heading: str, new: str) -> str:
+        """Previous summary's section first (iterative update), then this window's; placeholders never stack."""
         old = prev.get(heading, "").strip()
-        if old and old.lower() not in ("none", "none recorded.", "none recorded"):
-            return f"{old}\n{new}" if new else old
-        return new
+        if not old or placeholder.match(old):
+            return new
+        return old if not new or placeholder.match(new) else f"{old}\n{new}"
 
     constraints = [_one_line(u, 400) for u in users if _CONSTRAINT_RE.search(u)][-12:]
     decisions = [_one_line(s, 300) for _, n in f.notes for s in re.split(r"(?<=[.!?])\s+", n) if _DECISION_RE.search(s)][-10:]
@@ -326,8 +329,8 @@ def build(req: CompactionRequest, semantic: dict[str, str] | None = None) -> str
             "## Constraints & Preferences", _bullets([f'User: "{c}"' for c in constraints], "None stated in the compacted turns.")),
         "## Completed Actions": merged("## Completed Actions", "\n".join(actions) or "No tool actions in the compacted turns."),
         "## Active State": semantic.get("## Active State") or "\n".join(f"- {a}" for a in active) or "Not recoverable by rules.",
-        "## Blocked": _bullets([f"#{c.index} {c.tool} {_one_line(c.target, 80)}: {c.error or c.outcome}" for c in unfixed][-8:],
-                               "No unresolved tool failure in the compacted turns."),
+        "## Blocked": merged("## Blocked", _bullets([f"#{c.index} {c.tool} {_one_line(c.target, 80)}: {c.error or c.outcome}" for c in unfixed][-8:],
+                               "No unresolved tool failure in the compacted turns.")),
         "## Key Decisions": semantic.get("## Key Decisions") or merged("## Key Decisions", _bullets(decisions, "None stated explicitly.")),
         "## Errors & Fixes": semantic.get("## Errors & Fixes") or merged("## Errors & Fixes", _bullets(errs, "No tool errors.")),
         "## Resolved Questions": merged("## Resolved Questions", "Not tracked by rules."),

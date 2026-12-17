@@ -10,13 +10,13 @@ core's method does.
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 import logging
 import os
 import time
-from types import SimpleNamespace
 from typing import Any
 
-from agent.context_compressor import ContextCompressor
+import agent.context_compressor as _core
 
 from . import pipeline
 
@@ -47,29 +47,31 @@ def local_route_configured(cfg: dict[str, Any]) -> bool:
     return bool(str(task.get("provider") or "").strip() not in ("", "auto") or task.get("base_url"))
 
 
-def compressor_kwargs(cfg: dict[str, Any]) -> dict[str, Any]:
-    """The kwargs core's agent_init passes to ContextCompressor, from the same ``compression`` section."""
+def _num(value: Any, default: float, cast=float) -> Any:
     try:
-        from agent.agent_init import _parse_compression_config
-        shim = SimpleNamespace(model="", provider="", api_mode="", base_url="", quiet_mode=True)
-        cs = _parse_compression_config(shim, cfg)
-        return dict(threshold_percent=cs.threshold, protect_first_n=cs.protect_first, protect_last_n=cs.protect_last,
-                    summary_target_ratio=cs.target_ratio, abort_on_summary_failure=cs.abort_on_summary_failure,
-                    model_thresholds=cs.model_thresholds, threshold_tokens_cap=cs.threshold_tokens,
-                    proactive_prune_tokens=cs.proactive_prune_tokens,
-                    proactive_prune_min_result_chars=cs.proactive_prune_min_chars,
-                    proactive_prune_min_reclaim_tokens=cs.proactive_prune_min_reclaim,
-                    min_tail_user_messages=cs.min_tail_users, tail_mode=cs.tail_mode)
-    except Exception as exc:  # older/newer core: read the same keys directly
-        log.debug("advanced-compression: core settings parser unavailable (%s); reading compression directly", exc)
-        c = cfg.get("compression") or {}
-        return dict(threshold_percent=float(c.get("threshold", 0.5)), protect_first_n=int(c.get("protect_first_n", 3)),
-                    protect_last_n=int(c.get("protect_last_n", 20)), summary_target_ratio=float(c.get("target_ratio", 0.2)),
-                    abort_on_summary_failure=bool(c.get("abort_on_summary_failure", False)),
-                    model_thresholds=dict(c.get("model_thresholds") or {}), threshold_tokens_cap=c.get("threshold_tokens"),
-                    proactive_prune_tokens=int(c.get("proactive_prune_tokens", 0) or 0),
-                    min_tail_user_messages=int(c.get("min_tail_user_messages", 1) or 1),
-                    tail_mode=str(c.get("tail_mode", "lean")).strip().lower())
+        return cast(value) if value is not None else default
+    except (TypeError, ValueError):
+        return default
+
+
+def compressor_kwargs(cfg: dict[str, Any]) -> dict[str, Any]:
+    """ContextCompressor kwargs from the same ``compression`` keys and defaults core's agent_init uses
+    (read here, not through core's private parser). Codex threshold autoraise is core's and does not
+    apply to plugin engines (agent_init drops its notice for them)."""
+    c = cfg.get("compression") or {}
+    cap = c.get("threshold_tokens")
+    return dict(
+        threshold_percent=_num(c.get("threshold"), 0.5), protect_first_n=max(0, _num(c.get("protect_first_n"), 3, int)),
+        protect_last_n=_num(c.get("protect_last_n"), 20, int), summary_target_ratio=_num(c.get("target_ratio"), 0.2),
+        abort_on_summary_failure=str(c.get("abort_on_summary_failure", False)).strip().lower() in ("1", "true", "yes", "on"),
+        model_thresholds={str(k): float(v) for k, v in (c.get("model_thresholds") or {}).items()
+                          if isinstance(v, (int, float)) and not isinstance(v, bool)},
+        threshold_tokens_cap=_num(cap, None, int) if cap is not None else None,
+        proactive_prune_tokens=max(0, _num(c.get("proactive_prune_tokens"), 0, int)),
+        proactive_prune_min_result_chars=_num(c.get("proactive_prune_min_result_chars"), 8000, int),
+        proactive_prune_min_reclaim_tokens=max(0, _num(c.get("proactive_prune_min_reclaim_tokens"), 4096, int)),
+        min_tail_user_messages=max(1, _num(c.get("min_tail_user_messages"), 1, int)),
+        tail_mode=str(c.get("tail_mode", "lean")).strip().lower())
 
 
 def _record(home_dir: str, row: dict[str, Any]) -> None:
@@ -106,7 +108,7 @@ def _hermes_home() -> str:
         return os.path.expanduser(os.environ.get("HERMES_HOME", "~/.hermes"))
 
 
-class AdvancedCompressor(ContextCompressor):
+class AdvancedCompressor(_core.ContextCompressor):
     """``context.engine: advanced-compression``."""
 
     @property
@@ -136,17 +138,14 @@ class AdvancedCompressor(ContextCompressor):
         def call_local(msgs: list[dict[str, Any]], max_tokens: int | None, temperature: float | None = None) -> dict[str, Any]:
             # The documented plugin LLM lane: host-owned credentials, trust gate, and the task this plugin
             # registered (auxiliary.advanced_compression). Interrupt protection matches core's summary call.
-            try:
-                from agent.auxiliary_client import aux_interrupt_protection
-            except ImportError:  # pragma: no cover - older/newer core
-                from contextlib import nullcontext as aux_interrupt_protection
-            with aux_interrupt_protection():
+            # Core's summary call runs under this so a mid-turn gateway interrupt cannot abort it (#23975).
+            protect = getattr(_core, "aux_interrupt_protection", None) or nullcontext
+            with protect():
                 result = plugin_llm().complete(messages=msgs, task=TASK, max_tokens=max_tokens, temperature=temperature,
                                                purpose="advanced-compression.summary")
             cancelled = getattr(self, "_compression_cancelled", None)
             if callable(cancelled) and cancelled():
-                from agent import context_compressor as _cc
-                raise getattr(_cc, "AuxiliaryExplicitCancellation", RuntimeError)()
+                raise getattr(_core, "AuxiliaryExplicitCancellation", RuntimeError)()
             return {"choices": [{"finish_reason": "stop", "message": {"content": getattr(result, "text", "") or ""}}]}
 
         t0 = time.monotonic()

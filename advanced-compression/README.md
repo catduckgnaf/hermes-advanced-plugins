@@ -67,6 +67,7 @@ RESULTS_TABLE
 - **Network:** the local model call goes through Hermes' plugin LLM lane (`ctx.llm`, task `advanced_compression`) to whatever provider you configure; credentials stay with Hermes. The fallback is core's own compression call. Nothing else.
 - **Writes** one line per compaction to `<profile-home>/advanced-compression/summaries.jsonl`: route, mode, seconds, per-route reasons and the summary's length. No summary text, no transcript.
 - No shell commands, no background processes, no telemetry.
+- Run it in-process (`plugins.isolation: in_process`, the default). Under `plugins.isolation: host` Hermes loads context engines in the plugin host and hands the agent a generic engine proxy, so core's compressor-only extras (prepare-ahead, the stall fallback route) do not apply.
 - It subclasses `agent.context_compressor.ContextCompressor` and overrides its summary call, so a Hermes release that changes that method's contract can need a plugin update; CI runs the tests against Hermes 0.23.5 and 1.0.0.
 
 ## Measure it yourself

@@ -44,6 +44,7 @@ def main() -> int:
     ap.add_argument("--extra", default="{}", help="JSON merged into the local request body")
     ap.add_argument("--timeout", type=float, default=600)
     ap.add_argument("--only", default="")
+    ap.add_argument("--settings", default="{}", help="JSON plugin settings merged over {mode}")
     a = ap.parse_args()
     pipeline = load_plugin()
     key = os.environ.get(a.key_env, "") if a.key_env else ""
@@ -81,7 +82,7 @@ def main() -> int:
         rec = {"id": case["id"]}
         try:
             o = pipeline.summarize(case["messages"], call_local=call_local, call_core=call_core,
-                                   settings={"mode": a.mode})
+                                   settings={"mode": a.mode, **json.loads(a.settings)})
             rec.update(content=o.content, route=o.route, attempts=o.attempts, finish="stop")
         except Exception as exc:
             rec["error"] = f"{type(exc).__name__}: {exc}"[:400]

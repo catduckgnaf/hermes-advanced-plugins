@@ -35,7 +35,9 @@ include passwords, keys or tokens: write [REDACTED].
 - Output only the four sections, each starting with its ## heading. No preamble, no other headings."""
 
 
-def build_digest(req: CompactionRequest, f: rules.Facts) -> str:
+def build_digest(req: CompactionRequest, f: rules.Facts, detail: str = "compact") -> str:
+    rich = detail == "rich"
+    out_len, note_len, limit = (400, 1500, 90_000) if rich else (90, 700, DIGEST_LIMIT)
     parts = []
     if req.iterative:
         prev = rules._sections_of(req.previous_summary)
@@ -53,7 +55,7 @@ def build_digest(req: CompactionRequest, f: rules.Facts) -> str:
             label = "NOTICE (harness message, not written by the user)" if rules.is_notice(text) else "USER"
             timeline.append(f"{label}: " + rules._one_line(text, 1500))
         elif pos in notes:
-            timeline.append("ASSISTANT: " + rules._one_line(notes[pos], 700))
+            timeline.append("ASSISTANT: " + rules._one_line(notes[pos], note_len))
         for c in calls_by_pos.get(pos, []):
             if c.ok is False:
                 fix = rules.later_success(f, c)
@@ -61,17 +63,21 @@ def build_digest(req: CompactionRequest, f: rules.Facts) -> str:
                 timeline.append(f"  #{c.index} FAILED {c.tool} {rules._one_line(c.target, 90)}: {rules._one_line(c.error or c.outcome, 160)}{tail}")
             else:
                 state = "ok" if c.ok else "no result"
-                timeline.append(f"  #{c.index} {state} {c.tool} {rules._one_line(c.target, 90)}: {rules._one_line(c.outcome, 90)}")
+                timeline.append(f"  #{c.index} {state} {c.tool} {rules._one_line(c.target, 90)}: {rules._one_line(rules.unwrap(c.result) if rich and c.result else c.outcome, out_len)}")
     parts.append("[TIMELINE] (user turns, agent notes, every action with its outcome)\n" + "\n".join(timeline))
+    if rich:  # the newest results nearly whole: the current state is where the digest loses most
+        parts.append("[LAST RESULTS, more detail]\n" + "\n".join(
+            f"  #{c.index} {c.tool} {rules._one_line(c.target, 160)}: {rules._one_line(rules.unwrap(c.result) or '', 1200)}"
+            for c in f.calls[-12:]))
     digest = "\n\n".join(parts)
-    if len(digest) > DIGEST_LIMIT:  # keep the end: the current state matters most
-        digest = "...(older part cut)\n" + digest[-DIGEST_LIMIT:]
+    if len(digest) > limit:  # keep the end: the current state matters most
+        digest = "...(older part cut)\n" + digest[-limit:]
     return digest
 
 
-def messages(req: CompactionRequest) -> list[dict[str, str]]:
+def messages(req: CompactionRequest, detail: str = "compact") -> list[dict[str, str]]:
     return [{"role": "system", "content": PROMPT},
-            {"role": "user", "content": build_digest(req, rules.extract(req.turns))
+            {"role": "user", "content": build_digest(req, rules.extract(req.turns), detail)
              + "\n\nWrite the four sections now, each starting with its ## heading."}]
 
 
