@@ -56,7 +56,10 @@ def candidates(req: CompactionRequest, f: rules.Facts) -> list[tuple[str, str]]:
 
 
 def select(req: CompactionRequest, embed: Callable[[list[str]], list[list[float]]], *, k: int = 8,
-           max_chars: int = 16_000, batch: int = 32) -> list[tuple[str, str]]:
+           max_chars: int = 16_000, batch: int = 32,
+           rerank: Callable[[str, list[str]], list[float]] | None = None) -> list[tuple[str, str]]:
+    """Top records by embedding similarity; with ``rerank`` (query, docs) -> scores, the embedder shortlists
+    3x as many and the reranker orders them (its failure falls back to the embedder's order)."""
     f = rules.extract(req.turns)
     query = query_text(req, f)
     cands = candidates(req, f)
@@ -70,6 +73,13 @@ def select(req: CompactionRequest, embed: Callable[[list[str]], list[list[float]
     except Exception:
         return []
     ranked = sorted(range(len(cands)), key=lambda i: _cos(qv, vecs[i]), reverse=True)
+    if rerank is not None:
+        short = ranked[:k * 3]
+        try:
+            scores = rerank(query, [f"{cands[i][0]}\n{cands[i][1]}" for i in short])
+            ranked = [i for _, i in sorted(zip(scores, short), key=lambda p: p[0], reverse=True)] + ranked[k * 3:]
+        except Exception:
+            pass
     picked, used = [], 0
     for i in ranked[:k * 2]:
         label, text = cands[i]

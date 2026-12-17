@@ -82,7 +82,8 @@ def _text(resp: dict[str, Any]) -> str:
 
 def summarize(messages: list[dict[str, Any]], *, call_local: Callable[..., dict[str, Any]],
               call_core: Callable[[], str], settings: dict[str, Any] | None = None,
-              call_embed: Callable[[list[str]], list[list[float]]] | None = None) -> Outcome:
+              call_embed: Callable[[list[str]], list[list[float]]] | None = None,
+              call_rerank: Callable[[str, list[str]], list[float]] | None = None) -> Outcome:
     s = _settings(settings)
     req = parse(messages)
     attempts: list[dict[str, Any]] = []
@@ -106,7 +107,7 @@ def summarize(messages: list[dict[str, Any]], *, call_local: Callable[..., dict[
         key_records = ""
         if s["evidence"] == "embed" and call_embed is not None:
             t0 = time.monotonic()
-            picked = evidence.select(req, call_embed, k=int(s["evidence_k"]))
+            picked = evidence.select(req, call_embed, k=int(s["evidence_k"]), rerank=call_rerank)
             note("evidence", t0, bool(picked), "" if picked else "no records (embedder failed or nothing to pick)",
                  records=len(picked))
             key_records = evidence.render(picked)

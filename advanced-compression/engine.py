@@ -104,6 +104,27 @@ def embedder(settings: dict[str, Any]):
     return call
 
 
+def reranker(settings: dict[str, Any]):
+    """Optional second stage for ``evidence: embed``: a ``/rerank`` endpoint (query + documents ->
+    ``results[{index, relevance_score}]``, the llama.cpp / Jina shape). None when ``rerank_url`` is unset."""
+    url = str(settings.get("rerank_url") or "").rstrip("/")
+    if settings.get("evidence") != "embed" or not url:
+        return None
+    import urllib.request
+    timeout = float(settings.get("embedding_timeout") or 30)
+
+    def call(query: str, docs: list[str]) -> list[float]:
+        req = urllib.request.Request(f"{url}/rerank", data=json.dumps({"query": query, "documents": docs}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            rows = json.load(resp)["results"]
+        scores = [0.0] * len(docs)
+        for r in rows:
+            scores[int(r["index"])] = float(r.get("relevance_score", r.get("score", 0.0)))
+        return scores
+    return call
+
+
 _LLM: list[Any] = []
 
 
@@ -180,7 +201,7 @@ class AdvancedCompressor(_core.ContextCompressor):
         home, profile = _hermes_home(), os.environ.get("HERMES_PROFILE") or "default"
         try:
             out = pipeline.summarize(messages, call_local=call_local, call_core=call_core, settings=settings,
-                                     call_embed=embedder(settings))
+                                     call_embed=embedder(settings), call_rerank=reranker(settings))
         except Exception as exc:
             attempts = getattr(exc, "advanced_compression_attempts", [])
             seconds = round(time.monotonic() - t0, 2)

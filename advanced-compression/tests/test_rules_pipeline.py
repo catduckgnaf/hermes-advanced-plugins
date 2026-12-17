@@ -228,3 +228,14 @@ def test_embedding_evidence_picks_records_and_fails_open(ac, request_messages):
                                 settings={"evidence": "embed"}, call_embed=broken)
     assert out.route == "hybrid" and out.attempts[0]["route"] == "evidence" and not out.attempts[0]["ok"]
     assert "[KEY RECORDS]" not in local.calls[0][0][1]["content"]
+
+
+def test_rerank_reorders_the_shortlist_and_fails_open(ac, request_messages):
+    req = ac.request.parse(request_messages)
+    flat = lambda texts: [[0.0, 1.0] for _ in texts]  # embedder sees no difference
+    pick = lambda q, docs: [1.0 if "12 passed" in d else 0.0 for d in docs]
+    assert "12 passed" in ac.evidence.select(req, flat, k=1, rerank=pick)[0][1]
+
+    def down(q, docs):
+        raise OSError("reranker off")
+    assert len(ac.evidence.select(req, flat, k=1, rerank=down)) == 1
