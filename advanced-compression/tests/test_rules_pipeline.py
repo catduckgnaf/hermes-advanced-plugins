@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import GOOD_SUMMARY, typed_request
+from support import GOOD_SUMMARY, typed_request
 
 CORE4 = ("## Goal", "## Completed Actions", "## Active State", "## Critical Context")
 
@@ -170,7 +170,7 @@ def test_untrusted_envelope_is_unwrapped_and_its_error_counts(ac):
 
 def test_a_different_call_of_the_same_tool_is_not_a_fix(ac):
     import json as _json
-    from conftest import call, typed_request
+    from support import call, typed_request
     msgs = typed_request()
     msgs[6] = {"role": "assistant", "content": "",
                "tool_calls": [call("c3", "terminal", {"command": "cd ~/code/other && ls"})]}

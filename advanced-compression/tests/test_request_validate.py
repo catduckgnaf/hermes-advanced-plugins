@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from conftest import GOOD_SUMMARY, POINTER, SYSTEM, typed_request
+from support import GOOD_SUMMARY, POINTER, SYSTEM, typed_request
 
 
 def test_parse_typed_request_drops_sentinels(ac, request_messages):

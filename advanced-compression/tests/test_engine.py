@@ -6,7 +6,7 @@ import types
 
 import pytest
 
-from conftest import GOOD_SUMMARY, typed_request
+from support import GOOD_SUMMARY, typed_request
 
 pytest.importorskip("agent.context_compressor", reason="Hermes core not on sys.path (set HERMES_AGENT_REPO)")
 
