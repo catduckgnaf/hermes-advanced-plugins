@@ -85,6 +85,25 @@ def _record(home_dir: str, row: dict[str, Any]) -> None:
         pass
 
 
+def embedder(settings: dict[str, Any]):
+    """``evidence: embed`` -> a callable for the configured OpenAI-compatible embeddings endpoint (a local, keyless
+    server such as llama.cpp ``--embedding``); None when evidence is off or no URL is set."""
+    url = str(settings.get("embedding_url") or "").rstrip("/")
+    if settings.get("evidence") != "embed" or not url:
+        return None
+    import urllib.request
+    model = str(settings.get("embedding_model") or "embedding")
+    timeout = float(settings.get("embedding_timeout") or 30)
+
+    def call(texts: list[str]) -> list[list[float]]:
+        req = urllib.request.Request(f"{url}/embeddings", data=json.dumps({"model": model, "input": texts}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            rows = json.load(resp)["data"]
+        return [r["embedding"] for r in sorted(rows, key=lambda r: r.get("index", 0))]
+    return call
+
+
 _LLM: list[Any] = []
 
 
@@ -160,7 +179,8 @@ class AdvancedCompressor(_core.ContextCompressor):
         t0 = time.monotonic()
         home, profile = _hermes_home(), os.environ.get("HERMES_PROFILE") or "default"
         try:
-            out = pipeline.summarize(messages, call_local=call_local, call_core=call_core, settings=settings)
+            out = pipeline.summarize(messages, call_local=call_local, call_core=call_core, settings=settings,
+                                     call_embed=embedder(settings))
         except Exception as exc:
             attempts = getattr(exc, "advanced_compression_attempts", [])
             seconds = round(time.monotonic() - t0, 2)

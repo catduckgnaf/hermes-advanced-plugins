@@ -43,6 +43,7 @@ def _load_package():
 @pytest.fixture(scope="session")
 def ac():
     pkg = _load_package()
+    import advanced_compression.evidence
     import advanced_compression.hybrid
     import advanced_compression.notices
     import advanced_compression.pipeline

@@ -44,6 +44,7 @@ def main() -> int:
     ap.add_argument("--extra", default="{}", help="JSON merged into the local request body")
     ap.add_argument("--timeout", type=float, default=600)
     ap.add_argument("--only", default="")
+    ap.add_argument("--embed-url", default="", help="OpenAI-compatible /v1 base for evidence: embed")
     ap.add_argument("--settings", default="{}", help="JSON plugin settings merged over {mode}")
     a = ap.parse_args()
     pipeline = load_plugin()
@@ -67,6 +68,12 @@ def main() -> int:
         last.update(usage=d.get("usage"), timings=d.get("timings"))
         return d
 
+    def call_embed(texts):
+        req = urllib.request.Request(a.embed_url.rstrip("/") + "/embeddings", data=json.dumps(
+            {"model": "embed", "input": texts}).encode(), headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return [row["embedding"] for row in sorted(json.load(r)["data"], key=lambda x: x["index"])]
+
     def call_core():
         raise RuntimeError("core route not part of this eval")
 
@@ -82,7 +89,7 @@ def main() -> int:
         rec = {"id": case["id"]}
         try:
             o = pipeline.summarize(case["messages"], call_local=call_local, call_core=call_core,
-                                   settings={"mode": a.mode, **json.loads(a.settings)})
+                                   call_embed=call_embed if a.embed_url else None, settings={"mode": a.mode, **json.loads(a.settings)})
             rec.update(content=o.content, route=o.route, attempts=o.attempts, finish="stop")
         except Exception as exc:
             rec["error"] = f"{type(exc).__name__}: {exc}"[:400]

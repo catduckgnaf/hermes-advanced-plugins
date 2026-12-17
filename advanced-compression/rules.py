@@ -343,6 +343,9 @@ def build(req: CompactionRequest, semantic: dict[str, str] | None = None) -> str
                                                "here was inferred. Reasons are only what the agent wrote."),
         "## Detailed Session Log (oldest first)": log_text or "No user or agent text in the compacted turns.",
     }
+    for k, v in semantic.items():  # model-written sections (hybrid) replace the rules text for that heading
+        if k in sec and v.strip():
+            sec[k] = v.strip()
     wanted = req.required_headings() or list(sec)
     out = []
     for h in wanted:

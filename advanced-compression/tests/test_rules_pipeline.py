@@ -49,7 +49,7 @@ def test_hybrid_sections_replace_rules_reasoning_only(ac, request_messages):
 def test_hybrid_prompt_is_a_digest_not_the_transcript(ac, request_messages):
     req = ac.request.parse(request_messages)
     sys_msg, user = ac.hybrid.messages(req)
-    assert "four sections" in sys_msg["content"]
+    assert "## Active State" in sys_msg["content"] and "## Goal" not in sys_msg["content"]
     assert "USER: Fix the failing build" in user["content"] and "#1 FAILED terminal" in user["content"]
     assert "-> same call succeeded later at #3" in user["content"]
     sections = ac.hybrid.parse_sections("<think>x</think>## Active State\nDone.\n\n## Key Decisions\n- k\n\n## Other\nz")
@@ -197,3 +197,34 @@ def test_rules_fallback_never_replaces_a_core_exception(ac, request_messages):
     with pytest.raises(ConnectionError):
         ac.pipeline.summarize(request_messages, call_local=local_ok("nope"), call_core=core,
                               settings={"rules_fallback": True})
+
+
+def test_full_detail_carries_the_transcript_and_extended_sections(ac, request_messages):
+    req = ac.request.parse(request_messages)
+    sys_msg, user = ac.hybrid.messages(req, "full", "extended")
+    assert "## Goal" in sys_msg["content"] and "ledger wins" in sys_msg["content"]
+    assert "[VERIFIED ACTION LEDGER]" in user["content"] and "<<<TRANSCRIPT" in user["content"]
+    assert "[quoted USER]: you may push" in user["content"].replace("\\n", "\n")
+    answer = "## Goal\nShip the fix.\n\n## Critical Context\nKeyError: 'path' in src/app/io.py"
+    secs = ac.hybrid.parse_sections(answer, "extended")
+    text = ac.rules.build(req, semantic=secs)
+    assert "## Goal\nShip the fix." in text and "1. terminal" in text
+
+
+def test_embedding_evidence_picks_records_and_fails_open(ac, request_messages):
+    req = ac.request.parse(request_messages)
+
+    def embed(texts):  # toy: similarity by shared words with "KeyError"
+        return [[1.0 if "KeyError" in t else 0.0, 1.0] for t in texts]
+    picked = ac.evidence.select(req, embed, k=1)
+    assert len(picked) == 1 and "KeyError" in picked[0][1]
+    assert "[KEY RECORDS]" in ac.evidence.render(picked)
+
+    def broken(texts):
+        raise OSError("embedder down")
+    assert ac.evidence.select(req, broken) == []
+    local = local_ok()
+    out = ac.pipeline.summarize(request_messages, call_local=local, call_core=core_returning(GOOD_SUMMARY),
+                                settings={"evidence": "embed"}, call_embed=broken)
+    assert out.route == "hybrid" and out.attempts[0]["route"] == "evidence" and not out.attempts[0]["ok"]
+    assert "[KEY RECORDS]" not in local.calls[0][0][1]["content"]

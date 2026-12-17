@@ -29,7 +29,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from . import hybrid, rules
+from . import evidence, hybrid, rules
 from .request import flatten, parse
 from .validate import CORE_HEADINGS, check_reply, check_text
 
@@ -42,7 +42,10 @@ DEFAULTS: dict[str, Any] = {
     "local_reminder": True,           # full mode, flat shape: "output only the summary" line at the end
     "hybrid_max_tokens": 1600,
     "hybrid_temperature": 0.2,
-    "hybrid_detail": "compact",       # compact | rich (longer outcomes and the last 12 results; bigger prompt)
+    "hybrid_detail": "compact",       # compact | rich | full (the whole transcript plus the rules ledger)
+    "hybrid_sections": "core",
+    "evidence": "off",                # off | embed (repeat the most relevant records at the end; needs an embedder)
+    "evidence_k": 8,        # core (4 reasoning sections) | extended (also Goal, Critical Context, ...)
     "hybrid_min_sections": 2,         # fewer model sections than this counts as a failed hybrid call
     "rules_fallback": False,
     "notify": "inbox",                # inbox (Advanced Inbox notice for fall-throughs and rejections) | off
@@ -78,7 +81,8 @@ def _text(resp: dict[str, Any]) -> str:
 
 
 def summarize(messages: list[dict[str, Any]], *, call_local: Callable[..., dict[str, Any]],
-              call_core: Callable[[], str], settings: dict[str, Any] | None = None) -> Outcome:
+              call_core: Callable[[], str], settings: dict[str, Any] | None = None,
+              call_embed: Callable[[list[str]], list[list[float]]] | None = None) -> Outcome:
     s = _settings(settings)
     req = parse(messages)
     attempts: list[dict[str, Any]] = []
@@ -99,10 +103,17 @@ def summarize(messages: list[dict[str, Any]], *, call_local: Callable[..., dict[
         if v.ok:
             return Outcome(v.content, "rules", attempts)
     elif mode == "hybrid":
+        key_records = ""
+        if s["evidence"] == "embed" and call_embed is not None:
+            t0 = time.monotonic()
+            picked = evidence.select(req, call_embed, k=int(s["evidence_k"]))
+            note("evidence", t0, bool(picked), "" if picked else "no records (embedder failed or nothing to pick)",
+                 records=len(picked))
+            key_records = evidence.render(picked)
         t0 = time.monotonic()
         try:
-            resp = call_local(hybrid.messages(req, s["hybrid_detail"]), int(s["hybrid_max_tokens"]), s["hybrid_temperature"])
-            sections = hybrid.parse_sections(_text(resp))
+            resp = call_local(hybrid.messages(req, s["hybrid_detail"], s["hybrid_sections"], key_records), int(s["hybrid_max_tokens"]), s["hybrid_temperature"])
+            sections = hybrid.parse_sections(_text(resp), s["hybrid_sections"])
         except Exception as exc:  # local model down, timeout, bad reply: core's route takes it
             sections, err = {}, f"{type(exc).__name__}: {exc}"[:200]
         else:
