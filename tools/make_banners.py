@@ -20,7 +20,7 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 EDGE = os.environ.get("EDGE", r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
 W, H = 2400, 1200
 
-RED, YELLOW, BLUE, CREAM, INK = "#d8261d", "#f7c614", "#3b8cff", "#f1e8d4", "#06080d"
+RED, YELLOW, BLUE = "#d8261d", "#f7c614", "#3b8cff"
 
 # Glyphs drawn in a 200x200 box centred on the disc, cream strokes.
 GLYPHS = {
@@ -41,7 +41,10 @@ GLYPHS = {
       <path d="M52 60v80M148 140V84a24 24 0 0 0-24-24H92"/><path d="M110 40l-22 20 22 20"/>""",
     "vault": """<rect x="14" y="14" width="172" height="172" rx="12"/><circle cx="100" cy="100" r="50"/><circle cx="100" cy="100" r="12"/>
       <path d="M100 50v-14M100 164v-14M50 100H36M164 100h-14M65 65l-9-9M144 144l-9-9M135 65l9-9M56 144l9-9"/>
-      <path d="M14 56h-0M186 56"/><g class="f"><rect x="2" y="48" width="14" height="30"/><rect x="2" y="122" width="14" height="30"/></g>""",
+      <g class="f"><rect x="2" y="48" width="14" height="30"/><rect x="2" y="122" width="14" height="30"/></g>""",
+    "compression": """<path d="M100 10v44M76 32l24 24 24-24"/><path d="M100 190v-44M76 168l24-24 24 24"/>
+      <rect x="22" y="74" width="156" height="52" rx="8"/><g class="f"><rect x="40" y="88" width="76" height="9"/>
+      <rect x="40" y="104" width="120" height="9"/></g>""",
 }
 
 PLUGINS = {
@@ -50,6 +53,7 @@ PLUGINS = {
     "advanced-cron": ("Cron", "cron", ["Failed run"], ["Rerun", "Fix", "Snooze", "Ack"]),
     "advanced-clarify": ("Clarify", "clarify", ["Worker asks"], ["Inbox", "Telegram", "Owner"]),
     "advanced-skill-review": ("Skill Review", "skill-review", ["Proposal"], ["Explain", "Approve", "Reject"]),
+    "advanced-compression": ("Compression", "compression", ["Tool calls", "Errors", "Your words"], ["Checked summary"]),
     "advanced-inbox": ("Inbox", "inbox", ["Questions", "Skills", "Cron", "Alerts"], ["One page"]),
     "advanced-drive": ("Drive", "drive", ["Google Drive", "NAS share", "Any folder"], ["Side by side"]),
     "advanced-github": ("GitHub", "github", ["Notifications", "Pull requests", "Reviews"], ["Mark done"]),
@@ -104,12 +108,8 @@ def label(x, y, text, anchor):
     text = html.escape(text.upper())
     width = 34 + len(text) * 25
     gap = 44
-    if anchor == "end":
-        bx = x - gap - width
-        node = x
-    else:
-        bx = x + gap
-        node = x
+    node = x
+    bx = x - gap - width if anchor == "end" else x + gap
     return f"""<rect x="{node - 11}" y="{y - 11}" width="22" height="22" fill="#e8f0ff"/>
       <rect x="{bx}" y="{y - 36}" width="{width}" height="72" fill="{YELLOW}"/>
       <text class="tag" x="{bx + width / 2}" y="{y + 14}" text-anchor="middle" fill="#0b0b0b">{text}</text>
