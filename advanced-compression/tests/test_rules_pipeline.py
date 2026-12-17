@@ -214,8 +214,8 @@ def test_full_detail_carries_the_transcript_and_extended_sections(ac, request_me
 def test_embedding_evidence_picks_records_and_fails_open(ac, request_messages):
     req = ac.request.parse(request_messages)
 
-    def embed(texts):  # toy: similarity by shared words with "KeyError"
-        return [[1.0 if "KeyError" in t else 0.0, 1.0] for t in texts]
+    def embed(texts):  # toy: the query and the KeyError record point the same way, everything else elsewhere
+        return [[1.0, 1.0] if ("KeyError" in t or t.startswith(ac.evidence.QUERY_PREFIX)) else [0.0, 1.0] for t in texts]
     picked = ac.evidence.select(req, embed, k=1)
     assert len(picked) == 1 and "KeyError" in picked[0][1]
     assert "[KEY RECORDS]" in ac.evidence.render(picked)
