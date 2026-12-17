@@ -1,0 +1,20 @@
+name: advanced-compression
+label: Advanced Compression
+kind: standalone
+version: 0.1.0
+author: catduck
+homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-compression
+description: >
+  Compaction that runs locally in seconds and is checked before Hermes keeps it. A context engine
+  (context.engine: advanced-compression) that is Hermes' own ContextCompressor with one change, the
+  summary call: rules build the facts (every action with its outcome, errors and fixes, files, the
+  user's words verbatim) and the local model from auxiliary.advanced_compression writes only the four
+  reasoning sections. Every candidate is checked (no tool calls, no reply to the user, the core
+  headings present); a local failure goes to core's own auxiliary.compression route and fallback_chain.
+  No core patches.
+requires_hermes: ">=0.23.5"
+provides_tools: []
+hooks: []
+provides_hooks: []
+provides_commands: []
+provides_cli_commands: []

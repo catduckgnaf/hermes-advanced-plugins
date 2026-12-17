@@ -62,3 +62,10 @@ jobs:
           HERMES_AGENT_REPO: ${{ github.workspace }}/hermes-agent
           PYTHONPATH: ${{ github.workspace }}/hermes-agent
         run: ../../hermes-agent/.venv/bin/python -m pytest -q
+      - name: Run advanced-compression tests
+        if: ${{ !cancelled() }}
+        working-directory: hermes-advanced-plugins/advanced-compression
+        env:
+          HERMES_AGENT_REPO: ${{ github.workspace }}/hermes-agent
+          PYTHONPATH: ${{ github.workspace }}/hermes-agent
+        run: ../../hermes-agent/.venv/bin/python -m pytest -q
