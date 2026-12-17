@@ -130,6 +130,10 @@ class AdvancedCompressor(_core.ContextCompressor):
         settings = plugin_settings(cfg)
         if settings.get("mode", "hybrid") in ("hybrid", "full") and not local_route_configured(cfg):
             settings["mode"] = "validate"  # no local model configured: never fall onto an "auto" route silently
+        # rules_fallback "last" (default): rules replace core's deterministic fallback only on the final
+        # LLM attempt, core's main-model retry, so that retry still runs first.
+        if settings.get("rules_fallback", "last") == "last":
+            settings["rules_fallback"] = bool(getattr(self, "_summary_model_fallen_back", False))
         parent = super()
 
         def call_core() -> str:

@@ -136,7 +136,10 @@ def summarize(messages: list[dict[str, Any]], *, call_local: Callable[..., dict[
     except Exception as exc:
         core_error = exc
         note("core", t0, False, f"{type(exc).__name__}: {exc}"[:200])
-    if s["rules_fallback"]:
+    # Rules stand in only for a reply that came back and failed the checks. A core exception (network,
+    # auth, quota, timeout) keeps core's own handling, which for terminal classes aborts and keeps the
+    # session's messages unchanged rather than compacting them.
+    if s["rules_fallback"] and core_error is None:
         t0 = time.monotonic()
         content = rules.build(req)
         v = check_text(content, required, template)

@@ -106,3 +106,14 @@ def test_clone_for_agent_is_a_fresh_engine(engine_mod, monkeypatch):
     a = engine_mod.AdvancedCompressor.from_config(CFG)
     b = a.clone_for_agent()
     assert b is not a and type(b) is type(a)
+
+
+def test_rules_replace_static_fallback_only_on_the_main_model_retry(engine_mod, monkeypatch, tmp_path):
+    cfg = {**CFG, "auxiliary": {}}
+    _patch(engine_mod, monkeypatch, cfg, HYBRID, "Sure, I'll keep going with the deploy now.", tmp_path)
+    eng = engine_mod.AdvancedCompressor.from_config(cfg)
+    with pytest.raises(RuntimeError):  # first pass: core's main-model retry must still get its turn
+        eng._call_summary_llm(typed_request(), 0.0)
+    eng._summary_model_fallen_back = True  # core set this before retrying on the main model
+    out = eng._call_summary_llm(typed_request(), 0.0)
+    assert "## Completed Actions\n1. terminal" in out

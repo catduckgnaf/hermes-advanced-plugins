@@ -187,3 +187,13 @@ def test_iterative_update_keeps_previous_blockers_without_placeholder_noise(ac):
     assert blocked.strip() == "- SyntaxError in app.py"
     files = text.split("## Relevant Files\n", 1)[1].split("\n## ", 1)[0]
     assert files.startswith("- app.py") and "None recorded" not in files
+
+
+def test_rules_fallback_never_replaces_a_core_exception(ac, request_messages):
+    boom = ConnectionError("network down")
+
+    def core():
+        raise boom
+    with pytest.raises(ConnectionError):
+        ac.pipeline.summarize(request_messages, call_local=local_ok("nope"), call_core=core,
+                              settings={"rules_fallback": True})

@@ -53,13 +53,22 @@ plugins:
 
 Keep `auxiliary.compression` as it is: it is the fallback. `--enable` (or `plugins.enabled`) is needed for the `advanced_compression` model slot to appear and for the plugin to call it; `context.engine` alone loads the engine with only the `validate` and `rules` modes working. Hermes reads the engine when a session starts, so new sessions use it; restart the gateway for messaging sessions. Needs Hermes Agent 0.23.5 or newer.
 
-Settings (all optional): `mode`; `hybrid_max_tokens` (1600); `hybrid_temperature` (0.2); `hybrid_min_sections` (2); `local_shape` (`flat` or `typed`, `full` mode); `local_reminder` (true); `rules_fallback` (false: when every route fails, return the rules summary instead of failing; measured better than core's deterministic fallback, see below); `required_headings`.
+Settings (all optional): `mode`; `hybrid_max_tokens` (1600); `hybrid_temperature` (0.2); `hybrid_min_sections` (2); `local_shape` (`flat` or `typed`, `full` mode); `local_reminder` (true); `rules_fallback` (`last`, the default: when core's main-model retry also comes back with a reply that fails the checks, return the rules summary instead of core's deterministic fallback, which it beat 15/0; `true` does this on the first pass, skipping that retry; `false` never. A network, auth or quota failure is never replaced: core keeps the session unchanged); `required_headings`.
 
 ## Results
 
 Fifteen real first compactions captured from a live Hermes (the exact requests core built), plus six iterative updates; local model Ornith-35B-A3B Q4_K_M on four Intel Arc Pro B50s, thinking off; reference luna (`luna-latest`, reasoning medium, the cloud model these sessions use). Blind pairwise judging, A/B randomized, terra-latest as judge, asked which summary better preserves what the agent needs to continue and to flag fabricated claims.
 
-RESULTS_TABLE
+| Route | Valid summaries | Time p50 / p95 | Blind wins vs luna |
+| --- | --- | --- | --- |
+| luna, cloud (reference) | 14 / 15 | 60 / 84 s | (reference) |
+| Local model writes the whole summary (flat request) | 15 / 15 | 79 s | 1 / 15 |
+| **`hybrid`** | **15 / 15** | **11 / 20 s** | 2 / 15; iterative updates 0 / 6 at 15 s (luna 63 s) |
+| `hybrid`, `hybrid_detail: rich` | 15 / 15 | 19 / 25 s | 3 / 15 |
+| `rules` | 15 / 15 | 0.03 s | n/a; beats core's deterministic fallback **15 / 0** |
+| `validate` on luna | luna's, unchanged | +1.2 ms | identical (byte-for-byte) |
+
+What this means: `hybrid` is the fastest and best local option measured, 4-6x faster than either luna or the same local model writing the whole summary, and never role-confused. It is not as good as a strong cloud model: the judge preferred luna in 12-13 of 15, mostly for details the digest leaves out and for reasoning sections that misread a fact. Use `hybrid` where waiting matters more than the last bit of recall, or where you have no cloud model; keep a strong cloud model in `auxiliary.compression` and use `validate` where recall matters most. The rules summary is a large step up from core's deterministic fallback in every case, which is why `rules_fallback: last` is on by default.
 
 ## What it touches
 
