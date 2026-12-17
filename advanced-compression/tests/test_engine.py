@@ -117,3 +117,15 @@ def test_rules_replace_static_fallback_only_on_the_main_model_retry(engine_mod, 
     eng._summary_model_fallen_back = True  # core set this before retrying on the main model
     out = eng._call_summary_llm(typed_request(), 0.0)
     assert "## Completed Actions\n1. terminal" in out
+
+
+def test_fall_through_posts_one_inbox_notice(engine_mod, monkeypatch, tmp_path):
+    _patch(engine_mod, monkeypatch, CFG, "## Active State\nonly one", GOOD_SUMMARY, tmp_path)
+    posted = []
+    monkeypatch.setattr(engine_mod.notices, "post", lambda home, profile, kind, text, **kw: posted.append((kind, text)))
+    engine_mod.AdvancedCompressor.from_config(CFG)._call_summary_llm(typed_request(), 0.0)
+    assert [k for k, _ in posted] == ["fell-through"] and "only 1 sections" in posted[0][1]
+    cfg = {**CFG, "plugins": {"entries": {"advanced-compression": {"settings": {"notify": "off"}}}}}
+    _patch(engine_mod, monkeypatch, cfg, "## Active State\nonly one", GOOD_SUMMARY, tmp_path)
+    engine_mod.AdvancedCompressor.from_config(cfg)._call_summary_llm(typed_request(), 0.0)
+    assert len(posted) == 1

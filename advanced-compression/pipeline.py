@@ -45,6 +45,7 @@ DEFAULTS: dict[str, Any] = {
     "hybrid_detail": "compact",       # compact | rich (longer outcomes and the last 12 results; bigger prompt)
     "hybrid_min_sections": 2,         # fewer model sections than this counts as a failed hybrid call
     "rules_fallback": False,
+    "notify": "inbox",                # inbox (Advanced Inbox notice for fall-throughs and rejections) | off
     "required_headings": list(CORE_HEADINGS),
 }
 
@@ -147,9 +148,12 @@ def summarize(messages: list[dict[str, Any]], *, call_local: Callable[..., dict[
         if v.ok:
             return Outcome(v.content, "rules-fallback", attempts)
     if core_error is not None:
+        core_error.advanced_compression_attempts = attempts  # for the engine's record and notice
         raise core_error
     # Only validation reasons in the message: core classifies summary failures by their text, and an
     # exception string ("...timed out") would send a content rejection down the timeout ladder.
     reasons = "; ".join(f"{a['route']}={a['reason'] if a['reason'] and ':' not in a['reason'] else 'failed'}"
                         for a in attempts)
-    raise SummaryRejected(f"advanced-compression rejected the summary ({reasons})")
+    err = SummaryRejected(f"advanced-compression rejected the summary ({reasons})")
+    err.advanced_compression_attempts = attempts
+    raise err

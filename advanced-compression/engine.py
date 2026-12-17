@@ -18,7 +18,7 @@ from typing import Any
 
 import agent.context_compressor as _core
 
-from . import pipeline
+from . import notices, pipeline
 
 log = logging.getLogger("advanced-compression")
 PLUGIN = "advanced-compression"
@@ -125,6 +125,11 @@ class AdvancedCompressor(_core.ContextCompressor):
         # Fresh per agent, from the active profile's config (never a deepcopy of shared state).
         return type(self).from_config()
 
+    @staticmethod
+    def _notify(settings: dict[str, Any], home: str, profile: str, kind: Any, attempts: list, seconds: float) -> None:
+        if kind and str(settings.get("notify", "inbox")).lower() == "inbox":
+            notices.post(home, profile, kind, notices.describe(kind, attempts, seconds))
+
     def _call_summary_llm(self, messages, prompt_started_at, *args, **kwargs):  # noqa: D401 - core signature
         cfg = _load_config()
         settings = plugin_settings(cfg)
@@ -153,17 +158,23 @@ class AdvancedCompressor(_core.ContextCompressor):
             return {"choices": [{"finish_reason": "stop", "message": {"content": getattr(result, "text", "") or ""}}]}
 
         t0 = time.monotonic()
+        home, profile = _hermes_home(), os.environ.get("HERMES_PROFILE") or "default"
         try:
             out = pipeline.summarize(messages, call_local=call_local, call_core=call_core, settings=settings)
         except Exception as exc:
-            _record(_hermes_home(), {"ts": time.time(), "session": getattr(self, "_session_id", "") or "",
-                                     "route": None, "mode": settings.get("mode", "hybrid"),
-                                     "seconds": round(time.monotonic() - t0, 2), "error": type(exc).__name__})
+            attempts = getattr(exc, "advanced_compression_attempts", [])
+            seconds = round(time.monotonic() - t0, 2)
+            _record(home, {"ts": time.time(), "session": getattr(self, "_session_id", "") or "", "route": None,
+                           "mode": settings.get("mode", "hybrid"), "seconds": seconds, "attempts": attempts,
+                           "error": type(exc).__name__})
+            self._notify(settings, home, profile, notices.kind_of(None, attempts, isinstance(exc, pipeline.SummaryRejected)),
+                         attempts, seconds)
             raise
-        _record(_hermes_home(), {"ts": time.time(), "session": getattr(self, "_session_id", "") or "",
-                                 "route": out.route, "mode": settings.get("mode", "hybrid"),
-                                 "seconds": round(time.monotonic() - t0, 2), "attempts": out.attempts,
-                                 "chars": len(out.content)})
+        seconds = round(time.monotonic() - t0, 2)
+        _record(home, {"ts": time.time(), "session": getattr(self, "_session_id", "") or "",
+                       "route": out.route, "mode": settings.get("mode", "hybrid"), "seconds": seconds,
+                       "attempts": out.attempts, "chars": len(out.content)})
+        self._notify(settings, home, profile, notices.kind_of(out.route, out.attempts, False), out.attempts, seconds)
         log.info("advanced-compression: summary via %s in %.1fs (%s)", out.route, time.monotonic() - t0,
                  ", ".join(f"{a['route']}:{'ok' if a['ok'] else a['reason']}" for a in out.attempts) or "passthrough")
         return out.content

@@ -44,6 +44,7 @@ def _load_package():
 def ac():
     pkg = _load_package()
     import advanced_compression.hybrid
+    import advanced_compression.notices
     import advanced_compression.pipeline
     import advanced_compression.request
     import advanced_compression.rules

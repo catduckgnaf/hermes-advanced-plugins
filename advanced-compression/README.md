@@ -24,6 +24,8 @@ Modes, in `plugins.entries.advanced-compression.settings.mode`:
 | `rules` | nothing | milliseconds | no model at all |
 | `validate` | nothing; core's route only, checked | core's | cloud compaction with the checks |
 
+With [Advanced Inbox](../advanced-inbox/) installed, a compaction that did not go the normal way posts one Inbox notice (Inbox only, never Telegram; repeats update the same notice per profile and kind): the local model's answer was not used and core's route wrote the summary; a summary was rejected (core retries on the main model); or the rules summary was kept. Set `notify: off` to turn that off.
+
 With no local model configured, `hybrid` and `full` behave as `validate`: the plugin never falls onto your main model silently.
 
 ## Install
@@ -53,7 +55,7 @@ plugins:
 
 Keep `auxiliary.compression` as it is: it is the fallback. `--enable` (or `plugins.enabled`) is needed for the `advanced_compression` model slot to appear and for the plugin to call it; `context.engine` alone loads the engine with only the `validate` and `rules` modes working. Hermes reads the engine when a session starts, so new sessions use it; restart the gateway for messaging sessions. Needs Hermes Agent 0.23.5 or newer.
 
-Settings (all optional): `mode`; `hybrid_max_tokens` (1600); `hybrid_temperature` (0.2); `hybrid_min_sections` (2); `local_shape` (`flat` or `typed`, `full` mode); `local_reminder` (true); `rules_fallback` (`last`, the default: when core's main-model retry also comes back with a reply that fails the checks, return the rules summary instead of core's deterministic fallback, which it beat 15/0; `true` does this on the first pass, skipping that retry; `false` never. A network, auth or quota failure is never replaced: core keeps the session unchanged); `required_headings`.
+Settings (all optional): `mode`; `hybrid_max_tokens` (1600); `hybrid_temperature` (0.2); `hybrid_min_sections` (2); `local_shape` (`flat` or `typed`, `full` mode); `local_reminder` (true); `notify` (`inbox` or `off`); `hybrid_detail` (`compact` or `rich`); `rules_fallback` (`last`, the default: when core's main-model retry also comes back with a reply that fails the checks, return the rules summary instead of core's deterministic fallback, which it beat 15/0; `true` does this on the first pass, skipping that retry; `false` never. A network, auth or quota failure is never replaced: core keeps the session unchanged); `required_headings`.
 
 ## Results
 
@@ -75,7 +77,8 @@ What this means: `hybrid` is the fastest and best local option measured, 4-6x fa
 - **Reads** your profile's `config.yaml` (`compression`, `auxiliary.advanced_compression`, the plugin's settings) when an agent starts and at each compaction.
 - **Network:** the local model call goes through Hermes' plugin LLM lane (`ctx.llm`, task `advanced_compression`) to whatever provider you configure; credentials stay with Hermes. The fallback is core's own compression call. Nothing else.
 - **Writes** one line per compaction to `<profile-home>/advanced-compression/summaries.jsonl`: route, mode, seconds, per-route reasons and the summary's length. No summary text, no transcript.
-- No shell commands, no background processes, no telemetry.
+- With Advanced Inbox installed, runs its `inbox_spool.py notify` (Inbox route only) for the notices above, on a short-lived thread.
+- No other commands, no background processes, no telemetry.
 - Run it in-process (`plugins.isolation: in_process`, the default). Under `plugins.isolation: host` Hermes loads context engines in the plugin host and hands the agent a generic engine proxy, so core's compressor-only extras (prepare-ahead, the stall fallback route) do not apply.
 - It subclasses `agent.context_compressor.ContextCompressor` and overrides its summary call, so a Hermes release that changes that method's contract can need a plugin update; CI runs the tests against Hermes 0.23.5 and 1.0.0.
 
