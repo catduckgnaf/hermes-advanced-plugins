@@ -239,3 +239,22 @@ def test_rerank_reorders_the_shortlist_and_fails_open(ac, request_messages):
     def down(q, docs):
         raise OSError("reranker off")
     assert len(ac.evidence.select(req, flat, k=1, rerank=down)) == 1
+
+
+def test_a_retried_patch_on_the_same_file_counts_as_the_fix(ac):
+    import json as _json
+    from support import call, typed_request
+    msgs = typed_request()
+    msgs[4]["tool_calls"] = [call("c2", "patch", {"path": "src/app/io.py", "old": "x", "new": "y"})]
+    msgs[5] = {"role": "tool", "tool_call_id": "c2", "content": _json.dumps({"error": "old text not found"})}
+    msgs[6] = {"role": "assistant", "content": "", "tool_calls": [call("c3", "patch", {"path": "src/app/io.py", "old": "cfg['file']", "new": "cfg['path']"})]}
+    msgs[7] = {"role": "tool", "tool_call_id": "c3", "content": _json.dumps({"success": True})}
+    text = ac.rules.build(ac.request.parse(msgs))
+    assert "#2 patch" in text and "fixed by #3" in text
+    blocked = text.split("## Blocked\n", 1)[1].split("\n## ", 1)[0]
+    assert "#2 patch" not in blocked
+
+
+def test_full_prompt_ends_with_the_latest_user_message(ac, request_messages):
+    user = ac.hybrid.messages(ac.request.parse(request_messages), "full", "extended")[1]["content"]
+    assert "[LATEST USER MESSAGE, verbatim]\nship it\n\nWrite these sections now" in user

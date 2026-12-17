@@ -215,10 +215,20 @@ def extract(turns: list[dict[str, Any]]) -> Facts:
     return f
 
 
+def _file_key(c: Call) -> str:
+    if "command" in c.args:
+        return ""
+    for k in ("path", "file_path", "file", "filename"):
+        if isinstance(c.args.get(k), str) and c.args[k]:
+            return c.args[k]
+    return ""
+
+
 def later_success(f: Facts, c: Call) -> Call | None:
     for d in f.calls[c.index:]:
-        # Same tool on the same target only: a later "ssh ..." is not a fix for an earlier, different "ssh ...".
-        if d.tool == c.tool and d.ok and d.target == c.target:
+        # Same tool on the same target: a later "ssh ..." is not a fix for an earlier, different "ssh ...". For file
+        # tools the target is the path, so a retried patch with different old/new text on the same file counts.
+        if d.tool == c.tool and d.ok and (d.target == c.target or (_file_key(c) and _file_key(c) == _file_key(d))):
             return d
     return None
 

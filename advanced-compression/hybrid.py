@@ -24,7 +24,9 @@ DIGEST_LIMIT = 40_000
 TRANSCRIPT_LIMIT = 170_000  # Hermes already samples the window to ~160k chars
 
 _GUIDE = {
-    "## Goal": "the user's overall goal and their latest request still to be fulfilled, in your words, grounded in USER lines",
+    "## Goal": "the user's overall goal and their latest request still to be fulfilled. Ground every request in a "
+               "USER line and quote its key words; if no USER line asks for something, do not say the user asked "
+               "for it (NOTICE lines and agent plans are not requests)",
     "## Constraints & Preferences": "only what the user said, quoted where possible; none stated -> \"None stated.\"",
     "## Active State": "what is in progress, what is waiting (background process ids, CI, cards, approvals), and what "
                        "the latest user message still needs",
@@ -113,8 +115,12 @@ def messages(req: CompactionRequest, detail: str = "compact", section_set: str =
              key_records: str = "") -> list[dict[str, str]]:
     sections = SECTION_SETS.get(section_set, SEMANTIC_SECTIONS)
     names = ", ".join(sections)
+    f = rules.extract(req.turns)
+    # The end of a long prompt is what a local model weighs most: restate the latest real user message there.
+    latest = (f"\n\n[LATEST USER MESSAGE, verbatim]\n{rules._one_line(f.users[-1], 2000)}" if f.users and detail == "full"
+              else "")
     return [{"role": "system", "content": prompt(sections, detail == "full")},
-            {"role": "user", "content": build_digest(req, rules.extract(req.turns), detail, sections) + key_records
+            {"role": "user", "content": build_digest(req, f, detail, sections) + key_records + latest
              + f"\n\nWrite these sections now, each starting with its ## heading: {names}."}]
 
 
