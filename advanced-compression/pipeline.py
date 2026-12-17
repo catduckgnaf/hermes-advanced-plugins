@@ -44,6 +44,7 @@ DEFAULTS: dict[str, Any] = {
     "hybrid_temperature": 0.2,
     "hybrid_detail": "compact",       # compact | rich | full (the whole transcript plus the rules ledger)
     "hybrid_sections": "core",
+    "hybrid_verify": False,           # second local pass: drop or correct claims the ledger and user messages don't support
     "evidence": "off",                # off | embed (repeat the most relevant records at the end; needs an embedder)
     "evidence_k": 8,        # core (4 reasoning sections) | extended (also Goal, Critical Context, ...)
     "hybrid_min_sections": 2,         # fewer model sections than this counts as a failed hybrid call
@@ -119,6 +120,16 @@ def summarize(messages: list[dict[str, Any]], *, call_local: Callable[..., dict[
             sections, err = {}, f"{type(exc).__name__}: {exc}"[:200]
         else:
             err = "" if len(sections) >= int(s["hybrid_min_sections"]) else f"only {len(sections)} sections"
+        if not err and s["hybrid_verify"]:
+            t1 = time.monotonic()
+            try:
+                checked = hybrid.parse_sections(_text(call_local(hybrid.verify_messages(req, sections, s["hybrid_sections"]),
+                                                                 int(s["hybrid_max_tokens"]), 0.0)), s["hybrid_sections"])
+                # A section the checker dropped entirely keeps the draft: deleting a whole section is not a correction.
+                sections = {h: checked.get(h, v) for h, v in sections.items()}
+                note("verify", t1, True, "", sections=len(checked))
+            except Exception as exc:
+                note("verify", t1, False, f"{type(exc).__name__}: {exc}"[:200])
         if not err:
             content = rules.build(req, semantic=sections)
             v = check_text(content, required, template)

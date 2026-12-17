@@ -117,7 +117,8 @@ def messages(req: CompactionRequest, detail: str = "compact", section_set: str =
     names = ", ".join(sections)
     f = rules.extract(req.turns)
     # The end of a long prompt is what a local model weighs most: restate the latest real user message there.
-    latest = (f"\n\n[LATEST USER MESSAGE, verbatim]\n{rules._one_line(f.users[-1], 2000)}" if f.users and detail == "full"
+    last_user = req.latest_user or (f.users[-1] if f.users else "")
+    latest = (f"\n\n[LATEST USER MESSAGE, verbatim]\n{rules._one_line(last_user, 2000)}" if last_user and detail == "full"
               else "")
     return [{"role": "system", "content": prompt(sections, detail == "full")},
             {"role": "user", "content": build_digest(req, f, detail, sections) + key_records + latest
@@ -133,3 +134,29 @@ def parse_sections(text: str, section_set: str = "core") -> dict[str, str]:
             if k.lower().startswith(h.lower()) and v.strip():
                 out[h] = v.strip()
     return out
+
+
+VERIFY_PROMPT = """You check a draft of part of a context checkpoint against the record it was written from. The \
+checkpoint replaces the conversation; a wrong claim in it misleads the agent for the rest of the session.
+For every sentence of the draft: keep it if the VERIFIED ACTION LEDGER or the USER MESSAGES support it; correct it if \
+they show something different; delete it if nothing supports it. In particular delete any user request, approval or \
+preference that no USER message states, and any action, test or result the ledger does not show as ok; write "not \
+verified" or "not done" where the ledger shows a failure, no result, or work still running. Do not add new content \
+except those corrections. Keep ids, paths, numbers and quotes exactly.
+Output the corrected sections only, with the same ## headings in the same order. No preamble, no notes about what \
+you changed."""
+
+
+def verify_messages(req: CompactionRequest, draft: dict[str, str], section_set: str = "extended") -> list[dict[str, str]]:
+    """Second pass: the draft sections against the ledger and the user's own words (no transcript: that is
+    where the embellishment came from)."""
+    f = rules.extract(req.turns)
+    ledger = build_digest(req, f, "compact", SECTION_SETS.get(section_set, SEMANTIC_SECTIONS))
+    users = [u for u in f.users]
+    if req.latest_user and (not users or users[-1] != req.latest_user):
+        users.append(req.latest_user)
+    user_block = "\n".join(f"- {rules._one_line(u, 1500)}" for u in users) or "(none in these turns)"
+    body = "\n\n".join(f"{h}\n{v}" for h, v in draft.items())
+    return [{"role": "system", "content": VERIFY_PROMPT},
+            {"role": "user", "content": f"[VERIFIED ACTION LEDGER]\n{ledger}\n\n[USER MESSAGES, verbatim]\n{user_block}"
+                                        f"\n\n[DRAFT]\n{body}\n\nOutput the corrected sections now."}]

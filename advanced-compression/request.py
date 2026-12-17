@@ -31,6 +31,8 @@ POINTER_RE = re.compile(r"\[The turns to summarize are the messages above this o
 CONVERSATION_START = "[Start of the recorded conversation to summarize.]"
 CONVERSATION_END = "[End of the recorded conversation to summarize.]"
 _SENTINELS = {CONVERSATION_START, CONVERSATION_END}
+# Core appends the user's latest real message (its own real-user test) to the request, "for its language only".
+LATEST_USER_RE = re.compile(r"The user's latest message, for its language only:\n(.*)\Z", re.S)
 PREVIOUS_SUMMARY_RE = re.compile(r"PREVIOUS SUMMARY:\n(.*?)\n\nNEW TURNS TO INCORPORATE:\n", re.S)
 # A role label at the start of a line, as Hermes' serializer writes them.
 # (A JSON tool result carries its newlines escaped, so a literal "\\n" counts as a line start too.)
@@ -54,6 +56,12 @@ class CompactionRequest:
     final_user: str = ""
     iterative: bool = False
     previous_summary: str = ""
+
+    @property
+    def latest_user(self) -> str:
+        """The latest real user message as core identified it (language anchor), else ""."""
+        m = LATEST_USER_RE.search(self.final_user)
+        return m.group(1).strip() if m else ""
 
     @property
     def is_checkpoint(self) -> bool:

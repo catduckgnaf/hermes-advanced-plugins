@@ -258,3 +258,22 @@ def test_a_retried_patch_on_the_same_file_counts_as_the_fix(ac):
 def test_full_prompt_ends_with_the_latest_user_message(ac, request_messages):
     user = ac.hybrid.messages(ac.request.parse(request_messages), "full", "extended")[1]["content"]
     assert "[LATEST USER MESSAGE, verbatim]\nship it\n\nWrite these sections now" in user
+
+
+def test_latest_user_comes_from_core_language_anchor(ac, request_messages):
+    assert ac.request.parse(request_messages).latest_user == "ship it"
+
+
+def test_verify_pass_replaces_draft_sections_and_keeps_dropped_ones(ac, request_messages):
+    replies = iter([HYBRID_ANSWER, "## Active State\nBuild fixed; not verified on CI."])
+    calls = []
+
+    def local(msgs, max_tokens, temperature=None):
+        calls.append(msgs)
+        return {"choices": [{"finish_reason": "stop", "message": {"content": next(replies)}}]}
+    out = ac.pipeline.summarize(request_messages, call_local=local, call_core=core_returning(GOOD_SUMMARY),
+                                settings={"hybrid_verify": True})
+    assert out.route == "hybrid" and len(calls) == 2
+    assert "[DRAFT]" in calls[1][1]["content"] and "[USER MESSAGES, verbatim]" in calls[1][1]["content"]
+    assert "not verified on CI" in out.content and "Kept old key." in out.content
+    assert [a["route"] for a in out.attempts] == ["verify", "hybrid"]
