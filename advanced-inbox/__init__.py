@@ -64,6 +64,8 @@ def _cli_setup(parser: Any) -> None:
     ls.add_argument("--all", action="store_true")
     ls.add_argument("--json", action="store_true")
     ls.add_argument("--unread", action="store_true", help="Only unread items and open questions")
+    ls.add_argument("--wait-released", action="store_true",
+                    help="Also list successful Wait released notices the show_wait_released setting hides")
     ls.add_argument("--level", choices=core.LEVELS, help="Only notices at this level (e.g. error)")
 
 
@@ -78,7 +80,7 @@ def _cli(args: Any) -> None:
             sys.exit(2)
         sys.exit(0)
     from .hub import Hub
-    out = Hub().items(view="all" if args.all else "waiting", unread=getattr(args, "unread", False),
+    out = Hub(show_wait_released=True if getattr(args, "wait_released", False) else None).items(view="all" if args.all else "waiting", unread=getattr(args, "unread", False),
                       level=getattr(args, "level", None))
     if args.json:
         print(json.dumps(out, indent=1, default=str))

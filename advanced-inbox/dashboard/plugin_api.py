@@ -46,8 +46,10 @@ def _hub_module() -> Any:
         return importlib.import_module(f"{_NAME}.hub")
 
 
-def _hub() -> Any:
-    return _hub_module().Hub()
+def _hub(wait_released: bool = False) -> Any:
+    """``wait_released=true`` is the page's "show them here": this request also lists successful Wait released
+    notices that the ``show_wait_released`` setting hides. It never turns one off, and changes no setting."""
+    return _hub_module().Hub(show_wait_released=True if wait_released else None)
 
 
 class Act(BaseModel):
@@ -60,6 +62,7 @@ class Act(BaseModel):
 class Bulk(BaseModel):
     action: str = Field(min_length=1, max_length=6)
     section: Optional[str] = Field(default=None, max_length=32)
+    wait_released: bool = False
 
 
 # Plain ``def`` routes: FastAPI runs them in its thread pool, since answering may run ``hermes kanban``.
@@ -70,10 +73,11 @@ def settings() -> dict:
 
 
 @router.get("/items")
-def items(view: str = "waiting", seen: bool = False, unread: bool = False, level: Optional[str] = None) -> dict:
+def items(view: str = "waiting", seen: bool = False, unread: bool = False, level: Optional[str] = None,
+          wait_released: bool = False) -> dict:
     """``seen=true`` is sent by the open page: it records that the owner reads the Inbox. ``unread`` and
     ``level`` are the page filter (an unknown level is ignored)."""
-    return _hub().items(view=view, seen=seen, unread=unread, level=level)
+    return _hub(wait_released).items(view=view, seen=seen, unread=unread, level=level)
 
 
 @router.post("/act")
@@ -83,4 +87,4 @@ def act(body: Act) -> dict:
 
 @router.post("/bulk")
 def bulk(body: Bulk) -> dict:
-    return _hub().bulk(body.action, section=body.section)
+    return _hub(body.wait_released).bulk(body.action, section=body.section)

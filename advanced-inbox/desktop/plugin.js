@@ -183,9 +183,11 @@ function InboxPage({ ctx }) {
   })
   const pickFilter = id => { setFilter(id); ctx.storage.set('filter', id) }
   const filtered = filter !== 'any'
+  // "Show them here": successful Wait released notices the setting hides, for this page visit only.
+  const [revealed, setRevealed] = useState(false)
   const query = useQuery({
-    queryKey: [...KEY, view, filter],
-    queryFn: () => ctx.rest(`/items?view=${view}&seen=true${FILTER_QUERY[filter] || ''}`),
+    queryKey: [...KEY, view, filter, revealed],
+    queryFn: () => ctx.rest(`/items?view=${view}&seen=true${FILTER_QUERY[filter] || ''}${revealed ? '&wait_released=true' : ''}`),
     refetchInterval: POLL_MS
   })
   const done = res => {
@@ -195,7 +197,7 @@ function InboxPage({ ctx }) {
   }
   const act = useMutation({ mutationFn: body => ctx.rest('/act', { method: 'POST', body }), onSuccess: done,
     onError: err => host.notifyError(err, 'Could not update the Inbox') })
-  const bulk = useMutation({ mutationFn: body => ctx.rest('/bulk', { method: 'POST', body }), onSuccess: done,
+  const bulk = useMutation({ mutationFn: body => ctx.rest('/bulk', { method: 'POST', body: { ...body, wait_released: revealed } }), onSuccess: done,
     onError: err => host.notifyError(err, 'Could not update the Inbox') })
 
   const data = query.data
@@ -260,14 +262,18 @@ function InboxPage({ ctx }) {
     !data.clarify ? 'Questions need Advanced Clarify; this Inbox shows notices only.' : '',
     data.clarify && !data.telegram ? 'New questions come here instead of Telegram while you use this Inbox.' : '',
     data.hidden_wait_released > 0
-      ? ` ${data.hidden_wait_released} successful Wait released notice${data.hidden_wait_released === 1 ? '' : 's'} hidden; Settings ▸ Plugins ▸ Advanced Inbox shows them.` : '',
+      ? ` ${data.hidden_wait_released} successful Wait released notice${data.hidden_wait_released === 1 ? '' : 's'} hidden (no action needed).` : '',
+    revealed ? ' Showing successful Wait released notices on this page only.' : '',
     data.spooled > 0 ? ` ${data.spooled} more waiting for the gateway to pick up.` : '',
     data.clarify && !data.delivering ? ' The gateway delivery loop is not running in this process; answers apply on its next pass.' : ''
   ].join('').trim() || null })
+  const reveal = data && (data.hidden_wait_released > 0 || revealed) && jsx('div', { children:
+    jsx(Button, { variant: 'link', size: 'inline', onClick: () => setRevealed(v => !v),
+      children: revealed ? 'Hide them again' : 'Show them here' }) })
 
   return jsx('div', { className: 'acl-inbox', children: jsxs('div', { className: 'acl-inbox-inner',
     children: [head, showSettings && jsx('div', { className: 'acl-panel', children: jsx(SettingsPage, { ctx, inPage: true }) }),
-      bar, body, foot] }) })
+      bar, body, foot, reveal] }) })
 }
 
 // Shown in the page (Settings button) and under Settings ▸ Plugins. Pop-ups live on this computer; storage is
@@ -292,8 +298,9 @@ function SettingsPage({ ctx, inPage, onHideInbox = setHideInbox }) {
       "Hermes' own Inbox (finished scheduled jobs) is separate." }),
     jsx('h3', { children: 'Wait released notices' }),
     jsx('p', { children: 'A Kanban wait that released normally is hidden by default, and is not counted as unread. ' +
-      'Timeouts, spent release budgets and errors always show. Turn on Show successful Wait released notices ' +
-      'under Settings ▸ Plugins ▸ Advanced Inbox to see them; nothing is deleted either way.' }),
+      'Timeouts, spent release budgets and errors always show. Show them here, under the list, lists them for ' +
+      'this visit; turn on Show successful Wait released notices under Settings ▸ Plugins ▸ Advanced Inbox to ' +
+      'always list them. Nothing is deleted either way.' }),
     jsx('h3', { children: 'This profile' }),
     s && s.ok ? jsxs('div', { children: [
       jsx(ListRow, { title: 'Shared Inbox', description: 'One Inbox under the root home for every profile that turns this on.',
