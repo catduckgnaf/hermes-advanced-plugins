@@ -285,13 +285,19 @@ def test_yaml_boolean_spellings_of_choices_are_accepted(rt, homes):
 
 def test_failed_config_read_preserves_live_settings(homes, ac, monkeypatch):
     import advanced_compression.engine as engine
+    _, profile = homes
     eng = engine.AdvancedCompressor.from_config()
     eng.update_model(model="cloud-model", context_length=1_000_000, provider="p")
-    assert eng.protect_last_n == 20
+    cfg = _read(profile / "config.yaml")
+    cfg["compression"].update({"threshold": 0.6, "protect_last_n": 8})  # non-default, so a reset would show
+    _write(profile / "config.yaml", cfg)
+    eng.should_compress_info(prompt_tokens=0)
+    assert eng.protect_last_n == 8 and eng._config_threshold_percent == pytest.approx(0.6)
+
     monkeypatch.setattr(engine, "_load_config_strict", lambda: None)
     eng.should_compress_info(prompt_tokens=0)
-    assert eng.protect_last_n == 20
-    assert eng._config_threshold_percent == pytest.approx(0.5)
+    assert eng.protect_last_n == 8
+    assert eng._config_threshold_percent == pytest.approx(0.6)
 
 
 def test_status_reports_merged_core_compression_source(rt, homes, monkeypatch):
@@ -302,3 +308,12 @@ def test_status_reports_merged_core_compression_source(rt, homes, monkeypatch):
     assert st["compression"]["threshold_percent"]["source"] == "profile"
     assert st["compression"]["summary_target_ratio"] == {"value": 0.35, "source": "config"}
     assert st["compression"]["proactive_prune_tokens"]["source"] == "default"
+
+
+def test_core_default_backfilled_by_load_config_reports_default(rt, homes):
+    """load_config() merges core's DEFAULT_CONFIG; a key holding core's default is not another layer."""
+    from hermes_cli.config import DEFAULT_CONFIG
+    st = rt.status()
+    if "target_ratio" in (DEFAULT_CONFIG.get("compression") or {}):
+        assert st["compression"]["summary_target_ratio"]["source"] == "default"
+    assert st["compression"]["threshold_percent"]["source"] == "profile"

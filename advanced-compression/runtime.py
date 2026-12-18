@@ -218,13 +218,16 @@ def status() -> dict[str, Any]:
         notes.append(f"mode {settings['mode']['value']} runs as validate: auxiliary.advanced_compression is not set")
     raw_comp = raw_cfg.get("compression") or {}
     merged_comp = merged_cfg.get("compression") or {}
+    core_defaults = _core_compression_defaults()
     core = compressor_kwargs(merged_cfg)
 
     def _comp_source(kwarg: str) -> str:
+        # load_config() backfills core's DEFAULT_CONFIG, so a merged key that still holds core's default
+        # is a default, not another config layer.
         ck = _core_key(kwarg)
         if ck in raw_comp:
             return "profile"
-        if ck in merged_comp:
+        if ck in merged_comp and (ck not in core_defaults or merged_comp[ck] != core_defaults[ck]):
             return "config"
         return "default"
 
@@ -233,6 +236,15 @@ def status() -> dict[str, Any]:
                             for k, v in core.items()},
             "problems": check({k: v["value"] for k, v in settings.items() if v["source"] != "default"}),
             "notes": notes, "recent": ledger_tail()}
+
+
+def _core_compression_defaults() -> Mapping[str, Any]:
+    """Core's own ``compression:`` defaults (what ``load_config()`` merges under every config)."""
+    try:
+        from hermes_cli.config import DEFAULT_CONFIG
+        return DEFAULT_CONFIG.get("compression") or {}
+    except Exception:
+        return {}
 
 
 def _core_key(kwarg: str) -> str:

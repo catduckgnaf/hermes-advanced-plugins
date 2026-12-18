@@ -6,6 +6,7 @@
 - `config_schema` in `plugin.yaml` for every setting, so Settings > Plugins and `hermes plugins config` can show and edit them.
 - Core `compression:` settings apply live: the engine re-reads them at each compaction check (`should_compress_info`) and, when they changed, reapplies them and clears the cached trigger and tail budget the way core's `context_length` setter does. A test fails loudly if core renames the private attributes this touches.
 - `rules_fallback: "false"` (a string, as a settings page saves it) now means false; before, any non-`last` string counted as true.
+- A failed config read no longer resets the running compressor to defaults; the last applied settings stay. `status` labels a core `compression:` value from another merged layer as `config` (a value that is only core's backfilled default stays `default`), and the ledger tail returns the last five valid records even when a line is malformed (#56, by firstof9).
 
 ## 0.1.1
 
