@@ -55,7 +55,16 @@ plugins:
 
 Keep `auxiliary.compression` as it is: it is the fallback. `--enable` (or `plugins.enabled`) is needed for the `advanced_compression` model slot to appear and for the plugin to call it; `context.engine` alone loads the engine with only the `validate` and `rules` modes working. Hermes reads the engine when a session starts, so new sessions use it; restart the gateway for messaging sessions. Needs Hermes Agent 0.23.5 or newer.
 
-Settings (all optional): `mode`; `hybrid_max_tokens` (1600); `hybrid_temperature` (0.2); `hybrid_min_sections` (2); `local_shape` (`flat` or `typed`, `full` mode); `local_reminder` (true); `notify` (`inbox` or `off`); `hybrid_detail` (`compact` or `rich`); `rules_fallback` (`last`, the default: when core's main-model retry also comes back with a reply that fails the checks, return the rules summary instead of core's deterministic fallback, which it beat 15/0; `true` does this on the first pass, skipping that retry; `false` never. A network, auth or quota failure is never replaced: core keeps the session unchanged); `required_headings`; `evidence` (`off`, the default, or `embed`: repeat the most relevant records at the end of the hybrid prompt), `evidence_k` (8), `embedding_url`, `embedding_model`, `embedding_timeout` (30 s), `rerank_url` (optional second stage). Evidence fails open: an embedder or reranker error or timeout continues without it.
+Settings (all optional): `mode`; `hybrid_max_tokens` (1600); `hybrid_temperature` (0.2); `hybrid_min_sections` (2); `local_shape` (`flat` or `typed`, `full` mode); `local_reminder` (true); `notify` (`inbox` or `off`); `hybrid_detail` (`compact` or `rich`); `rules_fallback` (`last`, the default: when core's main-model retry also comes back with a reply that fails the checks, return the rules summary instead of core's deterministic fallback, which it beat 15/0; `true` does this on the first pass, skipping that retry; `false` never. A network, auth or quota failure is never replaced: core keeps the session unchanged); `required_headings`.
+
+Optional KEY RECORDS for `hybrid` (both off by default, both fail open). `embedding: true` asks an
+OpenAI-compatible embeddings endpoint which tool results and notes matter most for where the session stands now,
+and repeats those records whole at the end of the prompt: `embedding_url` (the `/v1` base), `embedding_model`,
+`embedding_timeout` (30 s), `embedding_top_k` (8). `rerank: true` (needs embedding) lets a `/rerank` endpoint
+(llama.cpp `--reranking`, Jina shape) pick the best `rerank_top_k` (8) from the embedder's shortlist of
+`max(embedding_top_k, 3 x rerank_top_k)`: `rerank_url`, `rerank_model`, `rerank_timeout` (30 s). If the embedder
+fails, the summary is written without KEY RECORDS; if the reranker fails, the embedder's order is used. Neither
+ever blocks a compaction, and each failure posts one Inbox notice per profile (repeats update it).
 
 ## Results
 
@@ -75,7 +84,7 @@ What this means: `hybrid` is the fastest and best local option measured, 4-6x fa
 ## What it touches
 
 - **Reads** your profile's `config.yaml` (`compression`, `auxiliary.advanced_compression`, the plugin's settings) when an agent starts and at each compaction.
-- **Network:** the local model call goes through Hermes' plugin LLM lane (`ctx.llm`, task `advanced_compression`) to whatever provider you configure; credentials stay with Hermes. The fallback is core's own compression call. With `evidence: embed`, transcript excerpts are also POSTed directly (plain `urllib`, outside `ctx.llm`) to `embedding_url` (`/embeddings`) and, if set, `rerank_url` (`/rerank`); point those at local, keyless servers. Nothing else.
+- **Network:** the local model call goes through Hermes' plugin LLM lane (`ctx.llm`, task `advanced_compression`) to whatever provider you configure; credentials stay with Hermes. The fallback is core's own compression call. With `embedding: true` (and `rerank: true`), transcript excerpts are also POSTed directly (plain `urllib`, outside `ctx.llm`) to `embedding_url` (`/embeddings`) and, if set, `rerank_url` (`/rerank`); point those at local, keyless servers. Nothing else.
 - **Writes** one line per compaction to `<profile-home>/advanced-compression/summaries.jsonl`: route, mode, seconds, per-route reasons and the summary's length. No summary text, no transcript.
 - With Advanced Inbox installed, runs its `inbox_spool.py notify` (Inbox route only) for the notices above, on a short-lived thread.
 - No other commands, no background processes, no telemetry.

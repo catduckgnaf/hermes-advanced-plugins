@@ -1,20 +1,97 @@
-"""Optional evidence selection with an embedding model (``evidence: embed``).
+"""Optional evidence selection: an embedding model, and optionally a reranker on top (both off by default).
 
 Long local prompts lose the middle: the model weights what comes last. This picks the records most
 related to where the session stands now (the latest user request, the agent's last note, open failures)
-by cosine similarity and repeats them, whole, at the end of the hybrid prompt as KEY RECORDS. Nothing is
-removed from the input; this only decides what the model reads last.
+and repeats them, whole, at the end of the hybrid prompt as KEY RECORDS. Nothing is removed from the
+input; this only decides what the model reads last.
 
-Pure: ``embed(texts) -> list[vector]`` is injected (an OpenAI-compatible ``/v1/embeddings`` in the plugin,
-anything in tests). Any failure returns no records, so the hybrid route runs exactly as without it.
+* ``embedding: true`` (or the older ``evidence: embed``): cosine similarity on an OpenAI-compatible
+  ``/embeddings`` endpoint picks ``embedding_top_k`` records.
+* ``rerank: true`` (needs embedding): the embedder shortlists ``max(embedding_top_k, 3 * rerank_top_k)``
+  records and a ``/rerank`` endpoint (llama.cpp / Jina shape) keeps the best ``rerank_top_k``.
+
+Both fail open: an embedder failure gives no records (the hybrid route runs exactly as without it), a
+reranker failure keeps the embedder's order. ``select`` reports either failure in ``errors`` so the engine
+can post one Inbox notice per profile and kind. ``select`` itself is pure: the endpoints are injected.
 """
 from __future__ import annotations
 
+import json
 import math
-from typing import Callable, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 from . import rules
 from .request import CompactionRequest, text_of
+
+Embed = Callable[[list[str]], list[list[float]]]
+Rerank = Callable[[str, list[str]], list[float]]
+
+
+def on(value: Any) -> bool:
+    """A config switch: true/yes/on/1 (YAML booleans or strings)."""
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
+def embedding_enabled(settings: dict[str, Any]) -> bool:
+    return on(settings.get("embedding")) or settings.get("evidence") == "embed"
+
+
+def rerank_enabled(settings: dict[str, Any]) -> bool:
+    return embedding_enabled(settings) and on(settings.get("rerank"))
+
+
+def _num(value: Any, default: float) -> float:
+    try:
+        return float(value) if value not in (None, "") else default
+    except (TypeError, ValueError):
+        return default
+
+
+def top_k(settings: dict[str, Any]) -> tuple[int, int]:
+    """(records kept, embedder shortlist) for the configured switches."""
+    emb_k = max(1, int(_num(settings.get("embedding_top_k"), _num(settings.get("evidence_k"), 8))))
+    if rerank_enabled(settings):
+        k = max(1, int(_num(settings.get("rerank_top_k"), 8)))
+        return k, max(emb_k, 3 * k)
+    return emb_k, emb_k
+
+
+def _post_json(url: str, body: dict[str, Any], timeout: float) -> Any:
+    import urllib.request
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.load(resp)
+
+
+def embedder(settings: dict[str, Any]) -> Optional[Embed]:
+    """The configured embeddings endpoint (keyless, e.g. llama.cpp ``--embedding``), or None when off or unset."""
+    url = str(settings.get("embedding_url") or "").rstrip("/")
+    if not embedding_enabled(settings) or not url:
+        return None
+    model = str(settings.get("embedding_model") or "embedding")
+    timeout = _num(settings.get("embedding_timeout"), 30)
+
+    def call(texts: list[str]) -> list[list[float]]:
+        rows = _post_json(f"{url}/embeddings", {"model": model, "input": texts}, timeout)["data"]
+        return [r["embedding"] for r in sorted(rows, key=lambda r: r.get("index", 0))]
+    return call
+
+
+def reranker(settings: dict[str, Any]) -> Optional[Rerank]:
+    """The configured ``/rerank`` endpoint (query + documents -> ``results[{index, relevance_score}]``), or None."""
+    url = str(settings.get("rerank_url") or "").rstrip("/")
+    if not rerank_enabled(settings) or not url:
+        return None
+    model = str(settings.get("rerank_model") or "reranker")
+    timeout = _num(settings.get("rerank_timeout"), 30)
+
+    def call(query: str, docs: list[str]) -> list[float]:
+        rows = _post_json(f"{url}/rerank", {"model": model, "query": query, "documents": docs}, timeout)["results"]
+        scores = [0.0] * len(docs)
+        for r in rows:
+            scores[int(r["index"])] = float(r.get("relevance_score", r.get("score", 0.0)))
+        return scores
+    return call
 
 # Qwen3-Embedding style: queries carry an instruction, documents do not.
 QUERY_PREFIX = ("Instruct: Given the current state of an agent session, retrieve the transcript records needed to "
@@ -55,11 +132,13 @@ def candidates(req: CompactionRequest, f: rules.Facts) -> list[tuple[str, str]]:
     return out
 
 
-def select(req: CompactionRequest, embed: Callable[[list[str]], list[list[float]]], *, k: int = 8,
-           max_chars: int = 16_000, batch: int = 32,
-           rerank: Callable[[str, list[str]], list[float]] | None = None) -> list[tuple[str, str]]:
-    """Top records by embedding similarity; with ``rerank`` (query, docs) -> scores, the embedder shortlists
-    3x as many and the reranker orders them (its failure falls back to the embedder's order)."""
+def select(req: CompactionRequest, embed: Embed, *, k: int = 8, shortlist: int | None = None,
+           max_chars: int = 16_000, batch: int = 32, rerank: Rerank | None = None,
+           errors: dict[str, str] | None = None) -> list[tuple[str, str]]:
+    """Top ``k`` records by embedding similarity; with ``rerank`` (query, docs) -> scores, the embedder
+    shortlists ``shortlist`` (default 3k) and the reranker orders them. Never raises: an embedder failure
+    returns [] and a reranker failure keeps the embedder's order; either is recorded in ``errors``
+    (keys ``embedding`` / ``rerank``) when given."""
     f = rules.extract(req.turns)
     query = query_text(req, f)
     cands = candidates(req, f)
@@ -70,16 +149,24 @@ def select(req: CompactionRequest, embed: Callable[[list[str]], list[list[float]
         vecs: list[list[float]] = []
         for i in range(0, len(cands), batch):
             vecs.extend(embed([f"{label}\n{text}" for label, text in cands[i:i + batch]]))
-    except Exception:
+        if len(vecs) != len(cands):
+            raise ValueError(f"embedder returned {len(vecs)} vectors for {len(cands)} records")
+    except Exception as exc:
+        if errors is not None:
+            errors["embedding"] = f"{type(exc).__name__}: {exc}"[:200]
         return []
     ranked = sorted(range(len(cands)), key=lambda i: _cos(qv, vecs[i]), reverse=True)
     if rerank is not None:
-        short = ranked[:k * 3]
+        n = max(k, shortlist or k * 3)
+        short = ranked[:n]
         try:
             scores = rerank(query, [f"{cands[i][0]}\n{cands[i][1]}" for i in short])
-            ranked = [i for _, i in sorted(zip(scores, short), key=lambda p: p[0], reverse=True)] + ranked[k * 3:]
-        except Exception:
-            pass
+            if len(scores) != len(short):
+                raise ValueError(f"reranker returned {len(scores)} scores for {len(short)} records")
+            ranked = [i for _, i in sorted(zip(scores, short), key=lambda p: p[0], reverse=True)] + ranked[n:]
+        except Exception as exc:
+            if errors is not None:
+                errors["rerank"] = f"{type(exc).__name__}: {exc}"[:200]
     picked, used = [], 0
     for i in ranked[:k * 2]:
         label, text = cands[i]

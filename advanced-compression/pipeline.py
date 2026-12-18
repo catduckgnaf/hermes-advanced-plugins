@@ -45,8 +45,11 @@ DEFAULTS: dict[str, Any] = {
     "hybrid_detail": "compact",       # compact | rich | full (the whole transcript plus the rules ledger)
     "hybrid_sections": "core",        # core (4 reasoning sections) | extended (also Goal, Critical Context, ...)
     "hybrid_verify": False,           # second local pass: drop or correct claims the ledger and user messages don't support
-    "evidence": "off",                # off | embed (repeat the most relevant records at the end; needs an embedder)
-    "evidence_k": 8,                  # records repeated at the end with evidence: embed
+    # Optional KEY RECORDS for hybrid (see evidence.py): both off by default, both fail open.
+    "embedding": False,               # embedder picks the records most relevant to where the session stands
+    "evidence": "off",                # older spelling: "embed" = embedding on
+    "evidence_k": 8,                  # older name for embedding_top_k
+    "rerank": False,                  # reranker reorders the embedder's shortlist (needs embedding)
     "hybrid_min_sections": 2,         # fewer model sections than this counts as a failed hybrid call
     "rules_fallback": False,
     "notify": "inbox",                # inbox (Advanced Inbox notice for fall-throughs and rejections) | off
@@ -110,11 +113,15 @@ def summarize(messages: list[dict[str, Any]], *, call_local: Callable[..., dict[
         raise err
     elif mode == "hybrid":
         key_records = ""
-        if s["evidence"] == "embed" and call_embed is not None:
+        if evidence.embedding_enabled(s) and call_embed is not None:
             t0 = time.monotonic()
-            picked = evidence.select(req, call_embed, k=int(s["evidence_k"]), rerank=call_rerank)
-            note("evidence", t0, bool(picked), "" if picked else "no records (embedder failed or nothing to pick)",
-                 records=len(picked))
+            k, shortlist = evidence.top_k({**s, "rerank": s["rerank"] or call_rerank is not None})
+            errors: dict[str, str] = {}
+            picked = evidence.select(req, call_embed, k=k, shortlist=shortlist, rerank=call_rerank, errors=errors)
+            reason = "; ".join(f"{name} failed: {msg}" for name, msg in errors.items())
+            note("evidence", t0, bool(picked), reason or ("" if picked else "nothing to pick"), records=len(picked),
+                 reranked=call_rerank is not None and "rerank" not in errors and bool(picked),
+                 **{f"{name}_error": msg for name, msg in errors.items()})
             key_records = evidence.render(picked)
         t0 = time.monotonic()
         try:
