@@ -60,9 +60,16 @@ def _cli_setup(parser: Any) -> None:
     sub = parser.add_subparsers(dest="inbox_cmd", required=True)
     add_notify_arguments(sub.add_parser("notify", help="Post a notice; prints what is left to send"))
     sub.add_parser("inbox-active", help="Exit 0 when a Desktop window opened the Inbox lately, else 1")
+    fx = sub.add_parser("fix", help="Run one of a notice's fix actions (ids are in `list --json`)")
+    fx.add_argument("key")
+    fx.add_argument("action_id")
     ls = sub.add_parser("list", help="List notices (and Advanced Clarify questions)")
     ls.add_argument("--all", action="store_true")
     ls.add_argument("--json", action="store_true")
+    ls.add_argument("--unread", action="store_true", help="Only unread items and open questions")
+    ls.add_argument("--wait-released", action="store_true",
+                    help="Also list successful Wait released notices the show_wait_released setting hides")
+    ls.add_argument("--level", choices=core.LEVELS, help="Only notices at this level (e.g. error)")
 
 
 def _cli(args: Any) -> None:
@@ -76,7 +83,12 @@ def _cli(args: Any) -> None:
             sys.exit(2)
         sys.exit(0)
     from .hub import Hub
-    out = Hub().items(view="all" if args.all else "waiting")
+    if args.inbox_cmd == "fix":
+        res = Hub().act(args.key, "fix", fix=args.action_id)
+        print(res.get("message") or ("Done." if res.get("ok") else "Failed."))
+        sys.exit(0 if res.get("ok") else 1)
+    out = Hub(show_wait_released=True if getattr(args, "wait_released", False) else None).items(view="all" if args.all else "waiting", unread=getattr(args, "unread", False),
+                      level=getattr(args, "level", None))
     if args.json:
         print(json.dumps(out, indent=1, default=str))
         return

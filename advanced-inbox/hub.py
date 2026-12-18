@@ -1,7 +1,9 @@
 """The Advanced Inbox hub: notices from this plugin's store and questions from Advanced Clarify, as one list.
 
 Everything the page does goes through here: ``items`` (what to show, by section, with counts), ``act`` (one
-item: answer, snooze, revise, clear, read, unread) and ``bulk`` (mark a section read, clear its read notices).
+item: answer, snooze, revise, clear, read, unread, or run one of a notice's fix actions) and ``bulk`` (mark a
+section read, clear its read notices). A fix runs in the plugin behind the notice's section, through its
+``inbox_fix`` seam, never here and never as a command.
 Questions are answered only through Advanced Clarify's seam (``inbox_questions`` / ``inbox_answer`` /
 ``inbox_mark``), which is the same code as a Telegram tap; without Clarify the Inbox shows notices only.
 """
@@ -9,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import logging
+import re
 import sys
 import threading
 from pathlib import Path
@@ -70,15 +73,75 @@ def _in_profile() -> bool:
         return False
 
 
-def _clarify_enabled() -> bool:
+def enabled_plugins() -> list[str]:
+    """Names in the active profile's ``plugins.enabled`` (a list, or a mapping of name to on/off), in order.
+    Empty when the config cannot be read."""
     try:
         from hermes_cli.config import load_config_readonly
         enabled = ((load_config_readonly() or {}).get("plugins") or {}).get("enabled") or []
-        if isinstance(enabled, dict):
-            return bool(enabled.get(CLARIFY))
-        return CLARIFY in enabled
     except Exception:
-        return False
+        return []
+    if isinstance(enabled, dict):
+        return [str(k) for k, on in enabled.items() if on]
+    return [str(n) for n in enabled] if isinstance(enabled, (list, tuple)) else []
+
+
+def _clarify_enabled() -> bool:
+    return CLARIFY in enabled_plugins()
+
+
+class _PluginSettings:
+    """``ctx.get_config`` for a plugin copy this process loaded itself: the plugin's own
+    ``plugins.entries.<name>.settings`` in the active profile's config, read only."""
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def get_config(self, key: str, default: Any = None) -> Any:
+        try:
+            from hermes_cli.config import load_config_readonly
+            entry = (((load_config_readonly() or {}).get("plugins") or {}).get("entries") or {}).get(self.name) or {}
+            settings = entry.get("settings") if isinstance(entry, dict) else None
+            return settings.get(key, default) if isinstance(settings, dict) else default
+        except Exception:
+            return default
+
+
+def find_fixer(name: str) -> Optional[Any]:
+    """The plugin ``name`` with an Inbox fix seam (``INBOX_FIX`` and ``inbox_fix``), under the same rule as
+    Clarify: only when it is enabled in the active profile and installed in its ``plugins/``. The live module
+    when this process registered it, else a copy loaded from the package and bound to its settings with
+    ``inbox_bind``. None when it is not installed, not enabled or has no seam."""
+    if name not in core.FIX_PLUGINS.values() or name not in enabled_plugins():
+        return None
+    pdir = core.profile_home() / "plugins" / name
+    if not (pdir / "__init__.py").is_file():
+        return None
+    target = pdir.resolve()
+    for mod in list(sys.modules.values()):
+        try:
+            if getattr(mod, "INBOX_FIX", None) and Path(mod.__file__).resolve().parent == target \
+                    and mod.inbox_ready():
+                return mod
+        except Exception:
+            continue
+    alias = "advanced_inbox_fix_" + name.replace("-", "_")
+    with _lock:
+        mod = sys.modules.get(alias)
+        if mod is None:
+            spec = importlib.util.spec_from_file_location(alias, pdir / "__init__.py",
+                                                          submodule_search_locations=[str(pdir)])
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[alias] = mod
+            try:
+                spec.loader.exec_module(mod)
+                if getattr(mod, "INBOX_FIX", None):
+                    mod.inbox_bind(_PluginSettings(name))
+            except Exception as exc:
+                sys.modules.pop(alias, None)
+                log.warning("could not load %s for an Inbox fix: %s", name, exc)
+                return None
+    return mod if getattr(mod, "INBOX_FIX", None) and callable(getattr(mod, "inbox_fix", None)) else None
 
 
 def _clarify_dirs() -> list[Path]:
@@ -128,13 +191,94 @@ def settings_view() -> dict:
         return {"ok": False, "message": f"settings unavailable: {exc}"}
 
 
+ADVANCED_PREFIX = "advanced-"
+# Defense in depth for #43: Hermes already strips the value of a ``type: secret`` field; a field whose name or
+# type looks like a credential loses its value here too, whatever its declared type.
+_SECRETISH = ("secret", "token", "password", "passwd", "api_key", "apikey", "credential", "private_key", "auth")
+_NUMERIC_TYPES = ("int", "integer", "float", "number")
+
+
+def _secretish(field: dict) -> bool:
+    if field.get("type") in ("secret", "env") or field.get("masked") or field.get("env"):
+        return True
+    # Fold spaces, hyphens, dots and the like to "_" ("API key" -> "api_key"), and also check the name with no
+    # separators at all ("Api-Key" -> "apikey"), so a label's spelling cannot slip a credential past the mask.
+    # A number field named for a token *count* ("hybrid_max_tokens", "Max tokens") is not a credential.
+    count = str(field.get("type") or "").lower() in _NUMERIC_TYPES
+    for text in (field.get("key"), field.get("label")):
+        name = re.sub(r"[^a-z0-9]+", "_", str(text or "").lower()).strip("_")
+        if count:
+            name = "_".join(seg for seg in name.split("_") if seg != "tokens")
+        if any(word in name or word.replace("_", "") in name.replace("_", "") for word in _SECRETISH):
+            return True
+    return False
+
+
+def _public_field(field: dict) -> dict:
+    """One setting for the page. A secret carries only whether it is set (and the ``.env`` name it lives under),
+    never its value or default."""
+    out = {"key": str(field.get("key") or ""), "label": str(field.get("label") or field.get("key") or ""),
+           "description": str(field.get("description") or ""), "required": bool(field.get("required"))}
+    if _secretish(field):
+        has = field.get("has_value")
+        if has is None:
+            has = field.get("value") not in (None, "")
+        out.update({"type": "secret", "set": bool(has)})
+        if field.get("env"):
+            out["env"] = str(field["env"])
+        return out
+    out.update({"type": str(field.get("type") or "string"), "value": field.get("value")})
+    if "default" in field:
+        out["default"] = field["default"]
+    if isinstance(field.get("choices"), list):
+        out["choices"] = [str(c) for c in field["choices"]]
+    return out
+
+
+def _schema_fields(name: str, plugin_dir: Path) -> list[dict]:
+    """The plugin's settings as Hermes itself reads them: ``plugin_settings_fields`` turns the manifest's
+    ``config_schema`` (``plugin.yaml``, or a portable ``plugin.json``) and the active profile's
+    ``plugins.entries.<name>.settings`` into the same fields Settings ▸ Plugins and ``hermes plugins config``
+    show. No field list lives in this plugin."""
+    from hermes_cli.plugins_settings import plugin_settings_fields
+    return [f for f in (plugin_settings_fields(name, plugin_dir) or []) if isinstance(f, dict)]
+
+
+def plugins_settings_view() -> dict:
+    """Read-only settings of every Advanced plugin (``advanced-*``) that is enabled in the active profile and
+    installed in its ``plugins/``, one section each, in ``plugins.enabled`` order. A plugin that is not
+    installed and enabled gets no section. Secret values never leave this function; edits happen in Hermes'
+    own plugin settings form. Never raises."""
+    try:
+        from hermes_cli.plugins_settings import plugin_settings_fields  # noqa: F401 (Hermes' reader is required)
+    except Exception:
+        return {"ok": False, "plugins": [],
+                "message": "This Hermes has no plugin settings reader; use hermes plugins config <name>."}
+    plugins, home = [], core.profile_home()
+    for name in dict.fromkeys(enabled_plugins()):
+        if not name.startswith(ADVANCED_PREFIX):
+            continue
+        pdir = home / "plugins" / name
+        if not ((pdir / "plugin.yaml").is_file() or (pdir / "plugin.json").is_file()):
+            continue
+        try:
+            fields = [_public_field(f) for f in _schema_fields(name, pdir)]
+            plugins.append({"name": name, "fields": fields})
+        except Exception as exc:
+            log.warning("settings of %s unavailable: %s", name, type(exc).__name__)
+            plugins.append({"name": name, "fields": [], "error": "Its settings could not be read."})
+    return {"ok": True, "plugins": plugins}
+
+
 class Hub:
     """One request's view of the Inbox. ``clarify`` is the seam module (``find_clarify`` by default)."""
 
     def __init__(self, store_path: Optional[Path] = None, clarify: Optional[Callable[[], Any]] = None,
-                 broadcast: Optional[Callable[[], None]] = None, show_wait_released: Optional[bool] = None):
+                 broadcast: Optional[Callable[[], None]] = None, show_wait_released: Optional[bool] = None,
+                 fixer: Optional[Callable[[str], Any]] = None):
         self.store_path = store_path
         self.clarify = (clarify or find_clarify)()
+        self.fixer = fixer or find_fixer  # plugin name -> its seam module, looked up only when a fix runs
         self.broadcast = broadcast or _broadcast
         # The ``show_wait_released`` plugin setting, read once per request unless a caller passes it.
         self.show_wait_released = core.show_wait_released() if show_wait_released is None else show_wait_released
@@ -153,7 +297,11 @@ class Hub:
                 "text": row["text"] if row["text"] != row["title"] else "", "profile": row["profile"] or "",
                 "source": row["source"] or "", "task": row["task"] or "", "board": row["board"] or "",
                 "first_seen": row["first_seen"], "last_seen": row["last_seen"], "needs_you": False,
-                "read": row["read_at"] is not None, "cleared": row["cleared_at"] is not None}
+                "read": row["read_at"] is not None, "cleared": row["cleared_at"] is not None,
+                # The page gets an action's id and label only; its arguments stay in the store.
+                "actions": [{"id": a.get("id"), "label": a.get("label")} for a in core.load_actions(row.get("actions"))
+                            if isinstance(a, dict)],
+                "note": row.get("note") or ""}
 
     def _questions(self, everything: bool) -> dict:
         if self.clarify is None:
@@ -164,11 +312,27 @@ class Hub:
             log.warning("Advanced Clarify questions unavailable: %s", exc)
             return {"items": [], "spooled": 0, "delivering": False, "telegram": True, "error": str(exc)}
 
-    def items(self, view: str = "waiting", seen: bool = False) -> dict:
+    @staticmethod
+    def matches(item: dict, unread: bool = False, level: Optional[str] = None) -> bool:
+        """The page filter. ``unread``: unread items and open questions. ``level``: notices at that level only
+        (questions have no level). Both together must both hold."""
+        if unread and item.get("read") and item.get("state") != "open":
+            return False
+        if level and (item.get("type") != "notice" or item.get("level") != level):
+            return False
+        return True
+
+    def items(self, view: str = "waiting", seen: bool = False, unread: bool = False,
+              level: Optional[str] = None) -> dict:
         """Newest first, open questions on top. ``waiting``: open and snoozed questions and notices not
         cleared; ``all``: everything kept. ``sections`` counts what waits, what is unread and what needs the
         owner per section; ``tasks`` are Kanban cards whose worker waits on an open question. ``seen`` records
-        that a Desktop window opened the Inbox (route ``auto`` then sends notices here)."""
+        that a Desktop window opened the Inbox (route ``auto`` then sends notices here).
+
+        ``unread`` and ``level`` filter the list (see ``matches``); each section then also counts
+        ``matching``, the items the filter keeps in this view. The other counts never change with the filter,
+        so the sidebar count and pop-ups mean the same thing whatever the page shows."""
+        level = level if level in core.LEVELS else None
         everything = view == "all"
         with core.Store(self.store_path) as st:
             if seen:
@@ -193,7 +357,15 @@ class Hub:
             c["needs_you"] += bool(i["needs_you"])
         for i in items:
             i["section_label"] = core.SECTIONS.get(i["section"], i["section"])
+        if unread or level:
+            items = [i for i in items if self.matches(i, unread, level)]
+        for c in sections.values():
+            c["matching"] = 0
+        for i in items:
+            sections.setdefault(i["section"], {"label": i["section"], "waiting": 0, "unread": 0, "needs_you": 0,
+                                               "matching": 0})["matching"] += 1
         return {"items": items, "sections": sections,
+                "filter": {"unread": bool(unread), "level": level}, "matching": len(items),
                 "unread": sum(c["unread"] for c in sections.values()),
                 "needs_you": sum(c["needs_you"] for c in sections.values()),
                 "tasks": sorted({i["task"] for i in waiting_q if i.get("task") and i.get("needs_you")}),
@@ -203,11 +375,15 @@ class Hub:
 
     # ------------------------------------------------------------------ acting
 
-    def act(self, key: str, action: str, count: Optional[int] = None, text: Optional[str] = None) -> dict:
-        """A notice: ``read``, ``unread`` or ``clear``. Anything else is a question for Advanced Clarify."""
+    def act(self, key: str, action: str, count: Optional[int] = None, text: Optional[str] = None,
+            fix: Optional[str] = None) -> dict:
+        """A notice: ``read``, ``unread``, ``clear`` or ``fix`` (one of its fix actions, by id). Anything else
+        is a question for Advanced Clarify."""
         with core.Store(self.store_path) as st:
             row = st.get(str(key or ""))
             if row is not None:
+                if action == "fix":
+                    return self._fix(st, row, str(fix or ""))
                 if action == "read":
                     ok, said = st.mark_read([row["key"]]) > 0, "Marked read."
                 elif action == "unread":
@@ -223,6 +399,39 @@ class Hub:
         if self.clarify is None:
             return {"ok": False, "message": "Already handled or expired."}
         return self.clarify.inbox_answer(key, action, count=count, text=text)
+
+    def _fix(self, st: "core.Store", row: dict, action_id: str) -> dict:
+        """Run one fix action through the plugin behind the notice. The client names only the action; its
+        arguments come from the stored notice, and the plugin checks them again. The seam answers
+        ``{ok, message, done}``: ``done`` resolves the notice (level success, no more actions); ``ok`` without
+        ``done`` means the plugin is still working and will post the outcome under the same key; not ``ok`` keeps
+        it an error with the message, and its actions, so it can be tried again. Never raises."""
+        found = next((a for a in core.load_actions(row.get("actions"))
+                      if isinstance(a, dict) and a.get("id") == action_id), None)
+        if row["cleared_at"] is not None or found is None:
+            return {"ok": False, "message": "That fix is no longer offered."}
+        plugin = core.FIX_PLUGINS.get(row["section"])
+        mod = self.fixer(plugin) if plugin else None
+        if mod is None:
+            return {"ok": False, "message": f"{plugin or 'The plugin'} is not enabled in this profile, so it cannot "
+                                            "run this fix here."}
+        try:
+            res = mod.inbox_fix(row["key"], action_id, dict(found.get("args") or {}))
+            res = res if isinstance(res, dict) else {"ok": False, "message": "The plugin gave no answer."}
+        except Exception as exc:
+            log.warning("fix %s on %s failed: %s", action_id, row["key"], exc)
+            res = {"ok": False, "message": f"{type(exc).__name__}: {exc}"}
+        ok, done = bool(res.get("ok")), bool(res.get("done"))
+        message = " ".join(str(res.get("message") or ("Done." if ok else "The fix failed.")).split())[:500]
+        now = st.get(row["key"]) or {}
+        if (now.get("count"), now.get("last_seen")) != (row["count"], row["last_seen"]):
+            pass  # the plugin already posted the outcome under this key (a fast background retry): it stands
+        elif ok:
+            st.fixed(row["key"], f"{found['label']}: {message}", "success" if done else "info", keep_actions=False)
+        else:
+            st.fixed(row["key"], f"{found['label']} failed: {message}", "error", keep_actions=True)
+        self.broadcast()
+        return {"ok": ok, "message": message, "item": self._notice(st.get(row["key"]))}
 
     def bulk(self, action: str, section: Optional[str] = None) -> dict:
         """``read``: mark everything waiting in ``section`` (or everywhere) read, questions included.

@@ -32,6 +32,13 @@ const HIDE_INBOX_OPTIONS = [
   { id: 'hidden', label: 'Hidden' },
   { id: 'shown', label: 'Shown' }
 ]
+// Page filter (with the section): everything, only unread items and open questions, or only error notices.
+const FILTERS = [
+  { id: 'any', label: 'Everything' },
+  { id: 'unread', label: 'Unread' },
+  { id: 'errors', label: 'Errors' }
+]
+const FILTER_QUERY = { any: '', unread: '&unread=true', errors: '&level=error' }
 const LEVEL_BADGE = { success: 'success', warning: 'warn', error: 'destructive' }
 
 // Disk plugins are not scanned by Tailwind: layout lives here, colors come from theme variables only.
@@ -68,6 +75,9 @@ const CSS = `
 .acl-settings{display:flex;flex-direction:column;gap:10px;max-width:560px;padding:4px 0}
 .acl-settings h3{font-size:13px;font-weight:600;margin:0}
 .acl-settings p{font-size:12px;line-height:18px;color:var(--ui-text-secondary);margin:0}
+.acl-plugin{display:flex;flex-direction:column;gap:2px;padding-top:6px;border-top:1px solid var(--ui-stroke-secondary)}
+.acl-plugin-head{display:flex;align-items:center;gap:8px}
+.acl-plugin-name{font-size:12px;font-weight:600;flex:1}
 `
 
 const STATE_LINE = {
@@ -86,6 +96,43 @@ let setHideInbox = () => {}
 
 function ago(seconds) {
   return seconds ? relativeTime(seconds * 1000) : ''
+}
+
+// One setting's current value as a short badge. A secret only ever says whether it is set: the backend never
+// sends its value.
+function settingValue(f) {
+  if (f.type === 'secret') return f.set ? 'Set' : 'Not set'
+  const v = f.value
+  if (v === null || v === undefined || v === '') return 'Not set'
+  if (typeof v === 'boolean') return v ? 'On' : 'Off'
+  const text = typeof v === 'object' ? JSON.stringify(v) : String(v)
+  return text.length > 40 ? `${text.slice(0, 39)}…` : text
+}
+
+// Every installed Advanced plugin's settings, built by the backend from each plugin's own config_schema.
+// Read only: Edit opens Hermes' own form for that plugin, which validates and stores secrets in .env.
+function PluginSettings({ ctx }) {
+  const query = useQuery({ queryKey: [ID, 'plugins-settings'], queryFn: () => ctx.rest('/plugins-settings') })
+  const s = query.data
+  if (query.isError || (s && !s.ok)) {
+    return jsx('p', { children: s?.message || 'Plugin settings unavailable for this profile.' })
+  }
+  if (!s) return jsx('p', { children: 'Loading…' })
+  if (!s.plugins.length) return jsx('p', { children: 'No Advanced plugins are enabled in this profile.' })
+  return jsxs('div', { children: s.plugins.map(p => jsxs('section', { className: 'acl-plugin', children: [
+    jsxs('div', { className: 'acl-plugin-head', children: [
+      jsx('span', { className: 'acl-plugin-name', children: p.name }),
+      jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => host.navigate(pluginSettingsHref(p.name)),
+        children: 'Edit' })
+    ] }),
+    p.error ? jsx('p', { children: p.error })
+      : p.fields.length === 0 ? jsx('p', { children: 'This plugin declares no settings.' })
+        : p.fields.map(f => jsx(ListRow, { key: f.key, title: f.label,
+          description: f.type === 'secret'
+            ? `${f.description ? `${f.description} ` : ''}Stored securely${f.env ? ` (${f.env})` : ''}; change it in Edit.`
+            : f.description,
+          action: jsx(Badge, { variant: f.type === 'secret' ? 'muted' : undefined, children: settingValue(f) }) }))
+  ] }, p.name)) })
 }
 
 function wantsPopup(item, mode) {
@@ -157,7 +204,13 @@ function Item({ item, act, busy, showSection }) {
             children: 'Send revision' })
         ] })
       ] }),
+      !question && item.note && jsx('div', { className: 'acl-item-status', children: item.note }),
       !question && !item.cleared && jsxs('div', { className: 'acl-actions', children: [
+        // Fix actions run in the plugin that posted the notice (POST /act, action fix); one click, one notice.
+        ...(item.actions || []).map((a, n) => jsx(Button, { key: `fix-${a.id}`, size: 'sm',
+          variant: n === 0 ? 'default' : 'outline', disabled: busy,
+          onClick: () => send('fix', { fix: a.id }), children: a.label })),
+        (item.actions || []).length > 0 && jsx('span', { className: 'acl-actions-sep', 'aria-hidden': true }),
         jsx(Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: () => send(item.read ? 'unread' : 'read'),
           children: item.read ? 'Mark unread' : 'Mark read' }),
         jsx(Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: () => send('clear'), children: 'Clear' })
@@ -170,9 +223,17 @@ function InboxPage({ ctx }) {
   const [showSettings, setShowSettings] = useState(false)
   const [section, setSection] = useState(() => ctx.storage.get('section', 'all'))
   const pick = id => { setSection(id); ctx.storage.set('section', id) }
+  const [filter, setFilter] = useState(() => {
+    const saved = ctx.storage.get('filter', 'any')
+    return FILTER_QUERY[saved] === undefined ? 'any' : saved
+  })
+  const pickFilter = id => { setFilter(id); ctx.storage.set('filter', id) }
+  const filtered = filter !== 'any'
+  // "Show them here": successful Wait released notices the setting hides, for this page visit only.
+  const [revealed, setRevealed] = useState(false)
   const query = useQuery({
-    queryKey: [...KEY, view],
-    queryFn: () => ctx.rest(`/items?view=${view}&seen=true`),
+    queryKey: [...KEY, view, filter, revealed],
+    queryFn: () => ctx.rest(`/items?view=${view}&seen=true${FILTER_QUERY[filter] || ''}${revealed ? '&wait_released=true' : ''}`),
     refetchInterval: POLL_MS
   })
   const done = res => {
@@ -182,17 +243,19 @@ function InboxPage({ ctx }) {
   }
   const act = useMutation({ mutationFn: body => ctx.rest('/act', { method: 'POST', body }), onSuccess: done,
     onError: err => host.notifyError(err, 'Could not update the Inbox') })
-  const bulk = useMutation({ mutationFn: body => ctx.rest('/bulk', { method: 'POST', body }), onSuccess: done,
+  const bulk = useMutation({ mutationFn: body => ctx.rest('/bulk', { method: 'POST', body: { ...body, wait_released: revealed } }), onSuccess: done,
     onError: err => host.notifyError(err, 'Could not update the Inbox') })
 
   const data = query.data
   const sections = data?.sections || {}
   const items = (data?.items || []).filter(i => section === 'all' || i.section === section)
   const scope = section === 'all' ? null : section
+  // With a filter on, each tab counts what the filter keeps there; without one, what is unread.
   const tab = id => {
-    if (id === 'all') return { id, label: data?.unread ? `All ${data.unread}` : 'All' }
-    const s = sections[id] || { label: SECTION_LABELS[id] || id, unread: 0 }
-    return { id, label: s.unread ? `${s.label} ${s.unread}` : s.label }
+    const n = id === 'all' ? (filtered ? data?.matching : data?.unread)
+      : (filtered ? sections[id]?.matching : sections[id]?.unread)
+    const label = id === 'all' ? 'All' : (sections[id]?.label || SECTION_LABELS[id] || id)
+    return { id, label: n ? `${label} ${n}` : label }
   }
   const unreadHere = items.filter(i => !i.read).length
   const readNotices = items.filter(i => i.type === 'notice' && i.read && !i.cleared).length
@@ -212,10 +275,12 @@ function InboxPage({ ctx }) {
 
   const bar = jsxs('div', { className: 'acl-inbox-bar', children: [
     jsx(SegmentedControl, { value: section, onChange: pick, options: SECTIONS.map(tab) }),
+    jsx(SegmentedControl, { value: filter, onChange: pickFilter, options: FILTERS }),
     jsx('span', { className: 'acl-inbox-bar-fill' }),
-    view === 'waiting' && jsx(Button, { size: 'sm', variant: 'ghost', disabled: bulk.isPending || !unreadHere,
+    // Bulk actions work on the whole section; under Errors they would reach notices the filter hides.
+    view === 'waiting' && filter !== 'errors' && jsx(Button, { size: 'sm', variant: 'ghost', disabled: bulk.isPending || !unreadHere,
       onClick: () => bulk.mutate({ action: 'read', section: scope }), children: 'Mark all read' }),
-    view === 'waiting' && jsx(Button, { size: 'sm', variant: 'ghost', disabled: bulk.isPending || !readNotices,
+    view === 'waiting' && filter !== 'errors' && jsx(Button, { size: 'sm', variant: 'ghost', disabled: bulk.isPending || !readNotices,
       title: 'Clear the notices already read. Questions are never cleared in bulk.',
       onClick: () => bulk.mutate({ action: 'clear', section: scope }), children: 'Clear read' })
   ] })
@@ -228,8 +293,11 @@ function InboxPage({ ctx }) {
   } else if (!data) {
     body = jsx(GlyphSpinner, { ariaLabel: 'Loading' })
   } else if (items.length === 0) {
-    body = jsx(EmptyState, { title: view === 'all' ? 'Nothing here yet' : 'Nothing waiting',
-      description: 'Questions, skill and memory proposals, cron failures, Kanban waits, alerts and custom notices show up here.' })
+    body = filtered
+      ? jsx(EmptyState, { title: filter === 'errors' ? 'No errors' : 'Nothing unread',
+        description: 'Nothing here matches the filter. Choose Everything to see the rest.' })
+      : jsx(EmptyState, { title: view === 'all' ? 'Nothing here yet' : 'Nothing waiting',
+        description: 'Questions, skill and memory proposals, cron failures, Kanban waits, alerts and custom notices show up here.' })
   } else {
     body = jsx('div', { className: 'acl-inbox-list', children: items.map(item =>
       jsx(Item, { item, busy: act.isPending, showSection: section === 'all', act: b => act.mutate(b) },
@@ -240,14 +308,18 @@ function InboxPage({ ctx }) {
     !data.clarify ? 'Questions need Advanced Clarify; this Inbox shows notices only.' : '',
     data.clarify && !data.telegram ? 'New questions come here instead of Telegram while you use this Inbox.' : '',
     data.hidden_wait_released > 0
-      ? ` ${data.hidden_wait_released} successful Wait released notice${data.hidden_wait_released === 1 ? '' : 's'} hidden; Settings ▸ Plugins ▸ Advanced Inbox shows them.` : '',
+      ? ` ${data.hidden_wait_released} successful Wait released notice${data.hidden_wait_released === 1 ? '' : 's'} hidden (no action needed).` : '',
+    revealed ? ' Showing successful Wait released notices on this page only.' : '',
     data.spooled > 0 ? ` ${data.spooled} more waiting for the gateway to pick up.` : '',
     data.clarify && !data.delivering ? ' The gateway delivery loop is not running in this process; answers apply on its next pass.' : ''
   ].join('').trim() || null })
+  const reveal = data && (data.hidden_wait_released > 0 || revealed) && jsx('div', { children:
+    jsx(Button, { variant: 'link', size: 'inline', onClick: () => setRevealed(v => !v),
+      children: revealed ? 'Hide them again' : 'Show them here' }) })
 
   return jsx('div', { className: 'acl-inbox', children: jsxs('div', { className: 'acl-inbox-inner',
     children: [head, showSettings && jsx('div', { className: 'acl-panel', children: jsx(SettingsPage, { ctx, inPage: true }) }),
-      bar, body, foot] }) })
+      bar, body, foot, reveal] }) })
 }
 
 // Shown in the page (Settings button) and under Settings ▸ Plugins. Pop-ups live on this computer; storage is
@@ -272,8 +344,9 @@ function SettingsPage({ ctx, inPage, onHideInbox = setHideInbox }) {
       "Hermes' own Inbox (finished scheduled jobs) is separate." }),
     jsx('h3', { children: 'Wait released notices' }),
     jsx('p', { children: 'A Kanban wait that released normally is hidden by default, and is not counted as unread. ' +
-      'Timeouts, spent release budgets and errors always show. Turn on Show successful Wait released notices ' +
-      'under Settings ▸ Plugins ▸ Advanced Inbox to see them; nothing is deleted either way.' }),
+      'Timeouts, spent release budgets and errors always show. Show them here, under the list, lists them for ' +
+      'this visit; turn on Show successful Wait released notices under Settings ▸ Plugins ▸ Advanced Inbox to ' +
+      'always list them. Nothing is deleted either way.' }),
     jsx('h3', { children: 'This profile' }),
     s && s.ok ? jsxs('div', { children: [
       jsx(ListRow, { title: 'Shared Inbox', description: 'One Inbox under the root home for every profile that turns this on.',
@@ -282,7 +355,11 @@ function SettingsPage({ ctx, inPage, onHideInbox = setHideInbox }) {
         action: jsx(Badge, { children: s.clarify ? 'Clarify on' : 'Clarify off' }) })
     ] }) : jsx('p', { children: query.isError || (s && !s.ok) ? (s?.message || 'Settings unavailable for this profile.') : 'Loading…' }),
     inPage && jsx('div', { children: jsx(Button, { size: 'sm', onClick: () => host.navigate(pluginSettingsHref(ID)),
-      children: 'Edit in Settings' }) })
+      children: 'Edit in Settings' }) }),
+    jsx('h3', { children: 'Advanced plugins in this profile' }),
+    jsx('p', { children: 'The settings of every Advanced plugin enabled in this profile, from each plugin\'s own ' +
+      'settings definition. Secrets show only whether they are set. Edit opens Hermes\' own form for that plugin.' }),
+    jsx(PluginSettings, { ctx })
   ] })
 }
 
