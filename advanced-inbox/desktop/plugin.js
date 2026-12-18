@@ -32,6 +32,13 @@ const HIDE_INBOX_OPTIONS = [
   { id: 'hidden', label: 'Hidden' },
   { id: 'shown', label: 'Shown' }
 ]
+// Page filter (with the section): everything, only unread items and open questions, or only error notices.
+const FILTERS = [
+  { id: 'any', label: 'Everything' },
+  { id: 'unread', label: 'Unread' },
+  { id: 'errors', label: 'Errors' }
+]
+const FILTER_QUERY = { any: '', unread: '&unread=true', errors: '&level=error' }
 const LEVEL_BADGE = { success: 'success', warning: 'warn', error: 'destructive' }
 
 // Disk plugins are not scanned by Tailwind: layout lives here, colors come from theme variables only.
@@ -170,9 +177,15 @@ function InboxPage({ ctx }) {
   const [showSettings, setShowSettings] = useState(false)
   const [section, setSection] = useState(() => ctx.storage.get('section', 'all'))
   const pick = id => { setSection(id); ctx.storage.set('section', id) }
+  const [filter, setFilter] = useState(() => {
+    const saved = ctx.storage.get('filter', 'any')
+    return FILTER_QUERY[saved] === undefined ? 'any' : saved
+  })
+  const pickFilter = id => { setFilter(id); ctx.storage.set('filter', id) }
+  const filtered = filter !== 'any'
   const query = useQuery({
-    queryKey: [...KEY, view],
-    queryFn: () => ctx.rest(`/items?view=${view}&seen=true`),
+    queryKey: [...KEY, view, filter],
+    queryFn: () => ctx.rest(`/items?view=${view}&seen=true${FILTER_QUERY[filter] || ''}`),
     refetchInterval: POLL_MS
   })
   const done = res => {
@@ -189,10 +202,12 @@ function InboxPage({ ctx }) {
   const sections = data?.sections || {}
   const items = (data?.items || []).filter(i => section === 'all' || i.section === section)
   const scope = section === 'all' ? null : section
+  // With a filter on, each tab counts what the filter keeps there; without one, what is unread.
   const tab = id => {
-    if (id === 'all') return { id, label: data?.unread ? `All ${data.unread}` : 'All' }
-    const s = sections[id] || { label: SECTION_LABELS[id] || id, unread: 0 }
-    return { id, label: s.unread ? `${s.label} ${s.unread}` : s.label }
+    const n = id === 'all' ? (filtered ? data?.matching : data?.unread)
+      : (filtered ? sections[id]?.matching : sections[id]?.unread)
+    const label = id === 'all' ? 'All' : (sections[id]?.label || SECTION_LABELS[id] || id)
+    return { id, label: n ? `${label} ${n}` : label }
   }
   const unreadHere = items.filter(i => !i.read).length
   const readNotices = items.filter(i => i.type === 'notice' && i.read && !i.cleared).length
@@ -212,10 +227,12 @@ function InboxPage({ ctx }) {
 
   const bar = jsxs('div', { className: 'acl-inbox-bar', children: [
     jsx(SegmentedControl, { value: section, onChange: pick, options: SECTIONS.map(tab) }),
+    jsx(SegmentedControl, { value: filter, onChange: pickFilter, options: FILTERS }),
     jsx('span', { className: 'acl-inbox-bar-fill' }),
-    view === 'waiting' && jsx(Button, { size: 'sm', variant: 'ghost', disabled: bulk.isPending || !unreadHere,
+    // Bulk actions work on the whole section; under Errors they would reach notices the filter hides.
+    view === 'waiting' && filter !== 'errors' && jsx(Button, { size: 'sm', variant: 'ghost', disabled: bulk.isPending || !unreadHere,
       onClick: () => bulk.mutate({ action: 'read', section: scope }), children: 'Mark all read' }),
-    view === 'waiting' && jsx(Button, { size: 'sm', variant: 'ghost', disabled: bulk.isPending || !readNotices,
+    view === 'waiting' && filter !== 'errors' && jsx(Button, { size: 'sm', variant: 'ghost', disabled: bulk.isPending || !readNotices,
       title: 'Clear the notices already read. Questions are never cleared in bulk.',
       onClick: () => bulk.mutate({ action: 'clear', section: scope }), children: 'Clear read' })
   ] })
@@ -228,8 +245,11 @@ function InboxPage({ ctx }) {
   } else if (!data) {
     body = jsx(GlyphSpinner, { ariaLabel: 'Loading' })
   } else if (items.length === 0) {
-    body = jsx(EmptyState, { title: view === 'all' ? 'Nothing here yet' : 'Nothing waiting',
-      description: 'Questions, skill and memory proposals, cron failures, Kanban waits, alerts and custom notices show up here.' })
+    body = filtered
+      ? jsx(EmptyState, { title: filter === 'errors' ? 'No errors' : 'Nothing unread',
+        description: 'Nothing here matches the filter. Choose Everything to see the rest.' })
+      : jsx(EmptyState, { title: view === 'all' ? 'Nothing here yet' : 'Nothing waiting',
+        description: 'Questions, skill and memory proposals, cron failures, Kanban waits, alerts and custom notices show up here.' })
   } else {
     body = jsx('div', { className: 'acl-inbox-list', children: items.map(item =>
       jsx(Item, { item, busy: act.isPending, showSection: section === 'all', act: b => act.mutate(b) },

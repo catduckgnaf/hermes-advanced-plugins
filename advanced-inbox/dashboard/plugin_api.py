@@ -70,9 +70,10 @@ def settings() -> dict:
 
 
 @router.get("/items")
-def items(view: str = "waiting", seen: bool = False) -> dict:
-    """``seen=true`` is sent by the open page: it records that the owner reads the Inbox."""
-    return _hub().items(view=view, seen=seen)
+def items(view: str = "waiting", seen: bool = False, unread: bool = False, level: Optional[str] = None) -> dict:
+    """``seen=true`` is sent by the open page: it records that the owner reads the Inbox. ``unread`` and
+    ``level`` are the page filter (an unknown level is ignored)."""
+    return _hub().items(view=view, seen=seen, unread=unread, level=level)
 
 
 @router.post("/act")

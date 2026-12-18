@@ -63,6 +63,8 @@ def _cli_setup(parser: Any) -> None:
     ls = sub.add_parser("list", help="List notices (and Advanced Clarify questions)")
     ls.add_argument("--all", action="store_true")
     ls.add_argument("--json", action="store_true")
+    ls.add_argument("--unread", action="store_true", help="Only unread items and open questions")
+    ls.add_argument("--level", choices=core.LEVELS, help="Only notices at this level (e.g. error)")
 
 
 def _cli(args: Any) -> None:
@@ -76,7 +78,8 @@ def _cli(args: Any) -> None:
             sys.exit(2)
         sys.exit(0)
     from .hub import Hub
-    out = Hub().items(view="all" if args.all else "waiting")
+    out = Hub().items(view="all" if args.all else "waiting", unread=getattr(args, "unread", False),
+                      level=getattr(args, "level", None))
     if args.json:
         print(json.dumps(out, indent=1, default=str))
         return

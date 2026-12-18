@@ -164,11 +164,27 @@ class Hub:
             log.warning("Advanced Clarify questions unavailable: %s", exc)
             return {"items": [], "spooled": 0, "delivering": False, "telegram": True, "error": str(exc)}
 
-    def items(self, view: str = "waiting", seen: bool = False) -> dict:
+    @staticmethod
+    def matches(item: dict, unread: bool = False, level: Optional[str] = None) -> bool:
+        """The page filter. ``unread``: unread items and open questions. ``level``: notices at that level only
+        (questions have no level). Both together must both hold."""
+        if unread and item.get("read") and item.get("state") != "open":
+            return False
+        if level and (item.get("type") != "notice" or item.get("level") != level):
+            return False
+        return True
+
+    def items(self, view: str = "waiting", seen: bool = False, unread: bool = False,
+              level: Optional[str] = None) -> dict:
         """Newest first, open questions on top. ``waiting``: open and snoozed questions and notices not
         cleared; ``all``: everything kept. ``sections`` counts what waits, what is unread and what needs the
         owner per section; ``tasks`` are Kanban cards whose worker waits on an open question. ``seen`` records
-        that a Desktop window opened the Inbox (route ``auto`` then sends notices here)."""
+        that a Desktop window opened the Inbox (route ``auto`` then sends notices here).
+
+        ``unread`` and ``level`` filter the list (see ``matches``); each section then also counts
+        ``matching``, the items the filter keeps in this view. The other counts never change with the filter,
+        so the sidebar count and pop-ups mean the same thing whatever the page shows."""
+        level = level if level in core.LEVELS else None
         everything = view == "all"
         with core.Store(self.store_path) as st:
             if seen:
@@ -193,7 +209,15 @@ class Hub:
             c["needs_you"] += bool(i["needs_you"])
         for i in items:
             i["section_label"] = core.SECTIONS.get(i["section"], i["section"])
+        if unread or level:
+            items = [i for i in items if self.matches(i, unread, level)]
+        for c in sections.values():
+            c["matching"] = 0
+        for i in items:
+            sections.setdefault(i["section"], {"label": i["section"], "waiting": 0, "unread": 0, "needs_you": 0,
+                                               "matching": 0})["matching"] += 1
         return {"items": items, "sections": sections,
+                "filter": {"unread": bool(unread), "level": level}, "matching": len(items),
                 "unread": sum(c["unread"] for c in sections.values()),
                 "needs_you": sum(c["needs_you"] for c in sections.values()),
                 "tasks": sorted({i["task"] for i in waiting_q if i.get("task") and i.get("needs_you")}),

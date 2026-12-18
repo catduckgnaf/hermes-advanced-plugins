@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Filter** (#34): Everything, Unread (unread items and open questions) or Errors (`level: error` notices), combined with the selected section. Section counts follow the filter; the last choice is kept in `ctx.storage`. `GET /items` takes `unread` and `level`; `hermes advanced-inbox list` takes `--unread` and `--level`.
+
 ## 0.1.5
 
 - Keep Hermes' built-in Inbox shown by default. An explicit Hidden choice remains in `ctx.storage` across plugin updates.
