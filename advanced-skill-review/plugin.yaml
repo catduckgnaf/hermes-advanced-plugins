@@ -1,7 +1,7 @@
 name: advanced-skill-review
 label: Advanced Skill Review
 kind: standalone
-version: 1.5.9
+version: 1.5.10
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-skill-review
 image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/main/advanced-skill-review/assets/catalog-banner.png
@@ -11,10 +11,8 @@ description: >
   recommendation). A deterministic gateway scan, with no model calls, retires proposals the live skill
   already contains, duplicates, and changes identical to one the owner already decided, and marks ones
   that no longer apply. The owner gets one digest a day (Telegram and one Kanban card) and decides with
-  /skill-review; approve or reject is final. An optional review_first profile adds neutral explanations
-  in one held daily batch. On hosts that keep profile skills as managed copies of a git checkout
-  (skills_sync.py), an approved change is published to that repo as a PR and synced. Tools live in their
-  own advanced-skill-review toolset. No core patch.
+  /skill-review; approve or reject is final. An optional review_first profile adds a separate reviewer
+  recommendation, checks, and options before the owner decides. Tools live in their own advanced-skill-review toolset. No core patch.
 requires_hermes: ">=0.23.5"
 provides_tools:
   - skill_proposal_explain

@@ -196,11 +196,11 @@ def review_card(key: str, reviewer: str, title: str, body: str, *, board: Option
             if batches:
                 _comment_once(conn, batches[0].id, marker, f"{marker}\n\n{body}")
                 return batches[0].id
-            batch_body = (f"Explain every skill proposal added to this batch before completing the card. "
-                          f"For each proposal, inspect its diff and record a neutral explanation with "
-                          f"skill_proposal_explain: what it changes and why, and any factual conflict. Do NOT "
-                          f"recommend, approve, reject or revise anything; the owner decides. Complete this card "
-                          f"only after every proposal listed in its comments has a recorded review.")
+            batch_body = (f"Review every skill proposal added to this batch before completing the card. "
+                          f"For each proposal, inspect its diff and record why and what changes, plus a recommendation, "
+                          f"what to check, and any options with skill_proposal_explain. Do NOT approve or reject; "
+                          f"the owner decides. Complete this card only after every proposal listed in its comments "
+                          f"has a recorded review.")
             hold = hold or budget_hold(conn, batch_title, budget)
             batch_key = f"{CREATED_BY}:review:{reviewer}:batch:{uuid.uuid4().hex}"
             card_id = kb.create_task(conn, title=batch_title, body=batch_body, assignee=reviewer,

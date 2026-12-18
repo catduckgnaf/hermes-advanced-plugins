@@ -164,8 +164,8 @@ SCHEMA = {
     "description": (
         "Explain a skill proposal you just staged with skill_manage (skills.write_approval is on) in plain words, "
         "so its owner can decide without reading the diff. Call it once per pending_id, right after staging. "
-        "Say only what changes and why; never recommend approving, rejecting or revising. The owner decides "
-        "from a daily digest; do not ask for approval in chat."),
+        "Authors explain why and what changes; the configured reviewer may additionally record a recommendation, "
+        "what to check, and options. The owner decides; never approve or reject a proposal yourself."),
     "parameters": {
         "type": "object",
         "properties": {
@@ -174,8 +174,13 @@ SCHEMA = {
             "changes": {"type": "string",
                         "description": "1-2 short sentences in plain words: what behaves differently once applied"},
             "notes": {"type": "string",
-                      "description": "Optional, neutral: a factual conflict with the live skill or another pending "
-                                     "proposal. No verdict."},
+                      "description": "Optional neutral reviewer context or an author's factual note."},
+            "recommendation": {"type": "string", "description": "Reviewer only: the recommended change, verbatim."},
+            "what_to_check": {"type": "string", "description": "Reviewer only: what to verify in the revision."},
+            "options": {"type": "array", "items": {"type": "string"},
+                         "description": "Reviewer only: the available revision choices, verbatim."},
+            "addressed_review_points": {"type": "string",
+                                         "description": "Required when superseding a proposal with a reviewer recommendation: identify which points were addressed."},
             "supersedes": {"type": "string",
                            "description": "Only when revising a proposal sent back to you: the id it replaces"},
         },
@@ -202,11 +207,29 @@ def _explain(args: Any, **_: Any) -> str:
             raise ValueError("why and changes are both required")
         reviewer, caller = _reviewer(), _caller_profile()
         review = bool(reviewer and caller == reviewer)
+        review_fields = ("recommendation", "what_to_check", "options")
+        if not review and any(args.get(field) for field in review_fields):
+            raise ValueError("recommendation, what_to_check, and options are reviewer-only")
+        if args.get("options") is not None and (not isinstance(args["options"], list)
+                                                 or any(not isinstance(item, str) for item in args["options"])):
+            raise ValueError("options must be a list of strings")
+        addressed = _clean(args.get("addressed_review_points"), 600)
+        supersedes = str(args.get("supersedes") or "").strip()
+        if supersedes:
+            old_key = f"{rec['_profile']}:{supersedes}"
+            old_explanation = store.load_explanation(root, old_key)
+            old_review = store.recorded_review(old_explanation)
+            if old_review.get("reviewed_by") and not addressed:
+                raise ValueError("addressed_review_points is required when replacing a reviewed proposal")
         exp = {**text, "notes": _clean(args.get("notes"), 400), "pending_id": rec["id"], "profile": rec["_profile"],
                "recorded_at": int(time.time()), "recorded_at_ns": time.time_ns()}
+        if addressed:
+            exp["addressed_review_points"] = addressed
         if review:
-            exp["reviewed_by"] = reviewer
-            exp["content_hash"] = store.content_hash(rec)
+            exp.update({"reviewed_by": reviewer, "content_hash": store.content_hash(rec),
+                        "recommendation": _clean(args.get("recommendation"), 600),
+                        "what_to_check": _clean(args.get("what_to_check"), 600),
+                        "options": [_clean(item, 300) for item in args.get("options") or []]})
 
         def validate_submission(stored: dict) -> None:
             if stored.get("review"):
@@ -215,8 +238,8 @@ def _explain(args: Any, **_: Any) -> str:
         store.save_explanation(root, rec["_key"], exp, review=review, validate=validate_submission)
         note = _supersede(root, rec, str(args.get("supersedes") or "").strip())
         if reviewer and not review:
-            nxt = (f"Recorded for owner review in the daily digest. {reviewer} adds a neutral explanation in its "
-                   f"daily batch first.")
+            nxt = (f"Recorded for owner review in the daily digest. {reviewer} adds a separate recommendation and "
+                   f"revision guidance in its daily batch first.")
         elif review:
             nxt = ("Recorded. The owner decides from the daily digest; never approve or reject it yourself. "
                    "Complete your batch card once every proposal on it is explained.")
@@ -460,6 +483,13 @@ def _owner_revision(entries: dict, key: str) -> bool:
 
 
 def _review_brief(rec: dict, exp: Optional[dict]) -> str:
+    reviewer = str(_setting("review_first") or "").strip()
+    if reviewer:
+        return (f"Review this staged skill proposal for the owner's daily digest.\n\n{store.describe(rec, exp)}\n\n"
+                f"Inspect it with `/skills diff {rec['id']}` in profile {rec['_profile']} and compare it with the live "
+                f"skill. Then call skill_proposal_explain with pending_id {rec['id']}: preserve the author's proposal "
+                f"separately, and record your recommendation, what to check in a revision, and the available options "
+                f"verbatim. Do not approve, reject, retire or restage anything. The owner decides.")
     return (f"Explain this staged skill proposal for the owner's daily digest.\n\n{store.describe(rec, exp)}\n\n"
             f"Inspect it with `/skills diff {rec['id']}` in profile {rec['_profile']} and compare it with the live "
             f"skill. Then call skill_proposal_explain with pending_id {rec['id']}: in plain words what it changes and "
@@ -895,9 +925,26 @@ SEND_BACK = "Send back to improve"
 
 
 def _request_revision(root: Path, rec: dict, option: str, stale: bool = False) -> str:
-    """Send a proposal back to its owning profile: ``option`` is the owner's request, or for ``stale`` the reason
-    it no longer fits the live skill. It stays out of /skill-review until replaced (or for 7 days)."""
-    pid, desc = rec["id"], store.describe(rec, store.load_explanation(root, rec["_key"]))
+    """Send a proposal back to its owning profile using the review recommendation by default.
+
+    ``revise: <text>`` and command-supplied text are explicit owner overrides.
+    """
+    pid = rec["id"]
+    explanation = store.load_explanation(root, rec["_key"])
+    desc = store.describe(rec, explanation)
+    review = store.recorded_review(explanation)
+    recommendation, what_to_check, options = store._review_details(review)
+    owner_override = ""
+    if stale:
+        owner_pick = option
+    elif option == SEND_BACK:
+        owner_pick = recommendation or "Improve the proposal based on the reviewer’s feedback."
+    elif option.startswith("revise:"):
+        owner_override = option[len("revise:"):].strip()
+        owner_pick = owner_override or recommendation or "Improve the proposal based on the reviewer’s feedback."
+    else:
+        owner_override = option.strip()
+        owner_pick = owner_override
     if stale:
         body = (f"Skill proposal {pid} no longer applies to the live skill: {option}. The skill changed after it "
                 f"was staged.\n\n{desc}\n\nIf what it wanted is still missing from the live skill, stage one fresh "
@@ -906,17 +953,27 @@ def _request_revision(root: Path, rec: dict, option: str, stale: bool = False) -
                 f"and say so in one line: the owner sees {pid} in the daily digest and decides.")
         title = f"Update stale skill proposal: {store.skill_names(rec)}"
     else:
-        body = (f"The owner reviewed skill proposal {pid} and asked for this change: {option}\n\n{desc}\n\n"
-                f"Stage a revised proposal with skill_manage that does exactly that, then call "
-                f"skill_proposal_explain for the new id with supersedes={pid}; the original is then rejected "
-                f"automatically. Do not stage anything else for it.")
+        review_brief = []
+        if review:
+            review_brief.append(f"Reviewer recommendation (verbatim): {recommendation or '(none recorded)'}")
+            if what_to_check:
+                review_brief.append(f"What to check (verbatim): {what_to_check}")
+            if options:
+                review_brief.append("Reviewer options (verbatim): " + "; ".join(options))
+        if owner_override:
+            review_brief.append(f"Owner override (revise:): {owner_override}")
+        review_brief.append(f"Owner's pick: {owner_pick}")
+        body = (f"The owner reviewed skill proposal {pid}.\n\n" + "\n".join(review_brief) +
+                f"\n\n{desc}\n\nStage a revised proposal that addresses the review points above, then call "
+                f"skill_proposal_explain for the new id with supersedes={pid} and identify the review points "
+                f"addressed. The original is then rejected automatically. Do not stage anything else for it.")
         title = f"Revise skill proposal: {store.skill_names(rec)}"
     card = actions.revision_card(rec["_key"], rec["_profile"], title, body, board=_setting("board") or "default",
                                  hold=_batch_hold(), budget=max(0, _int("max_batches_per_day")))
     now = int(time.time())
     with store.locked_state(root) as state:
         ent = state["proposals"].setdefault(rec["_key"], {"first_seen": now, "home": rec["_home"]})
-        ent["revision"] = {"option": option, "card": card, "stale": stale, "at": now}
+        ent["revision"] = {"option": owner_pick, "owner_override": owner_override, "card": card, "stale": stale, "at": now}
         if stale:
             state.setdefault("skills", {}).setdefault(_skill_key(rec), {}).setdefault("rounds", []).append(
                 {"at": now, "card": card, "key": rec["_key"]})

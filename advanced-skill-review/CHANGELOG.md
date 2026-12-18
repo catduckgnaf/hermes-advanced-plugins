@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.10
+
+- Owner views and revision briefs again keep the proposal and reviewer's recommendation, checks, and options separate. Send back follows the review recommendation unless the owner supplies an explicit override; revised proposals must name the review points addressed.
+
 ## 1.5.9
 
 - The `skill_proposal_explain` result is neutral on every path: "Recorded for owner review in the daily digest." No instruction to keep the proposal out of chat or not to message anyone; the digest and the owner-only decision are unchanged.
