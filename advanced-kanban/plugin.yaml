@@ -1,7 +1,7 @@
 name: advanced-kanban
 label: Advanced Kanban
 kind: standalone
-version: 1.2.0
+version: 1.2.1
 author: Catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-kanban
 image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/main/advanced-kanban/assets/catalog-banner.png
@@ -9,7 +9,9 @@ description: >
   Waits schedule the current card in place; no WAIT or follow-up card is
   created by workers. The gateway checks CI, workflow runs, PR reviews,
   merges or time, comments with the outcome and instructions, then unblocks
-  the card. Chat callers create one scheduled continuation card.
+  the card. Chat callers create one scheduled continuation card. A card
+  that keeps ending unfinished on one model moves to the next model in an
+  escalation chain.
 requires_hermes: ">=0.23.5"
 provides_tools:
   - kanban_wait_then
@@ -17,3 +19,40 @@ hooks:
   - on_kanban_dispatch_tick
 provides_hooks:
   - on_kanban_dispatch_tick
+config_schema:
+  max_releases:
+    type: integer
+    label: Wait releases per card per day
+    description: Most wait releases one card gets in 24 hours before it stays blocked for a human. 0 turns the limit off. Fallback env HERMES_ADVANCED_KANBAN_MAX_RELEASES.
+    default: 4
+  rate_limit_streak:
+    type: integer
+    label: Rate-limited runs before backoff
+    description: Consecutive rate-limited runs before the card is parked for 1 to 6 hours. 0 turns backoff off. Fallback env HERMES_ADVANCED_KANBAN_RATE_LIMIT_STREAK.
+    default: 3
+  notices:
+    type: string
+    label: Advanced Inbox notices
+    description: auto posts to the Inbox only while a Desktop window reads it; inbox always; off never.
+    choices: [auto, inbox, "off"]
+    default: auto
+  model_escalation:
+    type: boolean
+    label: Switch model after repeated unfinished runs
+    description: When a card's runs keep ending without finishing on one model, the next attempt runs on the next untried model in the escalation chain. Fallback env HERMES_ADVANCED_KANBAN_MODEL_ESCALATION (0 turns it off).
+    default: true
+  escalation_threshold:
+    type: integer
+    label: Unfinished runs before switching model
+    description: Runs in a row on the same model that crashed, timed out, gave up, lost their worker, ran out of iterations or blocked capability/transient. needs_input and approval-gate blocks never count. 0 turns escalation off. Fallback env HERMES_ADVANCED_KANBAN_ESCALATION_THRESHOLD.
+    default: 2
+  escalation_chain:
+    type: list
+    label: Escalation chain
+    description: 'Routes to try in order, as [{"provider": "...", "model": "..."}]. Empty uses chains.kanban_escalation in the root model-fleet-policy.yaml, else the card profile''s fallback_providers. Fallback env HERMES_ADVANCED_KANBAN_ESCALATION_CHAIN (JSON or provider:model,provider:model).'
+    default: []
+  escalation_exclude_profiles:
+    type: list
+    label: Profiles never escalated
+    description: Assignee profiles whose cards keep their model, for example ["3dprinting"]. Fallback env HERMES_ADVANCED_KANBAN_ESCALATION_EXCLUDE (comma list).
+    default: []
