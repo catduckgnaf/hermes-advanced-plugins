@@ -105,6 +105,15 @@ def test_question_and_gate_blocks_end_the_streak(board, block):
     assert task.model_override is None and comments == []
 
 
+@pytest.mark.parametrize('kind', ['dependency', 'needs_input'])
+def test_a_streak_ending_block_wins_over_an_exhausted_iteration_budget(board, kind):
+    run(board, 'crashed')
+    run(board, 'blocked', 'Iteration budget exhausted (90/90)', block={'kind': kind, 'reason': 'waiting on t_parent'})
+    run(board, 'crashed')
+    task, comments = escalate(board)
+    assert task.model_override is None and comments == []
+
+
 def test_capability_transient_lost_worker_and_iteration_budget_count(board):
     run(board, 'blocked', 'tool missing', block={'kind': 'capability', 'reason': 'browser tool missing'})
     run(board, 'blocked', 'provider 502', block={'kind': 'transient', 'reason': 'provider 502'})

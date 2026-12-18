@@ -711,15 +711,19 @@ def _run_verdict(run: Any, events: list) -> Optional[str]:
         return None
     if any(e["kind"] == "worker_lost" for e in events):
         return "worker lost"
+    block = next((_payload(e["payload"]) for e in reversed(events) if e["kind"] in BLOCK_EVENTS), {})
+    kind = str(block.get("kind") or "").lower()
+    reason = f"{block.get('reason') or ''} {text}"
+    # A recorded block a different model cannot get past (a question, a dependency, a gate) ends the streak,
+    # even when the run also ran out of iterations on the way there.
+    if outcome == "blocked" and kind and (kind not in RETRYABLE_BLOCKS or GATE_RE.search(reason)):
+        return None
     if ITERATION_BUDGET in text.lower():
         return "iteration budget exhausted"
     if outcome in FAILED_OUTCOMES:
         return outcome
     if outcome == "blocked":
-        block = next((_payload(e["payload"]) for e in reversed(events) if e["kind"] in BLOCK_EVENTS), {})
-        kind = str(block.get("kind") or "").lower()
-        reason = f"{block.get('reason') or ''} {text}"
-        if kind in RETRYABLE_BLOCKS and not GATE_RE.search(reason):
+        if kind in RETRYABLE_BLOCKS:
             return f"blocked {kind}"
         return None
     if outcome in NEUTRAL_OUTCOMES:
