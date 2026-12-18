@@ -4,6 +4,7 @@
 
 - **Filter** (#34): Everything, Unread (unread items and open questions) or Errors (`level: error` notices), combined with the selected section. Section counts follow the filter; the last choice is kept in `ctx.storage`. `GET /items` takes `unread` and `level`; `hermes advanced-inbox list` takes `--unread` and `--level`.
 - **Show them here** (#36): successful Wait released notices (no action needed) stay hidden by default, as since 0.1.4. A link under the list now shows them for that page visit without changing `show_wait_released`; Mark all read then reaches them too. `GET /items` and `POST /bulk` take `wait_released`; `hermes advanced-inbox list` takes `--wait-released`. Timeouts, spent release budgets and errors always show.
+- **Fix actions** (#38): a Skills & memory, Cron or Kanban notice can carry up to four `{id, label, args}` actions (`notify --actions JSON`), shown as buttons. `POST /act` with `action: fix` runs one in the posting plugin's `inbox_fix` seam with the stored arguments (the client sends only the id). Done resolves the notice to success with a note; still working shows info until the plugin posts the outcome under the same key; a failure keeps it an error with the message and its buttons. `hermes advanced-inbox fix KEY ACTION_ID` does the same, and `list --json` shows each notice's actions. The store gains `actions` and `note` columns (added to an existing `inbox.db` on open).
 
 ## 0.1.5
 

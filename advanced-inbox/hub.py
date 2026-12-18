@@ -1,7 +1,9 @@
 """The Advanced Inbox hub: notices from this plugin's store and questions from Advanced Clarify, as one list.
 
 Everything the page does goes through here: ``items`` (what to show, by section, with counts), ``act`` (one
-item: answer, snooze, revise, clear, read, unread) and ``bulk`` (mark a section read, clear its read notices).
+item: answer, snooze, revise, clear, read, unread, or run one of a notice's fix actions) and ``bulk`` (mark a
+section read, clear its read notices). A fix runs in the plugin behind the notice's section, through its
+``inbox_fix`` seam, never here and never as a command.
 Questions are answered only through Advanced Clarify's seam (``inbox_questions`` / ``inbox_answer`` /
 ``inbox_mark``), which is the same code as a Telegram tap; without Clarify the Inbox shows notices only.
 """
@@ -70,15 +72,75 @@ def _in_profile() -> bool:
         return False
 
 
-def _clarify_enabled() -> bool:
+def enabled_plugins() -> list[str]:
+    """Names in the active profile's ``plugins.enabled`` (a list, or a mapping of name to on/off), in order.
+    Empty when the config cannot be read."""
     try:
         from hermes_cli.config import load_config_readonly
         enabled = ((load_config_readonly() or {}).get("plugins") or {}).get("enabled") or []
-        if isinstance(enabled, dict):
-            return bool(enabled.get(CLARIFY))
-        return CLARIFY in enabled
     except Exception:
-        return False
+        return []
+    if isinstance(enabled, dict):
+        return [str(k) for k, on in enabled.items() if on]
+    return [str(n) for n in enabled] if isinstance(enabled, (list, tuple)) else []
+
+
+def _clarify_enabled() -> bool:
+    return CLARIFY in enabled_plugins()
+
+
+class _PluginSettings:
+    """``ctx.get_config`` for a plugin copy this process loaded itself: the plugin's own
+    ``plugins.entries.<name>.settings`` in the active profile's config, read only."""
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def get_config(self, key: str, default: Any = None) -> Any:
+        try:
+            from hermes_cli.config import load_config_readonly
+            entry = (((load_config_readonly() or {}).get("plugins") or {}).get("entries") or {}).get(self.name) or {}
+            settings = entry.get("settings") if isinstance(entry, dict) else None
+            return settings.get(key, default) if isinstance(settings, dict) else default
+        except Exception:
+            return default
+
+
+def find_fixer(name: str) -> Optional[Any]:
+    """The plugin ``name`` with an Inbox fix seam (``INBOX_FIX`` and ``inbox_fix``), under the same rule as
+    Clarify: only when it is enabled in the active profile and installed in its ``plugins/``. The live module
+    when this process registered it, else a copy loaded from the package and bound to its settings with
+    ``inbox_bind``. None when it is not installed, not enabled or has no seam."""
+    if name not in core.FIX_PLUGINS.values() or name not in enabled_plugins():
+        return None
+    pdir = core.profile_home() / "plugins" / name
+    if not (pdir / "__init__.py").is_file():
+        return None
+    target = pdir.resolve()
+    for mod in list(sys.modules.values()):
+        try:
+            if getattr(mod, "INBOX_FIX", None) and Path(mod.__file__).resolve().parent == target \
+                    and mod.inbox_ready():
+                return mod
+        except Exception:
+            continue
+    alias = "advanced_inbox_fix_" + name.replace("-", "_")
+    with _lock:
+        mod = sys.modules.get(alias)
+        if mod is None:
+            spec = importlib.util.spec_from_file_location(alias, pdir / "__init__.py",
+                                                          submodule_search_locations=[str(pdir)])
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[alias] = mod
+            try:
+                spec.loader.exec_module(mod)
+                if getattr(mod, "INBOX_FIX", None):
+                    mod.inbox_bind(_PluginSettings(name))
+            except Exception as exc:
+                sys.modules.pop(alias, None)
+                log.warning("could not load %s for an Inbox fix: %s", name, exc)
+                return None
+    return mod if getattr(mod, "INBOX_FIX", None) and callable(getattr(mod, "inbox_fix", None)) else None
 
 
 def _clarify_dirs() -> list[Path]:
@@ -132,9 +194,11 @@ class Hub:
     """One request's view of the Inbox. ``clarify`` is the seam module (``find_clarify`` by default)."""
 
     def __init__(self, store_path: Optional[Path] = None, clarify: Optional[Callable[[], Any]] = None,
-                 broadcast: Optional[Callable[[], None]] = None, show_wait_released: Optional[bool] = None):
+                 broadcast: Optional[Callable[[], None]] = None, show_wait_released: Optional[bool] = None,
+                 fixer: Optional[Callable[[str], Any]] = None):
         self.store_path = store_path
         self.clarify = (clarify or find_clarify)()
+        self.fixer = fixer or find_fixer  # plugin name -> its seam module, looked up only when a fix runs
         self.broadcast = broadcast or _broadcast
         # The ``show_wait_released`` plugin setting, read once per request unless a caller passes it.
         self.show_wait_released = core.show_wait_released() if show_wait_released is None else show_wait_released
@@ -153,7 +217,11 @@ class Hub:
                 "text": row["text"] if row["text"] != row["title"] else "", "profile": row["profile"] or "",
                 "source": row["source"] or "", "task": row["task"] or "", "board": row["board"] or "",
                 "first_seen": row["first_seen"], "last_seen": row["last_seen"], "needs_you": False,
-                "read": row["read_at"] is not None, "cleared": row["cleared_at"] is not None}
+                "read": row["read_at"] is not None, "cleared": row["cleared_at"] is not None,
+                # The page gets an action's id and label only; its arguments stay in the store.
+                "actions": [{"id": a.get("id"), "label": a.get("label")} for a in core.load_actions(row.get("actions"))
+                            if isinstance(a, dict)],
+                "note": row.get("note") or ""}
 
     def _questions(self, everything: bool) -> dict:
         if self.clarify is None:
@@ -227,11 +295,15 @@ class Hub:
 
     # ------------------------------------------------------------------ acting
 
-    def act(self, key: str, action: str, count: Optional[int] = None, text: Optional[str] = None) -> dict:
-        """A notice: ``read``, ``unread`` or ``clear``. Anything else is a question for Advanced Clarify."""
+    def act(self, key: str, action: str, count: Optional[int] = None, text: Optional[str] = None,
+            fix: Optional[str] = None) -> dict:
+        """A notice: ``read``, ``unread``, ``clear`` or ``fix`` (one of its fix actions, by id). Anything else
+        is a question for Advanced Clarify."""
         with core.Store(self.store_path) as st:
             row = st.get(str(key or ""))
             if row is not None:
+                if action == "fix":
+                    return self._fix(st, row, str(fix or ""))
                 if action == "read":
                     ok, said = st.mark_read([row["key"]]) > 0, "Marked read."
                 elif action == "unread":
@@ -247,6 +319,39 @@ class Hub:
         if self.clarify is None:
             return {"ok": False, "message": "Already handled or expired."}
         return self.clarify.inbox_answer(key, action, count=count, text=text)
+
+    def _fix(self, st: "core.Store", row: dict, action_id: str) -> dict:
+        """Run one fix action through the plugin behind the notice. The client names only the action; its
+        arguments come from the stored notice, and the plugin checks them again. The seam answers
+        ``{ok, message, done}``: ``done`` resolves the notice (level success, no more actions); ``ok`` without
+        ``done`` means the plugin is still working and will post the outcome under the same key; not ``ok`` keeps
+        it an error with the message, and its actions, so it can be tried again. Never raises."""
+        found = next((a for a in core.load_actions(row.get("actions"))
+                      if isinstance(a, dict) and a.get("id") == action_id), None)
+        if row["cleared_at"] is not None or found is None:
+            return {"ok": False, "message": "That fix is no longer offered."}
+        plugin = core.FIX_PLUGINS.get(row["section"])
+        mod = self.fixer(plugin) if plugin else None
+        if mod is None:
+            return {"ok": False, "message": f"{plugin or 'The plugin'} is not enabled in this profile, so it cannot "
+                                            "run this fix here."}
+        try:
+            res = mod.inbox_fix(row["key"], action_id, dict(found.get("args") or {}))
+            res = res if isinstance(res, dict) else {"ok": False, "message": "The plugin gave no answer."}
+        except Exception as exc:
+            log.warning("fix %s on %s failed: %s", action_id, row["key"], exc)
+            res = {"ok": False, "message": f"{type(exc).__name__}: {exc}"}
+        ok, done = bool(res.get("ok")), bool(res.get("done"))
+        message = " ".join(str(res.get("message") or ("Done." if ok else "The fix failed.")).split())[:500]
+        now = st.get(row["key"]) or {}
+        if (now.get("count"), now.get("last_seen")) != (row["count"], row["last_seen"]):
+            pass  # the plugin already posted the outcome under this key (a fast background retry): it stands
+        elif ok:
+            st.fixed(row["key"], f"{found['label']}: {message}", "success" if done else "info", keep_actions=False)
+        else:
+            st.fixed(row["key"], f"{found['label']} failed: {message}", "error", keep_actions=True)
+        self.broadcast()
+        return {"ok": ok, "message": message, "item": self._notice(st.get(row["key"]))}
 
     def bulk(self, action: str, section: Optional[str] = None) -> dict:
         """``read``: mark everything waiting in ``section`` (or everywhere) read, questions included.

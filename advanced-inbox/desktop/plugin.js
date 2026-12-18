@@ -164,7 +164,13 @@ function Item({ item, act, busy, showSection }) {
             children: 'Send revision' })
         ] })
       ] }),
+      !question && item.note && jsx('div', { className: 'acl-item-status', children: item.note }),
       !question && !item.cleared && jsxs('div', { className: 'acl-actions', children: [
+        // Fix actions run in the plugin that posted the notice (POST /act, action fix); one click, one notice.
+        ...(item.actions || []).map((a, n) => jsx(Button, { key: `fix-${a.id}`, size: 'sm',
+          variant: n === 0 ? 'default' : 'outline', disabled: busy,
+          onClick: () => send('fix', { fix: a.id }), children: a.label })),
+        (item.actions || []).length > 0 && jsx('span', { className: 'acl-actions-sep', 'aria-hidden': true }),
         jsx(Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: () => send(item.read ? 'unread' : 'read'),
           children: item.read ? 'Mark unread' : 'Mark read' }),
         jsx(Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: () => send('clear'), children: 'Clear' })
