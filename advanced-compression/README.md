@@ -57,6 +57,15 @@ Keep `auxiliary.compression` as it is: it is the fallback. `--enable` (or `plugi
 
 Settings (all optional): `mode`; `hybrid_max_tokens` (1600); `hybrid_temperature` (0.2); `hybrid_min_sections` (2); `local_shape` (`flat` or `typed`, `full` mode); `local_reminder` (true); `notify` (`inbox` or `off`); `hybrid_detail` (`compact` or `rich`); `rules_fallback` (`last`, the default: when core's main-model retry also comes back with a reply that fails the checks, return the rules summary instead of core's deterministic fallback, which it beat 15/0; `true` does this on the first pass, skipping that retry; `false` never. A network, auth or quota failure is never replaced: core keeps the session unchanged); `required_headings`.
 
+Optional KEY RECORDS for `hybrid` (both off by default, both fail open). `embedding: true` asks an
+OpenAI-compatible embeddings endpoint which tool results and notes matter most for where the session stands now,
+and repeats those records whole at the end of the prompt: `embedding_url` (the `/v1` base), `embedding_model`,
+`embedding_timeout` (30 s), `embedding_top_k` (8). `rerank: true` (needs embedding) lets a `/rerank` endpoint
+(llama.cpp `--reranking`, Jina shape) pick the best `rerank_top_k` (8) from the embedder's shortlist of
+`max(embedding_top_k, 3 x rerank_top_k)`: `rerank_url`, `rerank_model`, `rerank_timeout` (30 s). If the embedder
+fails, the summary is written without KEY RECORDS; if the reranker fails, the embedder's order is used. Neither
+ever blocks a compaction, and each failure posts one Inbox notice per profile (repeats update it).
+
 ## Results
 
 Fifteen real first compactions captured from a live Hermes (the exact requests core built), plus six iterative updates; local model Ornith-35B-A3B Q4_K_M on four Intel Arc Pro B50s, thinking off; reference luna (`luna-latest`, reasoning medium, the cloud model these sessions use). Blind pairwise judging, A/B randomized, terra-latest as judge, asked which summary better preserves what the agent needs to continue and to flag fabricated claims.

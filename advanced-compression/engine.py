@@ -18,7 +18,7 @@ from typing import Any
 
 import agent.context_compressor as _core
 
-from . import notices, pipeline
+from . import evidence, notices, pipeline
 
 log = logging.getLogger("advanced-compression")
 PLUGIN = "advanced-compression"
@@ -85,46 +85,6 @@ def _record(home_dir: str, row: dict[str, Any]) -> None:
         pass
 
 
-def embedder(settings: dict[str, Any]):
-    """``evidence: embed`` -> a callable for the configured OpenAI-compatible embeddings endpoint (a local, keyless
-    server such as llama.cpp ``--embedding``); None when evidence is off or no URL is set."""
-    url = str(settings.get("embedding_url") or "").rstrip("/")
-    if settings.get("evidence") != "embed" or not url:
-        return None
-    import urllib.request
-    model = str(settings.get("embedding_model") or "embedding")
-    timeout = float(settings.get("embedding_timeout") or 30)
-
-    def call(texts: list[str]) -> list[list[float]]:
-        req = urllib.request.Request(f"{url}/embeddings", data=json.dumps({"model": model, "input": texts}).encode(),
-                                     headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            rows = json.load(resp)["data"]
-        return [r["embedding"] for r in sorted(rows, key=lambda r: r.get("index", 0))]
-    return call
-
-
-def reranker(settings: dict[str, Any]):
-    """Optional second stage for ``evidence: embed``: a ``/rerank`` endpoint (query + documents ->
-    ``results[{index, relevance_score}]``, the llama.cpp / Jina shape). None when ``rerank_url`` is unset."""
-    url = str(settings.get("rerank_url") or "").rstrip("/")
-    if settings.get("evidence") != "embed" or not url:
-        return None
-    import urllib.request
-    timeout = float(settings.get("embedding_timeout") or 30)
-
-    def call(query: str, docs: list[str]) -> list[float]:
-        req = urllib.request.Request(f"{url}/rerank", data=json.dumps({"query": query, "documents": docs}).encode(),
-                                     headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            rows = json.load(resp)["results"]
-        scores = [0.0] * len(docs)
-        for r in rows:
-            scores[int(r["index"])] = float(r.get("relevance_score", r.get("score", 0.0)))
-        return scores
-    return call
-
-
 _LLM: list[Any] = []
 
 
@@ -167,8 +127,12 @@ class AdvancedCompressor(_core.ContextCompressor):
 
     @staticmethod
     def _notify(settings: dict[str, Any], home: str, profile: str, kind: Any, attempts: list, seconds: float) -> None:
-        if kind and str(settings.get("notify", "inbox")).lower() == "inbox":
-            notices.post(home, profile, kind, notices.describe(kind, attempts, seconds))
+        if str(settings.get("notify", "inbox")).lower() != "inbox":
+            return
+        # The route notice, plus one per failed add-on (embedding, rerank): each kind has its own stable key,
+        # so a repeat updates that profile's notice instead of adding another.
+        for k in ([kind] if kind else []) + notices.addon_kinds(attempts):
+            notices.post(home, profile, k, notices.describe(k, attempts, seconds))
 
     def _call_summary_llm(self, messages, prompt_started_at, *args, **kwargs):  # noqa: D401 - core signature
         cfg = _load_config()
@@ -201,7 +165,7 @@ class AdvancedCompressor(_core.ContextCompressor):
         home, profile = _hermes_home(), os.environ.get("HERMES_PROFILE") or "default"
         try:
             out = pipeline.summarize(messages, call_local=call_local, call_core=call_core, settings=settings,
-                                     call_embed=embedder(settings), call_rerank=reranker(settings))
+                                     call_embed=evidence.embedder(settings), call_rerank=evidence.reranker(settings))
         except Exception as exc:
             attempts = getattr(exc, "advanced_compression_attempts", [])
             seconds = round(time.monotonic() - t0, 2)

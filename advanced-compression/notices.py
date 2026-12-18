@@ -9,6 +9,8 @@ Kinds:
 * ``fell-through`` - the local route failed or was rejected; core's ``auxiliary.compression`` route wrote it.
 * ``rejected`` - core's reply failed the checks too; core retries on the main model, then its fallback.
 * ``rules-fallback`` - the rules summary was used because every model reply was rejected.
+* ``embedding-failed`` - the embedder failed; the summary was written without KEY RECORDS.
+* ``rerank-failed`` - the reranker failed; the embedder's own order was used.
 """
 from __future__ import annotations
 
@@ -23,8 +25,17 @@ TITLES = {
     "fell-through": "Compaction used the fallback route",
     "rejected": "Compaction summary rejected",
     "rules-fallback": "Compaction used the rules summary",
+    "embedding-failed": "Compaction ran without the embedder",
+    "rerank-failed": "Compaction ran without the reranker",
 }
-LEVELS = {"fell-through": "info", "rejected": "warning", "rules-fallback": "warning"}
+LEVELS = {"fell-through": "info", "rejected": "warning", "rules-fallback": "warning",
+          "embedding-failed": "info", "rerank-failed": "info"}
+_ADDON_KINDS = (("embedding_error", "embedding-failed"), ("rerank_error", "rerank-failed"))
+
+
+def addon_kinds(attempts: list[dict[str, Any]]) -> list[str]:
+    """Notice kinds for optional add-ons that failed open during this compaction."""
+    return [kind for key, kind in _ADDON_KINDS if any(a.get(key) for a in attempts)]
 
 
 def kind_of(route: Optional[str], attempts: list[dict[str, Any]], error: bool) -> Optional[str]:
@@ -42,7 +53,9 @@ def describe(kind: str, attempts: list[dict[str, Any]], seconds: float) -> str:
                       for a in attempts)
     tail = {"fell-through": "The local model's answer was not used; core's compression route wrote the summary.",
             "rejected": "Hermes did not keep this summary. It retries on the main model, then uses its fallback.",
-            "rules-fallback": "Every model reply failed the checks, so the rules-built summary was kept."}[kind]
+            "rules-fallback": "Every model reply failed the checks, so the rules-built summary was kept.",
+            "embedding-failed": "The embedder did not answer, so the summary was written without KEY RECORDS.",
+            "rerank-failed": "The reranker did not answer, so the embedder's order picked the KEY RECORDS."}[kind]
     return f"{tail} Steps: {steps}. Total {seconds:.1f} s."
 
 

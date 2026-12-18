@@ -241,6 +241,79 @@ def test_rerank_reorders_the_shortlist_and_fails_open(ac, request_messages):
     assert len(ac.evidence.select(req, flat, k=1, rerank=down)) == 1
 
 
+def test_embedding_and_rerank_switches_are_off_by_default(ac):
+    url = {"embedding_url": "http://127.0.0.1:9/v1", "rerank_url": "http://127.0.0.1:9"}
+    assert ac.evidence.embedder(url) is None and ac.evidence.reranker(url) is None
+    assert ac.evidence.embedder({**url, "embedding": True}) is not None
+    assert ac.evidence.reranker({**url, "rerank": True}) is None  # rerank needs embedding
+    assert ac.evidence.reranker({**url, "embedding": "on", "rerank": "true"}) is not None
+    assert ac.evidence.embedder({**url, "evidence": "embed"}) is not None  # older spelling still works
+    assert ac.evidence.embedder({"embedding": True}) is None  # on but no endpoint: off
+    assert ac.evidence.top_k({"embedding": True}) == (8, 8)
+    assert ac.evidence.top_k({"embedding": True, "embedding_top_k": 20, "rerank": True, "rerank_top_k": 4}) == (4, 20)
+    assert ac.evidence.top_k({"embedding": True, "rerank": True, "rerank_top_k": 12}) == (12, 36)
+
+
+def test_rerank_keeps_top_k_from_the_shortlist(ac, request_messages):
+    req = ac.request.parse(request_messages)
+    seen = []
+    flat = lambda texts: [[0.0, 1.0] for _ in texts]
+
+    def rerank(q, docs):
+        seen.append(len(docs))
+        return [1.0 if "12 passed" in d else 0.0 for d in docs]
+    picked = ac.evidence.select(req, flat, k=1, shortlist=2, rerank=rerank)
+    assert seen == [2] and len(picked) == 1
+
+
+def test_embedding_and_rerank_fail_open_with_errors_reported(ac, request_messages):
+    req = ac.request.parse(request_messages)
+    errors = {}
+
+    def broken(texts):
+        raise TimeoutError("timed out")
+    assert ac.evidence.select(req, broken, errors=errors) == [] and "TimeoutError" in errors["embedding"]
+    errors = {}
+    short = lambda texts: [[1.0, 0.0]]  # wrong vector count is a failure, not a crash
+    assert ac.evidence.select(req, short, errors=errors) == [] and "vectors" in errors["embedding"]
+    errors = {}
+    flat = lambda texts: [[0.0, 1.0] for _ in texts]
+    def down(q, docs):
+        raise OSError("down")
+    picked = ac.evidence.select(req, flat, k=1, rerank=down, errors=errors)
+    assert len(picked) == 1 and "OSError" in errors["rerank"] and "embedding" not in errors
+
+
+def test_pipeline_records_addon_failures_for_one_notice_each(ac, request_messages):
+    def broken(texts):
+        raise OSError("embedder down")
+    out = ac.pipeline.summarize(request_messages, call_local=local_ok(), call_core=core_returning(GOOD_SUMMARY),
+                                settings={"embedding": True}, call_embed=broken)
+    assert out.route == "hybrid"
+    ev = out.attempts[0]
+    assert ev["route"] == "evidence" and not ev["ok"] and "embedder down" in ev["embedding_error"]
+    assert ac.notices.addon_kinds(out.attempts) == ["embedding-failed"]
+    assert ac.notices.kind_of(out.route, out.attempts, False) is None  # the summary itself went the normal way
+
+    flat = lambda texts: [[0.0, 1.0] for _ in texts]
+
+    def down(q, docs):
+        raise OSError("reranker down")
+    out = ac.pipeline.summarize(request_messages, call_local=local_ok(), call_core=core_returning(GOOD_SUMMARY),
+                                settings={"embedding": True, "rerank": True}, call_embed=flat, call_rerank=down)
+    assert out.route == "hybrid" and out.attempts[0]["ok"] and not out.attempts[0]["reranked"]
+    assert ac.notices.addon_kinds(out.attempts) == ["rerank-failed"]
+    assert "Compaction ran without the reranker" == ac.notices.TITLES["rerank-failed"]
+    assert "embedder's order" in ac.notices.describe("rerank-failed", out.attempts, 1.0)
+
+
+def test_embedding_off_never_calls_the_embedder(ac, request_messages):
+    calls = []
+    out = ac.pipeline.summarize(request_messages, call_local=local_ok(), call_core=core_returning(GOOD_SUMMARY),
+                                call_embed=lambda texts: calls.append(texts) or [[1.0]] * len(texts))
+    assert out.route == "hybrid" and calls == [] and all(a["route"] != "evidence" for a in out.attempts)
+
+
 def test_a_retried_patch_on_the_same_file_counts_as_the_fix(ac):
     import json as _json
     from support import call, typed_request
