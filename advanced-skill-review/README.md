@@ -11,11 +11,11 @@ Simple on purpose: one tool, two hooks, one command, and an optional publisher. 
 1. **One prompt a day.** You get a single daily digest (Telegram, plus one blocked Kanban card) listing every proposal waiting for you, across profiles. Nothing is sent per proposal, and nothing else is sent during the day: failed approvals and published changes are listed in the next digest.
 2. **Your decision is final.** Once you approve or reject a proposal, it is closed for good: never re-proposed, revised, re-reviewed or re-asked, even if it later stops applying. A new proposal with the same content (whitespace ignored) is closed automatically against your decision; a materially different proposal for the same skill reaches you normally.
 3. **No model in the routine path.** Discovery, dedupe, the staleness and rebase checks, batching, the digest and recording decisions are plain code. A model runs only where you put it: the optional `review_first` batch (at most once a day), and revisions you ask for (or, with `revise_stale` on, a capped number for proposals that no longer apply).
-4. **No model verdicts.** Explanations say what a proposal changes and why, and may note a factual conflict neutrally. No model recommends approve, reject or revise, and no model rejects a queued proposal.
+4. **Reviewer feedback stays separate.** With `review_first`, the reviewer records the author's proposal separately from a recommendation, what to check, and any options. `/skill-review` and `/skill-review list` show both parts. Send back follows the reviewer recommendation by default; `/skill-review revise <id> <text>` records the owner's override.
 
 ## How it works
 
-1. **The agent explains.** When `skill_manage` returns a staged result, a `transform_tool_result` hook adds one `next_step` line asking the agent to call `skill_proposal_explain` with why and what changes (and optional neutral `notes`). This rides on the tool result of the agent that just staged the change, so it costs no extra model run.
+1. **The agent explains.** When `skill_manage` returns a staged result, a `transform_tool_result` hook adds one `next_step` line asking the author to call `skill_proposal_explain` with why and what changes. If `review_first` is enabled, the configured reviewer records a separate recommendation, what to check, and options on the review batch.
 2. **The gateway keeps the books (deterministic).** On Kanban dispatcher ticks (at most once a minute) the gateway scans `pending/skills/` (the gateway profile, or every profile with `all_profiles: true`). For each proposal it:
    - retires it (rejects it through the normal path, with the reason) when the live skill already contains it, when it is identical to another pending proposal, or when it is identical to a change you already decided;
    - checks it against the live skill with the same fuzzy matcher approve uses, so whitespace or indentation drift is not a conflict. A proposal that no longer applies is marked and shown to you as such ("approving it will fail"); it is only sent back to its profile when `revise_stale` is on, at most `max_revision_rounds` revision cards per skill per week;
@@ -49,8 +49,8 @@ Enable it in every profile whose agents or Kanban workers stage skills and in th
 
 - `/skill-review`: walk all waiting proposals, one question each (Approve, Reject, Skip for now).
 - `/skill-review <id>`: just that one (`<id>` or `<profile>:<id>`).
-- `/skill-review list`: read-only list with the explanations. Surfaces that cannot ask a question get this list.
-- `/skill-review revise <id> <what to change>`: send it back to its profile with your words.
+- `/skill-review list`: read-only list with the author proposal and, when available, a separate reviewer recommendation, checks and options.
+- `/skill-review revise <id> <what to change>`: send it back with your override; the revision brief still includes the reviewer recommendation and options.
 - `/skill-review retry <id>`: apply a failed approval again.
 - `/skill-review approve all [profile] [--yes]` and `/skill-review reject all [profile] [--yes]`: decide every pending proposal (or one profile's) at once. They ask once with the count; `--yes` skips that only locally. Approval applies oldest first, skipping superseded or busy proposals and continuing past failures. Related batch cards close when nothing on them is pending.
 - From a messaging chat, every form needs the sender in `owner_ids`; the local CLI, TUI and Desktop need no id.

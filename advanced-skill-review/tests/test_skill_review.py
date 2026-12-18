@@ -236,7 +236,7 @@ def test_review_first_goes_to_reviewer_before_owner(plugin, hermes, monkeypatch,
     hook = plugin.ctx.hooks["transform_tool_result"]
     assert "also explains it" in json.loads(hook(tool_name="skill_manage", result=result))["next_step"]
     plugin.ctx.profile_name = "coding"
-    assert "neutral explanation" in explain(plugin, pid)["next"]
+    assert "separate recommendation and revision guidance" in explain(plugin, pid)["next"]
     plugin.scan()
     ent = _entry(plugin, root, f"coding:{pid}")
     assert ent.get("review_card") and not ent.get("card") and not sent  # owner not told yet
@@ -248,15 +248,43 @@ def test_review_first_goes_to_reviewer_before_owner(plugin, hermes, monkeypatch,
     finally:
         conn.close()
     assert rc.assignee == "default" and rc.status == "ready"
-    assert any("do NOT recommend" in comment.body for comment in review_comments)
+    assert any("record your recommendation, what to check in a revision, and the available options" in comment.body
+               for comment in review_comments)
+    assert not any("do NOT recommend" in comment.body for comment in review_comments)
     assert f"coding:{pid}" in plugin._held(root)  # out of /skill-review until explained
     plugin.ctx.profile_name = "default"
-    assert explain(plugin, pid, why="Adds a port check the skill lacks.")["ok"]
+    assert explain(plugin, pid, why="The skill lacks port-state coverage.",
+                   changes="Add an explicit port-state check.",
+                   recommendation="Add a port-state check",
+                   what_to_check="Verify the check covers disconnected ports.",
+                   options=["Add the check", "Keep current behavior"])["ok"]
     plugin.ctx.profile_name = "coding"
     assert not explain(plugin, pid)["ok"]  # the reviewer's explanation stands
     plugin.scan()
     assert not sent and f"coding:{pid}" not in plugin._held(root)
-    assert "Adds a port check" in plugin.ctx.commands["skill-review"]("list")
+    text = plugin.ctx.commands["skill-review"]("list")
+    assert "Reviewer default recommends" in text
+    assert "Add a port-state check" in text
+    assert "Verify the check covers disconnected ports." in text
+    assert "Add the check" in text and "Keep current behavior" in text
+
+
+def test_revision_explanation_requires_identifying_addressed_review_points(plugin, hermes, monkeypatch):
+    root, prof = hermes
+    plugin.ctx.settings.update(review_first="default", all_profiles=True)
+    original, _ = stage(monkeypatch, prof, "reviewed-original")
+    original_rec = plugin.store.find(root, original, profile="coding", all_profiles=True)
+    plugin.store.save_explanation(root, original_rec["_key"], {
+        "reviewed_by": "default", "recommendation": "revise", "what_to_check": "Check the boundary",
+        "options": ["Add boundary test"],
+    }, review=True)
+    revised, _ = stage(monkeypatch, prof, "reviewed-revision")
+    plugin.ctx.profile_name = "coding"
+    assert not explain(plugin, revised, supersedes=original)["ok"]
+    result = explain(plugin, revised, supersedes=original, addressed_review_points="Added the boundary test")
+    assert result["ok"]
+    saved = plugin.store.load_explanation(root, f"coding:{revised}")
+    assert saved["author"]["addressed_review_points"] == "Added the boundary test"
 
 
 def test_review_first_batches_proposals_until_card_is_done(plugin, hermes, monkeypatch):
@@ -464,9 +492,10 @@ def test_author_explanation_survives_review_and_both_views(plugin, hermes):
     assert loaded["author"]["why"] == "author why"
     assert loaded["review"]["why"] == "review why"
     for output in (plugin.store.describe(rec, loaded), plugin.store.card(rec, loaded)):
-        assert "coding" in output and "author change" in output and "Verify the boundary" in output
-        # stored 1.5.1 verdicts and options are never shown to the owner
-        assert "recommend" not in output.lower() and "Add a boundary test" not in output
+        assert "Proposed by coding" in output and "Reviewer default recommends" in output
+        assert "author change" in output and "Verify the boundary" in output
+        assert "owner check" in output
+        assert "Add a boundary test" in output
 
 
 def test_revision_brief_carries_the_owner_words_only(plugin, hermes):
@@ -474,8 +503,9 @@ def test_revision_brief_carries_the_owner_words_only(plugin, hermes):
     rec = {"_key": "coding:revision", "_profile": "coding", "id": "revision", "action": "edit",
            "summary": "summary", "created_at": time.time(), "origin": "foreground", "skills": ["demo"], "_home": str(hermes[1])}
     plugin.store.save_explanation(root, rec["_key"], {"why": "review", "changes": "review", "needed": "Check all boundaries",
-        "options": ["Add boundary tests"], "recommendation": "option_1", "reviewed_by": "default"}, review=True)
-    plugin._request_revision(root, rec, "Keep step 2")
+        "what_to_check": "Run the boundary tests", "options": ["Add boundary tests", "Add a guard"],
+        "recommendation": "option_1", "reviewed_by": "default"}, review=True)
+    plugin._request_revision(root, rec, "Send back to improve")
     entry = _entry(plugin, root, rec["_key"])
     from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
     conn = kbc.connect(board="default")
@@ -483,8 +513,23 @@ def test_revision_brief_carries_the_owner_words_only(plugin, hermes):
         brief = "\n".join(comment.body for comment in kb.list_comments(conn, entry["revision"]["card"]))
     finally:
         conn.close()
-    assert "Proposal: coding:revision" in brief and "asked for this change: Keep step 2" in brief
-    assert "Add boundary tests" not in brief and "recommend" not in brief.lower()
+    assert "Reviewer recommendation (verbatim): Add boundary tests" in brief
+    assert "Reviewer options (verbatim): Add boundary tests; Add a guard" in brief
+    assert "Owner's pick: Add boundary tests" in brief
+    rec2 = {**rec, "_key": "coding:revision-override", "id": "revision-override"}
+    plugin.store.save_explanation(root, rec2["_key"], {"why": "review", "changes": "review", "needed": "Check all boundaries",
+        "what_to_check": "Run the boundary tests", "options": ["Add boundary tests", "Add a guard"],
+        "recommendation": "option_1", "reviewed_by": "default"}, review=True)
+    plugin._request_revision(root, rec2, "revise: Keep step 2")
+    entry = _entry(plugin, root, rec2["_key"])
+    conn = kbc.connect(board="default")
+    try:
+        override = "\\n".join(comment.body for comment in kb.list_comments(conn, entry["revision"]["card"]))
+    finally:
+        conn.close()
+    assert "Owner override (revise:): Keep step 2" in override
+    assert "Reviewer recommendation (verbatim): Add boundary tests" in override
+    assert entry["revision"]["owner_override"] == "Keep step 2"
 
 
 def test_concurrent_review_validation_and_save_are_one_transaction(plugin, hermes):

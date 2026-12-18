@@ -61,7 +61,7 @@ def test_defaults_keep_the_model_out_and_the_owner_asked_once_a_day(plugin):
     assert d["batch_open_hour"] == 3 and d["max_batches_per_day"] == 1
     assert "evaluate_first" not in d and "telegram_via" not in d
     props = plugin.SCHEMA["parameters"]["properties"]
-    assert "recommendation" not in props and "options" not in props
+    assert "recommendation" in props and "options" in props
 
 
 def test_one_digest_a_day_covering_every_profile(plugin, hermes, monkeypatch, sent):
