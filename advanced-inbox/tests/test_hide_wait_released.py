@@ -52,7 +52,7 @@ def test_a_successful_wait_release_is_hidden_by_default(env):
     for view in ("waiting", "all"):
         out = hub().items(view=view)
         assert out["items"] == [] and out["unread"] == 0
-        assert out["sections"]["kanban"] == {"label": "Kanban", "waiting": 0, "unread": 0, "needs_you": 0}
+        assert out["sections"]["kanban"] == {"label": "Kanban", "waiting": 0, "unread": 0, "needs_you": 0, "matching": 0}
     assert hub().items()["hidden_wait_released"] == 1
 
 
