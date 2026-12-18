@@ -829,12 +829,12 @@ def _tell_owner(root: Path, text: str, level: str = "warning") -> None:
             state.setdefault("notices", []).append(text[:300])
 
 
-def _notice(root: Path, text: str, *, level: str = "info", key: str = "") -> bool:
+def _notice(root: Path, text: str, *, level: str = "info", key: str = "", actions: Optional[list] = None) -> bool:
     """Post ``text`` to the Advanced Inbox under ``notices``. True when the digest should still carry
     it (routed to Telegram, or Advanced Clarify is not installed). Never raises."""
     try:
         return bool(asker.notify(root, text.split("\n", 1)[0][:120], text[:2000], level=level, key=key,
-                                 route=str(_setting("notices"))))
+                                 route=str(_setting("notices")), actions=actions))
     except Exception as exc:
         log.warning("inbox notice failed: %s", exc)
         return True
@@ -847,9 +847,16 @@ def _approve_failed(root: Path, rec: dict, out: str) -> None:
         ent = state["proposals"].setdefault(rec["_key"], {"first_seen": int(time.time()), "home": rec["_home"]})
         ent["apply_failure"] = {"reason": out[:1000], "at": int(time.time()), "content_hash": store.content_hash(rec)}
     store.log_event(root, key=rec["_key"], notice="approve failed", detail=out[:300])
+    fix_args = {"id": rec["id"], "profile": rec["_profile"]}
     _notice(root, f"Approve failed: {store.skill_names(rec)} ({rec['_profile']}, {rec['id']}). "
             f"{' '.join(out.split())[:300]} Retry with /skill-review retry {rec['id']}.", level="error",
-            key=f"skill-review:failed:{rec['_profile']}:{rec['id']}")
+            key=_failed_key(rec), actions=[{"id": "retry", "label": "Retry", "args": fix_args},
+                                           {"id": "reject", "label": "Reject proposal", "args": fix_args}])
+
+
+def _failed_key(rec: dict) -> str:
+    """The one Inbox notice per failed approval; a retry's outcome is posted under the same key."""
+    return f"skill-review:failed:{rec['_profile']}:{rec['id']}"
 
 
 def _record_decision(state: dict, rec: dict, action: str, by: str, now: float) -> None:
@@ -872,7 +879,7 @@ def _approve_in_background(root: Path, rec: dict) -> str:
         if now - (ent.get("applying") or 0) < APPLYING_TTL:  # another request already claimed it
             return f"{rec['id']}: already applying in the background."
         ent["applying"] = now
-        ent.pop("apply_failure", None)
+        retried = ent.pop("apply_failure", None) is not None
         _record_decision(state, rec, "approve", "owner", now)
 
     def run() -> None:
@@ -884,6 +891,9 @@ def _approve_in_background(root: Path, rec: dict) -> str:
             try:
                 if not ok:
                     _approve_failed(root, rec, out)
+                elif retried:  # the failure notice in the Inbox resolves under its own key
+                    _notice(root, f"Approved on retry: {store.skill_names(rec)} ({rec['_profile']}, {rec['id']}).",
+                            level="success", key=_failed_key(rec))
             except Exception as exc:
                 log.warning("could not record failed approve of %s: %s", rec["_key"], exc)
             finally:
@@ -1176,6 +1186,53 @@ def _command(raw_args: str = "", source: Any = None, **_: Any) -> str:
             ok, out = _decide(root, rec, "reject")
             report.append(f"{rec['id']}: rejected." if ok else f"{rec['id']}: reject failed: {out[:400]}")
     return "\n".join(report) + later
+
+
+# --------------------------------------------------------------------------- Advanced Inbox fix seam
+
+INBOX_FIX = 1  # Advanced Inbox runs a failure notice's fix actions through ``inbox_fix`` (one click, one notice)
+
+
+def inbox_ready() -> bool:
+    """Whether this copy is registered (or bound) and so knows its settings."""
+    return _ctx is not None
+
+
+def inbox_bind(ctx: Any) -> None:
+    """Settings for a copy Advanced Inbox loaded itself (``ctx.get_config`` only). A registered copy keeps
+    its own context."""
+    global _ctx
+    if _ctx is None:
+        _ctx = ctx
+
+
+def inbox_fix(notice_key: str, action_id: str, args: dict) -> dict:
+    """Run one fix action from an Advanced Inbox notice: ``retry`` (``/skill-review retry <id>``) or ``reject``
+    a failed approval. ``args`` are the ones this plugin attached to the notice; they are checked again here
+    against the notice key and the proposal's recorded failure. Returns ``{ok, message, done}``; a retry is
+    not done yet (it applies in the background and posts its outcome under the same key). Never raises."""
+    try:
+        pid, profile = str((args or {}).get("id") or ""), str((args or {}).get("profile") or "")
+        if not pid or not profile or notice_key != f"skill-review:failed:{profile}:{pid}":
+            return {"ok": False, "message": "This notice does not match a failed approval."}
+        root = store.root_home()
+        rec = store.find(root, f"{profile}:{pid}", profile=profile)
+        if rec is None:
+            return {"ok": True, "done": True, "message": f"{pid} is no longer pending; nothing to do."}
+        with store.locked_state(root) as state:
+            failed = bool((state["proposals"].get(rec["_key"]) or {}).get("apply_failure"))
+        if action_id == "retry":
+            if not failed:
+                return {"ok": False, "message": f"{pid} has no failed approval to retry."}
+            said = _approve_in_background(root, rec)
+            return {"ok": "approved" in said, "done": False, "message": said}
+        if action_id == "reject":
+            ok, out = _decide(root, rec, "reject")
+            return {"ok": ok, "done": ok, "message": f"{pid}: rejected." if ok else f"Reject failed: {out[:300]}"}
+        return {"ok": False, "message": f"Unknown fix {action_id!r}."}
+    except Exception as exc:
+        log.warning("inbox fix %s on %s failed: %s", action_id, notice_key, exc)
+        return {"ok": False, "message": f"{type(exc).__name__}: {exc}"}
 
 
 def register(ctx: Any) -> None:

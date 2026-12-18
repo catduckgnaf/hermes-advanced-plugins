@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.0
+
+- **Fix from the Inbox** (Advanced Inbox #38). A failed approval's Advanced Inbox notice now carries two fix actions, **Retry** (the same as `/skill-review retry <id>`) and **Reject proposal**. The Inbox runs them through this plugin's new `inbox_fix` seam, which checks the notice key and the recorded failure again. A retry that then applies posts "Approved on retry" under the same notice key, so the error resolves in place. Notices sent to an older Advanced Inbox without `--actions` still arrive, just without the buttons.
+
 ## 1.5.10
 
 - Owner views and revision briefs again keep the proposal and reviewer's recommendation, checks, and options separate. Send back follows the review recommendation unless the owner supplies an explicit override; revised proposals must name the review points addressed.

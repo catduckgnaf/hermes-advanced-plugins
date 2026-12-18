@@ -44,12 +44,15 @@ def add_notify_arguments(n: argparse.ArgumentParser) -> None:
     n.add_argument("--card", dest="task", help="Kanban card the notice is about")
     n.add_argument("--board")
     n.add_argument("--profile", help="Profile the news is about (default HERMES_PROFILE)")
+    n.add_argument("--actions", help='Fix actions as JSON: [{"id": "retry", "label": "Retry", "args": {...}}] '
+                   "(skill-review, cron and kanban notices only; run by that plugin, never a command)")
     n.add_argument("text", nargs="?", default="")
 
 
 def notice_event(args: argparse.Namespace) -> dict:
     return {"key": args.key, "title": args.title, "text": args.text, "section": args.section,
             "level": args.level, "task": args.task, "board": args.board, "source": "notice",
+            "actions": getattr(args, "actions", None),
             "profile": args.profile or os.environ.get("HERMES_PROFILE") or "default"}
 
 
