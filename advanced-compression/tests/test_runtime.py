@@ -154,7 +154,7 @@ def test_status_reads_ledger_and_sources(rt, homes):
     assert st["settings"]["hybrid_detail"] == {"value": "compact", "source": "default"}
     assert st["compression"]["threshold_percent"]["source"] == "profile"
     assert st["compression"]["summary_target_ratio"]["source"] == "default"
-    assert [r["ts"] for r in st["recent"]] == [5, 6, 7, 99]  # last 5 lines, the bad one skipped
+    assert [r["ts"] for r in st["recent"]] == [4, 5, 6, 7, 99]  # last 5 valid entries, the bad line skipped
     text = rt.command("status")
     assert "mode = \"hybrid\"  [profile]" in text and "error=SummaryRejected" in text
     assert json.loads(rt.tool({"action": "status"}))["recent"][-1]["error"] == "SummaryRejected"
@@ -281,3 +281,24 @@ def test_yaml_boolean_spellings_of_choices_are_accepted(rt, homes):
     assert rt.status()["problems"] == []
     rt.set_settings("mode=rules")
     assert rt.set_settings("notify=inbox")["changed"] == {"notify": [False, "inbox"]}
+
+
+def test_failed_config_read_preserves_live_settings(homes, ac, monkeypatch):
+    import advanced_compression.engine as engine
+    eng = engine.AdvancedCompressor.from_config()
+    eng.update_model(model="cloud-model", context_length=1_000_000, provider="p")
+    assert eng.protect_last_n == 20
+    monkeypatch.setattr(engine, "_load_config_strict", lambda: None)
+    eng.should_compress_info(prompt_tokens=0)
+    assert eng.protect_last_n == 20
+    assert eng._config_threshold_percent == pytest.approx(0.5)
+
+
+def test_status_reports_merged_core_compression_source(rt, homes, monkeypatch):
+    import advanced_compression.engine as engine
+    merged = {**PROFILE_CFG, "compression": {**PROFILE_CFG["compression"], "target_ratio": 0.35}}
+    monkeypatch.setattr(engine, "_load_config", lambda: merged)
+    st = rt.status()
+    assert st["compression"]["threshold_percent"]["source"] == "profile"
+    assert st["compression"]["summary_target_ratio"] == {"value": 0.35, "source": "config"}
+    assert st["compression"]["proactive_prune_tokens"]["source"] == "default"

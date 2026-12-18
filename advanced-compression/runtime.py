@@ -186,18 +186,17 @@ def _hermes_home() -> str:
 def ledger_tail(n: int = LEDGER_LINES, home: str | None = None) -> list[dict[str, Any]]:
     """The last *n* compactions from ``<profile-home>/advanced-compression/summaries.jsonl``."""
     path = os.path.join(home or _hermes_home(), "advanced-compression", "summaries.jsonl")
+    rows: deque[dict[str, Any]] = deque(maxlen=n)
     try:
         with open(path, encoding="utf-8") as fh:
-            lines = deque(fh, maxlen=n)
+            for line in fh:
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    continue
     except OSError:
         return []
-    rows = []
-    for line in lines:
-        try:
-            rows.append(json.loads(line))
-        except ValueError:
-            continue
-    return rows
+    return list(rows)
 
 
 def status() -> dict[str, Any]:
@@ -218,9 +217,19 @@ def status() -> dict[str, Any]:
     if settings["mode"]["value"] in ("hybrid", "full") and not local_route_configured(merged_cfg):
         notes.append(f"mode {settings['mode']['value']} runs as validate: auxiliary.advanced_compression is not set")
     raw_comp = raw_cfg.get("compression") or {}
+    merged_comp = merged_cfg.get("compression") or {}
     core = compressor_kwargs(merged_cfg)
+
+    def _comp_source(kwarg: str) -> str:
+        ck = _core_key(kwarg)
+        if ck in raw_comp:
+            return "profile"
+        if ck in merged_comp:
+            return "config"
+        return "default"
+
     return {"config_path": str(get_config_path()), "settings": settings,
-            "compression": {k: {"value": v, "source": "profile" if _core_key(k) in raw_comp else "default"}
+            "compression": {k: {"value": v, "source": _comp_source(k)}
                             for k, v in core.items()},
             "problems": check({k: v["value"] for k, v in settings.items() if v["source"] != "default"}),
             "notes": notes, "recent": ledger_tail()}
