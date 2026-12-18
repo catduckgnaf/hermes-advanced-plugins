@@ -191,9 +191,11 @@ def ledger_tail(n: int = LEDGER_LINES, home: str | None = None) -> list[dict[str
         with open(path, encoding="utf-8") as fh:
             for line in fh:
                 try:
-                    rows.append(json.loads(line))
+                    row = json.loads(line)
                 except ValueError:
                     continue
+                if isinstance(row, dict):  # valid JSON that is not a record (null, [], 3) is skipped too
+                    rows.append(row)
     except OSError:
         return []
     return list(rows)

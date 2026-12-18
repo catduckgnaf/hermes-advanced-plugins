@@ -146,7 +146,7 @@ def test_status_reads_ledger_and_sources(rt, homes):
     ledger.parent.mkdir(parents=True)
     rows = [{"ts": i, "route": "hybrid", "mode": "hybrid", "seconds": i / 10} for i in range(8)]
     rows.append({"ts": 99, "route": None, "mode": "rules", "seconds": 0.1, "error": "SummaryRejected"})
-    ledger.write_text("\n".join(json.dumps(r) for r in rows) + "\nnot json\n", encoding="utf-8")
+    ledger.write_text("\n".join(json.dumps(r) for r in rows) + "\nnot json\nnull\n[]\n3\n", encoding="utf-8")
 
     st = rt.status()
     assert st["config_path"] == str(profile / "config.yaml")
@@ -154,7 +154,7 @@ def test_status_reads_ledger_and_sources(rt, homes):
     assert st["settings"]["hybrid_detail"] == {"value": "compact", "source": "default"}
     assert st["compression"]["threshold_percent"]["source"] == "profile"
     assert st["compression"]["summary_target_ratio"]["source"] == "default"
-    assert [r["ts"] for r in st["recent"]] == [4, 5, 6, 7, 99]  # last 5 valid entries, the bad line skipped
+    assert [r["ts"] for r in st["recent"]] == [4, 5, 6, 7, 99]  # last 5 valid records; bad lines and non-records skipped
     text = rt.command("status")
     assert "mode = \"hybrid\"  [profile]" in text and "error=SummaryRejected" in text
     assert json.loads(rt.tool({"action": "status"}))["recent"][-1]["error"] == "SummaryRejected"
