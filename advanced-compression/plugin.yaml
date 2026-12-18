@@ -1,7 +1,7 @@
 name: advanced-compression
 label: Advanced Compression
 kind: standalone
-version: 0.1.1
+version: 0.1.2
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-compression
 image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/main/advanced-compression/assets/catalog-banner.png
@@ -14,8 +14,138 @@ description: >
   headings present); a local failure goes to core's own auxiliary.compression route and fallback_chain.
   No core patches.
 requires_hermes: ">=0.23.5"
-provides_tools: []
+provides_tools:
+  - advanced_compression_config
 hooks: []
 provides_hooks: []
-provides_commands: []
+provides_commands:
+  - advanced-compression
 provides_cli_commands: []
+# Every setting under plugins.entries.advanced-compression.settings. Settings > Plugins and
+# `hermes plugins config` render this; /advanced-compression set validates against it (type with core's
+# validate_config_schema, plus choices, min and max here). Defaults match pipeline.DEFAULTS and the engine.
+config_schema:
+  mode:
+    type: str
+    choices: [hybrid, full, rules, validate]
+    default: hybrid
+    label: Mode
+    description: hybrid (rules write the facts, the local model the reasoning sections), full (the local model writes the whole summary), rules (no model call) or validate (core's route only, checked). hybrid and full fall back to validate when auxiliary.advanced_compression is not set.
+  hybrid_max_tokens:
+    type: int
+    min: 1
+    default: 1600
+    label: Hybrid max tokens
+    description: Token cap for the local model's answer in hybrid mode.
+  hybrid_temperature:
+    type: float
+    min: 0
+    max: 2
+    default: 0.2
+    label: Hybrid temperature
+  hybrid_min_sections:
+    type: int
+    min: 0
+    default: 2
+    label: Hybrid minimum sections
+    description: Fewer model sections than this counts as a failed hybrid call.
+  hybrid_detail:
+    type: str
+    choices: [compact, rich, full]
+    default: compact
+    label: Hybrid detail
+    description: What the local model reads. full is the whole compacted transcript plus the rules ledger.
+  hybrid_sections:
+    type: str
+    choices: [core, extended]
+    default: core
+    label: Hybrid sections
+    description: core is the four reasoning sections; extended also has the model write Goal, Resolved Questions, Critical Context and Unverified / Working Hypotheses.
+  hybrid_verify:
+    type: bool
+    default: false
+    label: Hybrid verify pass
+    description: A second local pass that drops or corrects unsupported claims. Roughly doubles local time.
+  local_shape:
+    type: str
+    choices: [flat, typed]
+    default: flat
+    label: Full-mode request shape
+  local_reminder:
+    type: bool
+    default: true
+    label: Full-mode reminder line
+  rules_fallback:
+    choices: [last, "true", "false"]
+    default: last
+    label: Rules fallback
+    description: last returns the rules summary when core's main-model retry also fails the checks; true does it on the first pass; false never. Network, auth and quota failures are never replaced.
+  notify:
+    type: str
+    choices: [inbox, "off"]
+    default: inbox
+    label: Inbox notices
+  required_headings:
+    type: list
+    default: ["## Goal", "## Completed Actions", "## Active State", "## Critical Context"]
+    label: Required headings
+    description: Headings every summary must contain.
+  embedding:
+    type: bool
+    default: false
+    label: KEY RECORDS by embedding
+  embedding_url:
+    type: str
+    default: ""
+    label: Embedding endpoint
+    description: The OpenAI-compatible /v1 base. Transcript excerpts are POSTed here.
+  embedding_model:
+    type: str
+    default: embedding
+    label: Embedding model
+  embedding_timeout:
+    type: float
+    min: 1
+    max: 600
+    default: 30
+    label: Embedding timeout (seconds)
+  embedding_top_k:
+    type: int
+    min: 1
+    default: 8
+    label: Embedding top k
+  rerank:
+    type: bool
+    default: false
+    label: Rerank KEY RECORDS
+    description: Needs embedding.
+  rerank_url:
+    type: str
+    default: ""
+    label: Rerank endpoint
+  rerank_model:
+    type: str
+    default: reranker
+    label: Rerank model
+  rerank_timeout:
+    type: float
+    min: 1
+    max: 600
+    default: 30
+    label: Rerank timeout (seconds)
+  rerank_top_k:
+    type: int
+    min: 1
+    default: 8
+    label: Rerank top k
+  evidence:
+    type: str
+    choices: ["off", embed]
+    default: "off"
+    label: Evidence (older spelling)
+    description: embed is the same as embedding true.
+  evidence_k:
+    type: int
+    min: 1
+    default: 8
+    label: Evidence k (older name for embedding_top_k)

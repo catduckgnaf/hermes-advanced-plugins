@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2
+
+- Runtime self-configuration (#52). `/advanced-compression status` shows the effective settings, where each came from (this profile's `config.yaml`, another config layer, or the default), the core `compression:` values in force, and the last five compactions from `summaries.jsonl`. `/advanced-compression set key=value ...` validates against the new `config_schema` (core's `validate_config_schema()` for types, where any warning is a rejection, plus the schema's `choices`, `min` and `max`) and writes only `plugins.entries.advanced-compression.settings.<key>` to the active profile's `config.yaml` through `read_raw_config()` + `atomic_config_write()`, all or nothing; it applies at the next compaction. The `advanced_compression_config` tool does the same for the agent. `context.engine`, the `auxiliary.advanced_compression` model slot and core `compression:` keys are refused.
+- `config_schema` in `plugin.yaml` for every setting, so Settings > Plugins and `hermes plugins config` can show and edit them.
+- Core `compression:` settings apply live: the engine re-reads them at each compaction check (`should_compress_info`) and, when they changed, reapplies them and clears the cached trigger and tail budget the way core's `context_length` setter does. A test fails loudly if core renames the private attributes this touches.
+- `rules_fallback: "false"` (a string, as a settings page saves it) now means false; before, any non-`last` string counted as true.
+
 ## 0.1.1
 
 - `embedding` and `rerank` switches for KEY RECORDS, both off by default, each with its own endpoint, model, timeout and top-k settings (`evidence: embed` and `evidence_k` still work). Both fail open: an embedder failure writes the summary without KEY RECORDS, a reranker failure keeps the embedder's order, and each posts one Inbox notice per profile (`embedding-failed`, `rerank-failed`).

@@ -31,3 +31,15 @@ def register(ctx):
     if llm is not None:
         set_plugin_llm(llm)
     ctx.register_context_engine(AdvancedCompressor.from_config())
+    # /advanced-compression and its tool come from the general loader (plugins.enabled), like the model slot;
+    # registering from the engine loader too would claim the same command twice.
+    if callable(register_task):
+        from . import runtime
+        register_command = getattr(ctx, "register_command", None)
+        if callable(register_command):
+            register_command("advanced-compression", runtime.command, description="Show or change Advanced Compression settings",
+                             args_hint=runtime.USAGE)
+        register_tool = getattr(ctx, "register_tool", None)
+        if callable(register_tool):
+            register_tool(name=runtime.TOOL_SCHEMA["name"], toolset="advanced-compression", schema=runtime.TOOL_SCHEMA,
+                          handler=runtime.tool)
