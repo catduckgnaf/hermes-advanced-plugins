@@ -171,7 +171,7 @@ def test_tool_set_round_trip(rt, homes):
 def test_rules_fallback_accepts_strings_and_booleans(rt, homes, ac):
     import advanced_compression.engine as engine
     rt.set_settings("rules_fallback=false")
-    assert rt.status()["settings"]["rules_fallback"]["value"] is False
+    assert rt.status()["settings"]["rules_fallback"]["value"] == "false"  # a listed choice is saved as text
     assert rt.check({"rules_fallback": "false"}) == [] and rt.check({"rules_fallback": True}) == []
     assert rt.check({"rules_fallback": "sometimes"})
     assert engine.evidence.on("false") is False  # the engine's normalization of the Settings page's string
@@ -270,3 +270,14 @@ def test_unchanged_settings_keep_runtime_corrections(homes, ac):
     eng.threshold_tokens = 1234  # a runtime correction core made
     eng.should_compress_info(prompt_tokens=0)
     assert eng.threshold_tokens == 1234
+
+
+def test_yaml_boolean_spellings_of_choices_are_accepted(rt, homes):
+    """`notify: off` unquoted in config.yaml is a YAML 1.1 boolean; it must not block every later set."""
+    _, profile = homes
+    cfg = _read(profile / "config.yaml")
+    cfg["plugins"]["entries"]["advanced-compression"]["settings"].update({"notify": False, "evidence": False})
+    _write(profile / "config.yaml", cfg)
+    assert rt.status()["problems"] == []
+    rt.set_settings("mode=rules")
+    assert rt.set_settings("notify=inbox")["changed"] == {"notify": [False, "inbox"]}

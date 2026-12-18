@@ -80,8 +80,7 @@ config_schema:
     default: last
     label: Rules fallback
     description: last returns the rules summary when core's main-model retry also fails the checks; true does it on the first pass; false never. Network, auth and quota failures are never replaced.
-  notify:
-    type: str
+  notify:  # no type: an unquoted `off` loads as a boolean, which the engine reads as off
     choices: [inbox, "off"]
     default: inbox
     label: Inbox notices
@@ -138,8 +137,7 @@ config_schema:
     min: 1
     default: 8
     label: Rerank top k
-  evidence:
-    type: str
+  evidence:  # no type, as for notify
     choices: ["off", embed]
     default: "off"
     label: Evidence (older spelling)

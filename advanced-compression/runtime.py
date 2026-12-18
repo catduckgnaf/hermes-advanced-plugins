@@ -84,8 +84,11 @@ def parse_assignments(text: str | Iterable[str] | Mapping[str, Any]) -> dict[str
 def _typed(key: str, raw: str) -> Any:
     """Command-line text to the schema's type: YAML scalars for numbers, booleans and lists, text for strings."""
     import hermes_yaml as yaml  # core's YAML (ruamel); core does not ship PyYAML
-    stype = str(schema().get(key, {}).get("type") or "").lower()
-    if stype in ("str", "string", "secret"):
+    spec = schema().get(key.rsplit(".", 1)[-1] if key.startswith("plugins.") else key, {})
+    choices = spec.get("choices", spec.get("enum"))
+    # A listed choice stays text: YAML 1.1 would turn "off" or "false" into a boolean.
+    if str(spec.get("type") or "").lower() in ("str", "string", "secret") or (
+            isinstance(choices, list) and raw in [str(c) for c in choices]):
         return raw
     try:
         value = yaml.safe_load(raw) if raw.strip() else ""
@@ -117,8 +120,10 @@ def check(settings: Mapping[str, Any]) -> list[str]:
             continue
         choices = spec.get("choices", spec.get("enum"))
         if isinstance(choices, list) and choices:
-            norm = str(value).lower() if isinstance(value, bool) else value
-            if str(norm) not in [str(c) for c in choices]:
+            allowed = [str(c) for c in choices]
+            # An unquoted `off` / `false` in config.yaml loads as a YAML 1.1 boolean; accept its spellings.
+            spellings = [str(value).lower(), "on" if value else "off"] if isinstance(value, bool) else [str(value)]
+            if not any(v in allowed for v in spellings):
                 problems.append(f"{key} must be one of {', '.join(map(str, choices))} (got {value!r})")
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             if "min" in spec and value < spec["min"]:
