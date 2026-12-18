@@ -121,6 +121,15 @@ def test_a_failure_older_than_the_lookback_does_not_count(board):
     assert task.model_override is None and comments == []
 
 
+def test_a_run_started_before_the_lookback_does_not_count_even_if_it_ended_inside(board):
+    run(board, 'timed_out', started=int(time.time()) - ak.ESCALATION_LOOKBACK_S - 3600)
+    board.conn.execute('UPDATE task_runs SET ended_at = ? WHERE task_id = ?', (int(time.time()) - 1200, board.task_id))
+    board.conn.commit()
+    run(board, 'crashed', started=int(time.time()) - 600)
+    task, comments = escalate(board)
+    assert task.model_override is None and comments == []
+
+
 def test_capability_transient_lost_worker_and_iteration_budget_count(board):
     run(board, 'blocked', 'tool missing', block={'kind': 'capability', 'reason': 'browser tool missing'})
     run(board, 'blocked', 'provider 502', block={'kind': 'transient', 'reason': 'provider 502'})
