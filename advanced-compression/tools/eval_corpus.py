@@ -3,7 +3,7 @@
 usage: eval_corpus.py <tag> <corpus.json> <mode> [--base URL --model NAME --key-env VAR --no-think]
   mode: rules | hybrid | full | flat-only (print the flat request size, no call)
 Writes res_cc_<tag>.jsonl in the current directory, one row per case: id, content, latency_s, route,
-attempts, plus the local call's usage/timings. The format is the one score2.py and pair2.py read.
+attempts, plus the local call's usage/timings. The format is the one pair_judge.py reads.
 
 The corpus is a list of {"id", "messages"} where messages is the exact request Hermes built
 (for example ``compression_corpus.json`` and ``iter_corpus.json``). Nothing here imports Hermes.
