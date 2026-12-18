@@ -75,6 +75,9 @@ const CSS = `
 .acl-settings{display:flex;flex-direction:column;gap:10px;max-width:560px;padding:4px 0}
 .acl-settings h3{font-size:13px;font-weight:600;margin:0}
 .acl-settings p{font-size:12px;line-height:18px;color:var(--ui-text-secondary);margin:0}
+.acl-plugin{display:flex;flex-direction:column;gap:2px;padding-top:6px;border-top:1px solid var(--ui-stroke-secondary)}
+.acl-plugin-head{display:flex;align-items:center;gap:8px}
+.acl-plugin-name{font-size:12px;font-weight:600;flex:1}
 `
 
 const STATE_LINE = {
@@ -93,6 +96,43 @@ let setHideInbox = () => {}
 
 function ago(seconds) {
   return seconds ? relativeTime(seconds * 1000) : ''
+}
+
+// One setting's current value as a short badge. A secret only ever says whether it is set: the backend never
+// sends its value.
+function settingValue(f) {
+  if (f.type === 'secret') return f.set ? 'Set' : 'Not set'
+  const v = f.value
+  if (v === null || v === undefined || v === '') return 'Not set'
+  if (typeof v === 'boolean') return v ? 'On' : 'Off'
+  const text = typeof v === 'object' ? JSON.stringify(v) : String(v)
+  return text.length > 40 ? `${text.slice(0, 39)}…` : text
+}
+
+// Every installed Advanced plugin's settings, built by the backend from each plugin's own config_schema.
+// Read only: Edit opens Hermes' own form for that plugin, which validates and stores secrets in .env.
+function PluginSettings({ ctx }) {
+  const query = useQuery({ queryKey: [ID, 'plugins-settings'], queryFn: () => ctx.rest('/plugins-settings') })
+  const s = query.data
+  if (query.isError || (s && !s.ok)) {
+    return jsx('p', { children: s?.message || 'Plugin settings unavailable for this profile.' })
+  }
+  if (!s) return jsx('p', { children: 'Loading…' })
+  if (!s.plugins.length) return jsx('p', { children: 'No Advanced plugins are enabled in this profile.' })
+  return jsxs('div', { children: s.plugins.map(p => jsxs('section', { className: 'acl-plugin', children: [
+    jsxs('div', { className: 'acl-plugin-head', children: [
+      jsx('span', { className: 'acl-plugin-name', children: p.name }),
+      jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => host.navigate(pluginSettingsHref(p.name)),
+        children: 'Edit' })
+    ] }),
+    p.error ? jsx('p', { children: p.error })
+      : p.fields.length === 0 ? jsx('p', { children: 'This plugin declares no settings.' })
+        : p.fields.map(f => jsx(ListRow, { key: f.key, title: f.label,
+          description: f.type === 'secret'
+            ? `${f.description ? `${f.description} ` : ''}Stored securely${f.env ? ` (${f.env})` : ''}; change it in Edit.`
+            : f.description,
+          action: jsx(Badge, { variant: f.type === 'secret' ? 'muted' : undefined, children: settingValue(f) }) }))
+  ] }, p.name)) })
 }
 
 function wantsPopup(item, mode) {
@@ -315,7 +355,11 @@ function SettingsPage({ ctx, inPage, onHideInbox = setHideInbox }) {
         action: jsx(Badge, { children: s.clarify ? 'Clarify on' : 'Clarify off' }) })
     ] }) : jsx('p', { children: query.isError || (s && !s.ok) ? (s?.message || 'Settings unavailable for this profile.') : 'Loading…' }),
     inPage && jsx('div', { children: jsx(Button, { size: 'sm', onClick: () => host.navigate(pluginSettingsHref(ID)),
-      children: 'Edit in Settings' }) })
+      children: 'Edit in Settings' }) }),
+    jsx('h3', { children: 'Advanced plugins in this profile' }),
+    jsx('p', { children: 'The settings of every Advanced plugin enabled in this profile, from each plugin\'s own ' +
+      'settings definition. Secrets show only whether they are set. Edit opens Hermes\' own form for that plugin.' }),
+    jsx(PluginSettings, { ctx })
   ] })
 }
 

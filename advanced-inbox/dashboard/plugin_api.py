@@ -73,6 +73,13 @@ def settings() -> dict:
     return _hub_module().settings_view()
 
 
+@router.get("/plugins-settings")
+def plugins_settings() -> dict:
+    """Read only: settings of the Advanced plugins enabled in this profile, from their own config_schema.
+    Secret fields say set or not set, never the value."""
+    return _hub_module().plugins_settings_view()
+
+
 @router.get("/items")
 def items(view: str = "waiting", seen: bool = False, unread: bool = False, level: Optional[str] = None,
           wait_released: bool = False) -> dict:

@@ -190,6 +190,75 @@ def settings_view() -> dict:
         return {"ok": False, "message": f"settings unavailable: {exc}"}
 
 
+ADVANCED_PREFIX = "advanced-"
+# Defense in depth for #43: Hermes already strips the value of a ``type: secret`` field; a field whose name or
+# type looks like a credential loses its value here too, whatever its declared type.
+_SECRETISH = ("secret", "token", "password", "passwd", "api_key", "apikey", "credential", "private_key", "auth")
+
+
+def _secretish(field: dict) -> bool:
+    if field.get("type") in ("secret", "env") or field.get("masked") or field.get("env"):
+        return True
+    name = f"{field.get('key') or ''} {field.get('label') or ''}".lower().replace("-", "_")
+    return any(word in name for word in _SECRETISH)
+
+
+def _public_field(field: dict) -> dict:
+    """One setting for the page. A secret carries only whether it is set (and the ``.env`` name it lives under),
+    never its value or default."""
+    out = {"key": str(field.get("key") or ""), "label": str(field.get("label") or field.get("key") or ""),
+           "description": str(field.get("description") or ""), "required": bool(field.get("required"))}
+    if _secretish(field):
+        has = field.get("has_value")
+        if has is None:
+            has = field.get("value") not in (None, "")
+        out.update({"type": "secret", "set": bool(has)})
+        if field.get("env"):
+            out["env"] = str(field["env"])
+        return out
+    out.update({"type": str(field.get("type") or "string"), "value": field.get("value")})
+    if "default" in field:
+        out["default"] = field["default"]
+    if isinstance(field.get("choices"), list):
+        out["choices"] = [str(c) for c in field["choices"]]
+    return out
+
+
+def _schema_fields(name: str, plugin_dir: Path) -> list[dict]:
+    """The plugin's settings as Hermes itself reads them: ``plugin_settings_fields`` turns the manifest's
+    ``config_schema`` (``plugin.yaml``, or a portable ``plugin.json``) and the active profile's
+    ``plugins.entries.<name>.settings`` into the same fields Settings ▸ Plugins and ``hermes plugins config``
+    show. No field list lives in this plugin."""
+    from hermes_cli.plugins_settings import plugin_settings_fields
+    return [f for f in (plugin_settings_fields(name, plugin_dir) or []) if isinstance(f, dict)]
+
+
+def plugins_settings_view() -> dict:
+    """Read-only settings of every Advanced plugin (``advanced-*``) that is enabled in the active profile and
+    installed in its ``plugins/``, one section each, in ``plugins.enabled`` order. A plugin that is not
+    installed and enabled gets no section. Secret values never leave this function; edits happen in Hermes'
+    own plugin settings form. Never raises."""
+    try:
+        from hermes_cli.plugins_settings import plugin_settings_fields  # noqa: F401 (Hermes' reader is required)
+    except Exception:
+        return {"ok": False, "plugins": [],
+                "message": "This Hermes has no plugin settings reader; use hermes plugins config <name>."}
+    plugins, home = [], core.profile_home()
+    for name in dict.fromkeys(enabled_plugins()):
+        if not name.startswith(ADVANCED_PREFIX):
+            continue
+        pdir = home / "plugins" / name
+        if not ((pdir / "plugin.yaml").is_file() or (pdir / "plugin.json").is_file()):
+            continue
+        try:
+            fields = [_public_field(f) for f in _schema_fields(name, pdir)]
+            plugins.append({"name": name, "fields": fields})
+        except Exception as exc:
+            log.warning("settings of %s unavailable: %s", name, type(exc).__name__)
+            plugins.append({"name": name, "fields": [], "error": "Its settings could not be read."})
+    return {"ok": True, "plugins": plugins}
+
+
 class Hub:
     """One request's view of the Inbox. ``clarify`` is the seam module (``find_clarify`` by default)."""
 
