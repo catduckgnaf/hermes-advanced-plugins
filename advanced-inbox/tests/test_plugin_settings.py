@@ -149,6 +149,22 @@ def test_public_field_never_passes_a_secret_value():
     assert plain["value"] is True and plain["default"] is False
 
 
+@pytest.mark.parametrize("label", ["API key", "Api-Key", "api.key", "Private key", "Access token", "OAuth Secret"])
+def test_credential_labels_with_spaces_or_punctuation_are_masked(label):
+    field = {"key": "value_1", "label": label, "type": "string", "value": SECRET, "default": SECRET}
+    out = hub_mod._public_field(field)
+    assert out["type"] == "secret" and out["set"] is True
+    assert SECRET not in json.dumps(out)
+
+
+def test_a_token_count_setting_is_not_masked():
+    out = hub_mod._public_field({"key": "hybrid_max_tokens", "label": "Hybrid max tokens", "type": "int",
+                                 "value": 1600, "default": 1600})
+    assert out["type"] == "int" and out["value"] == 1600
+    # The same name as a string field still counts as credential-looking.
+    assert hub_mod._public_field({"key": "max_tokens", "type": "string", "value": SECRET})["type"] == "secret"
+
+
 def test_a_reader_failure_is_contained_and_logs_no_value(home, monkeypatch, caplog):
     config(home, ["advanced-github"])
 

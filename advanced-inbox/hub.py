@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import logging
+import re
 import sys
 import threading
 from pathlib import Path
@@ -194,13 +195,23 @@ ADVANCED_PREFIX = "advanced-"
 # Defense in depth for #43: Hermes already strips the value of a ``type: secret`` field; a field whose name or
 # type looks like a credential loses its value here too, whatever its declared type.
 _SECRETISH = ("secret", "token", "password", "passwd", "api_key", "apikey", "credential", "private_key", "auth")
+_NUMERIC_TYPES = ("int", "integer", "float", "number")
 
 
 def _secretish(field: dict) -> bool:
     if field.get("type") in ("secret", "env") or field.get("masked") or field.get("env"):
         return True
-    name = f"{field.get('key') or ''} {field.get('label') or ''}".lower().replace("-", "_")
-    return any(word in name for word in _SECRETISH)
+    # Fold spaces, hyphens, dots and the like to "_" ("API key" -> "api_key"), and also check the name with no
+    # separators at all ("Api-Key" -> "apikey"), so a label's spelling cannot slip a credential past the mask.
+    # A number field named for a token *count* ("hybrid_max_tokens", "Max tokens") is not a credential.
+    count = str(field.get("type") or "").lower() in _NUMERIC_TYPES
+    for text in (field.get("key"), field.get("label")):
+        name = re.sub(r"[^a-z0-9]+", "_", str(text or "").lower()).strip("_")
+        if count:
+            name = "_".join(seg for seg in name.split("_") if seg != "tokens")
+        if any(word in name or word.replace("_", "") in name.replace("_", "") for word in _SECRETISH):
+            return True
+    return False
 
 
 def _public_field(field: dict) -> dict:
