@@ -4,6 +4,7 @@ kind: standalone
 version: 1.5.10
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-skill-review
+image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/main/advanced-skill-review/assets/catalog-banner.png
 description: >
   With skills.write_approval on, every staged skill proposal reaches its owner once, explained, for a final
   decision. The agent explains each proposal with skill_proposal_explain (why and what changes, no

@@ -1,6 +1,6 @@
 # Hermes Advanced Plugins
 
-Five plugins by catduck for the parts of Hermes I kept coming back to check: CI, questions from workers, proposed changes, and failed scheduled jobs. Install the ones you need. They extend stock [Hermes Agent](https://github.com/NousResearch/hermes-agent) without patching it.
+Six plugins by catduck for the parts of Hermes I kept coming back to check: CI, questions from workers, proposed changes, failed scheduled jobs, and slow or broken compaction summaries. Install the ones you need. They extend stock [Hermes Agent](https://github.com/NousResearch/hermes-agent) without patching it.
 
 A worker could finish its part of a PR and still need me to come back when CI finished. Apparently I was the callback. Now the card waits for its own checks and comes back with the result.
 
@@ -11,6 +11,7 @@ A worker could finish its part of a PR and still need me to come back when CI fi
 | See what a proposed skill or memory change does before you decide | [Advanced Skill Review](advanced-skill-review/) |
 | Hear about a failed scheduled job and decide what to do | [Advanced Cron](advanced-cron/) |
 | Deal with those notices and questions in Hermes Desktop | [Advanced Inbox](advanced-inbox/) |
+| Compact in seconds on a local model, and never keep a summary that isn't one | [Advanced Compression](advanced-compression/) |
 
 ![Advanced Inbox sample data showing its title, category tabs, and actions on a skill proposal](assets/advanced-inbox-sample.png)
 
@@ -50,13 +51,17 @@ Ready means eligible for stock Kanban to pick up, not that a worker starts immed
 
 [See a sample failed run](assets/cron-demo.png) *(rendered from simulated fixture output, not a Telegram screenshot).*
 
+### Compact in seconds, and check what gets kept
+
+[Advanced Compression](advanced-compression/) is Hermes' own compressor with a different summary call: rules record every action, error and file in milliseconds, and your local model writes only the reasoning sections, so a compaction takes seconds instead of minutes. Every summary is checked before Hermes keeps it, and core's own compression route stays the fallback.
+
 ### Handle it from Desktop
 
 [Advanced Inbox](advanced-inbox/) is a separate page from Hermes' built-in Inbox for scheduled job results. It groups notices from the advanced plugins and your own scripts. With Clarify enabled in the active profile, you can answer questions from the page. Inbox storage is profile-local by default; check each plugin's delivery settings before assuming a notice will also appear in Telegram.
 
 ## Install and update
 
-Advanced Kanban, Clarify, Skill Review, and Cron require Hermes Agent 0.23.5 or later. Advanced Inbox requires Hermes Agent and Hermes Desktop 1.0 or later.
+Advanced Kanban, Clarify, Skill Review, Cron, and Compression require Hermes Agent 0.23.5 or later. Advanced Inbox requires Hermes Agent and Hermes Desktop 1.0 or later.
 
 ```bash
 hermes plugins install 'catduckgnaf/hermes-advanced-plugins#advanced-kanban' --enable
@@ -64,7 +69,7 @@ hermes plugins install 'catduckgnaf/hermes-advanced-plugins#advanced-kanban' --e
 
 Replace `advanced-kanban` with the plugin you want. Follow its README for which profiles to enable it in and whether to restart the gateway. Use `hermes plugins list` to confirm the source, `hermes plugins check-updates` to see what's available, and `hermes plugins update <name>` to apply a specific update.
 
-All five have been [submitted to the Hermes plugin catalog](https://github.com/NousResearch/hermes-agent/pull/162075). While that PR is open, use the direct Git install above. Direct installs are not reviewed catalog installs. Catalog installs follow reviewed commit pins, not this repository's branch tip.
+The first five have been [submitted to the Hermes plugin catalog](https://github.com/NousResearch/hermes-agent/pull/162075); Advanced Compression is not in the catalog yet. While that PR is open, use the direct Git install above. Direct installs are not reviewed catalog installs. Catalog installs follow reviewed commit pins, not this repository's branch tip.
 
 ## Before enabling
 
