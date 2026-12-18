@@ -53,7 +53,7 @@ plugins:
         mode: hybrid
 ```
 
-Keep `auxiliary.compression` as it is: it is the fallback. `--enable` (or `plugins.enabled`) is needed for the `advanced_compression` model slot to appear and for the plugin to call it; `context.engine` alone loads the engine with only the `validate` and `rules` modes working. Hermes reads the engine when a session starts, so new sessions use it; restart the gateway for messaging sessions. Needs Hermes Agent 0.23.5 or newer.
+Keep `auxiliary.compression` as it is: it is the fallback. `--enable` (or `plugins.enabled`) is needed for the `advanced_compression` model slot to appear and for the plugin to call it; `context.engine` alone loads the engine with only the `validate` and `rules` modes working. Hermes reads the engine when a session starts, so new sessions use it; restart the gateway for messaging sessions. After that, settings change live (see below). Needs Hermes Agent 0.23.5 or newer.
 
 Settings (all optional): `mode`; `hybrid_max_tokens` (1600); `hybrid_temperature` (0.2); `hybrid_min_sections` (2); `local_shape` (`flat` or `typed`, `full` mode); `local_reminder` (true); `notify` (`inbox` or `off`); `hybrid_detail` (`compact`, `rich`, or `full`: the model reads the whole compacted transcript plus the rules ledger and the latest user message verbatim, instead of a short digest); `hybrid_sections` (`core`, the four reasoning sections, or `extended`: the model also writes Goal, Resolved Questions, Critical Context and Unverified / Working Hypotheses, while rules keep the ledger sections); `hybrid_verify` (false; a second local pass that drops or corrects claims the ledger and the user's messages don't support, which roughly doubles the local time); `rules_fallback` (`last`, the default: when core's main-model retry also comes back with a reply that fails the checks, return the rules summary instead of core's deterministic fallback, which it beat 15/0; `true` does this on the first pass, skipping that retry; `false` never. A network, auth or quota failure is never replaced: core keeps the session unchanged); `required_headings`.
 
@@ -65,6 +65,22 @@ and repeats those records whole at the end of the prompt: `embedding_url` (the `
 `max(embedding_top_k, 3 x rerank_top_k)`: `rerank_url`, `rerank_model`, `rerank_timeout` (30 s). If the embedder
 fails, the summary is written without KEY RECORDS; if the reranker fails, the embedder's order is used. Neither
 ever blocks a compaction, and each failure posts one Inbox notice per profile (repeats update it).
+
+## Change it while a session runs
+
+With the plugin enabled (`--enable` or `plugins.enabled`), `/advanced-compression` changes its settings without a restart:
+
+```
+/advanced-compression status
+/advanced-compression set mode=rules
+/advanced-compression set hybrid_max_tokens=2400 hybrid_detail=rich
+```
+
+`status` lists every setting with its effective value and where it came from: `profile` (this profile's `config.yaml`), `config` (another layer Hermes merged in) or `default`. It also shows the core `compression:` values in force and the last five compactions (route, mode, seconds) from `summaries.jsonl`. If something outside Hermes rewrites your config, a value you set shows up as reverted here.
+
+`set` checks every value against the plugin's `config_schema` (types, allowed choices, ranges) and saves to the active profile's `config.yaml`, never the root one. One bad value rejects the whole command and nothing is written. The plugin re-reads its settings at every compaction, so the next one uses the new values. The agent has the same thing as the `advanced_compression_config` tool (`action: status` or `set`).
+
+`set` only changes this plugin's settings. It refuses `context.engine` (start a new session to switch engines; switching `mode` is the live alternative), the `auxiliary.advanced_compression` model slot (use `hermes model` or `config.yaml`) and core's `compression:` keys. Edits to `compression:` (`threshold`, `protect_first_n`, `protect_last_n`, `target_ratio`, `tail_mode`, ...) still apply live: the engine re-reads them at each compaction check and updates the running session.
 
 ## Recommended: matching a strong cloud model
 
@@ -128,13 +144,14 @@ What this meant for the defaults: `hybrid` is the fastest local option measured,
 
 ## What it touches
 
-- **Reads** your profile's `config.yaml` (`compression`, `auxiliary.advanced_compression`, the plugin's settings) when an agent starts and at each compaction.
+- **Reads** your profile's `config.yaml` (`compression`, `auxiliary.advanced_compression`, the plugin's settings) when an agent starts, at each compaction check and at each compaction.
 - **Network:** the local model call goes through Hermes' plugin LLM lane (`ctx.llm`, task `advanced_compression`) to whatever provider you configure; credentials stay with Hermes. The fallback is core's own compression call. With `embedding: true` (and `rerank: true`), transcript excerpts are also POSTed directly (plain `urllib`, outside `ctx.llm`) to `embedding_url` (`/embeddings`) and, if set, `rerank_url` (`/rerank`); point those at local, keyless servers. Nothing else.
 - **Writes** one line per compaction to `<profile-home>/advanced-compression/summaries.jsonl`: route, mode, seconds, per-route reasons and the summary's length. No summary text, no transcript.
 - With Advanced Inbox installed, runs its `inbox_spool.py notify` (Inbox route only) for the notices above, on a short-lived thread.
+- **Writes** `plugins.entries.advanced-compression.settings` in the active profile's `config.yaml`, only when you run `/advanced-compression set` or the agent calls `advanced_compression_config` with `action: set`.
 - No other commands, no background processes, no telemetry.
 - Run it in-process (`plugins.isolation: in_process`, the default). Under `plugins.isolation: host` Hermes loads context engines in the plugin host and hands the agent a generic engine proxy, so core's compressor-only extras (prepare-ahead, the stall fallback route) do not apply.
-- It subclasses `agent.context_compressor.ContextCompressor` and overrides its summary call, so a Hermes release that changes that method's contract can need a plugin update; CI runs the tests against Hermes 0.23.5 and 1.0.0.
+- It subclasses `agent.context_compressor.ContextCompressor`, overrides its summary call and its compaction check (to reapply `compression:` settings, which writes a few of core's private attributes; a test fails if core renames them), so a Hermes release that changes that method's contract can need a plugin update; CI runs the tests against Hermes 0.23.5 and 1.0.0.
 
 ## Measure it yourself
 
