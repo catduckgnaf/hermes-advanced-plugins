@@ -6,7 +6,7 @@ Writes res_cc_<tag>.jsonl in the current directory, one row per case: id, conten
 attempts, plus the local call's usage/timings. The format is the one score2.py and pair2.py read.
 
 The corpus is a list of {"id", "messages"} where messages is the exact request Hermes built
-(``compression_corpus.json`` and ``iter_corpus.json`` on Calcium). Nothing here imports Hermes.
+(for example ``compression_corpus.json`` and ``iter_corpus.json``). Nothing here imports Hermes.
 """
 from __future__ import annotations
 
@@ -37,7 +37,8 @@ def main() -> int:
     ap.add_argument("tag")
     ap.add_argument("corpus")
     ap.add_argument("mode", choices=["rules", "hybrid", "full"])
-    ap.add_argument("--base", default="http://192.168.250.40:8095/v1")
+    ap.add_argument("--base", default=os.environ.get("ADVCOMP_LOCAL_BASE", "http://127.0.0.1:8080/v1"),
+                    help="OpenAI-compatible base URL of the local model (env ADVCOMP_LOCAL_BASE)")
     ap.add_argument("--model", default="ornith-35b-a3b")
     ap.add_argument("--key-env", default="")
     ap.add_argument("--think", action="store_true", help="leave thinking on (default: chat_template_kwargs off)")

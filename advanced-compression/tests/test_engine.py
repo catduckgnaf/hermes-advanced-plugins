@@ -18,7 +18,7 @@ def engine_mod(ac):
 
 
 CFG = {"compression": {"threshold": 0.4, "threshold_tokens": 400000, "protect_last_n": 20, "tail_mode": "lean"},
-       "auxiliary": {"advanced_compression": {"provider": "calcium-b50", "model": "B50"}},
+       "auxiliary": {"advanced_compression": {"provider": "local-llm", "model": "local-model"}},
        "plugins": {"entries": {"advanced-compression": {"settings": {"mode": "hybrid"}}}}}
 
 
