@@ -645,9 +645,13 @@ def _parse_routes(value: Any) -> list[dict]:
 
 
 def _yaml_file(path: Path) -> dict:
+    """A YAML mapping, read with core's loader (Hermes does not ship PyYAML); {} when missing or unreadable."""
     try:
-        import yaml
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        try:
+            from hermes_yaml import safe_load
+        except ImportError:
+            from yaml import safe_load
+        data = safe_load(path.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
