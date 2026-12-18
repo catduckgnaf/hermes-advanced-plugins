@@ -25,7 +25,7 @@ PLUGIN = "advanced-compression"
 TASK = "advanced_compression"
 
 
-def _load_config() -> dict[str, Any]:
+def _load_config_strict() -> dict[str, Any] | None:
     try:
         from hermes_cli.config import load_config_readonly
         return load_config_readonly() or {}
@@ -34,7 +34,11 @@ def _load_config() -> dict[str, Any]:
             from hermes_cli.config import load_config
             return load_config() or {}
         except Exception:
-            return {}
+            return None
+
+
+def _load_config() -> dict[str, Any]:
+    return _load_config_strict() or {}
 
 
 def plugin_settings(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -135,7 +139,9 @@ class AdvancedCompressor(_core.ContextCompressor):
         running messaging session pick up an edit at its next check, with no restart. ``compress()`` runs
         after this, so protect_*, tail_mode and target_ratio apply to that compaction too."""
         try:
-            self.apply_core_kwargs(compressor_kwargs(_load_config()))
+            cfg = _load_config_strict()
+            if cfg is not None:
+                self.apply_core_kwargs(compressor_kwargs(cfg))
         except Exception as exc:  # never let a bad config read block core's own check
             log.debug("advanced-compression: compression settings not reapplied: %s", exc)
         return super().should_compress_info(prompt_tokens)
