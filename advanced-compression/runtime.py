@@ -50,7 +50,7 @@ class Refused(ValueError):
 def schema() -> dict[str, dict[str, Any]]:
     """``config_schema`` from this plugin's ``plugin.yaml`` (the one list of settings and their rules)."""
     if not _SCHEMA:
-        import yaml
+        import hermes_yaml as yaml  # core's YAML (ruamel); core does not ship PyYAML
         data = yaml.safe_load(_MANIFEST.read_text(encoding="utf-8")) or {}
         _SCHEMA.update({str(k): dict(v) for k, v in (data.get("config_schema") or {}).items() if isinstance(v, Mapping)})
     return _SCHEMA
@@ -83,13 +83,13 @@ def parse_assignments(text: str | Iterable[str] | Mapping[str, Any]) -> dict[str
 
 def _typed(key: str, raw: str) -> Any:
     """Command-line text to the schema's type: YAML scalars for numbers, booleans and lists, text for strings."""
-    import yaml
+    import hermes_yaml as yaml  # core's YAML (ruamel); core does not ship PyYAML
     stype = str(schema().get(key, {}).get("type") or "").lower()
     if stype in ("str", "string", "secret"):
         return raw
     try:
         value = yaml.safe_load(raw) if raw.strip() else ""
-    except yaml.YAMLError:
+    except Exception:  # not YAML: keep the text
         return raw
     return raw if value is None else value
 

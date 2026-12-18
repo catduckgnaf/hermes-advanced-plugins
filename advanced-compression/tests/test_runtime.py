@@ -8,9 +8,9 @@ import json
 from pathlib import Path
 
 import pytest
-import yaml
 
 pytest.importorskip("agent.context_compressor", reason="Hermes core not on sys.path (set HERMES_AGENT_REPO)")
+yaml = pytest.importorskip("hermes_yaml")  # core's YAML; core does not ship PyYAML
 
 PROFILE_CFG = {
     "model": {"default": "keep-me"},
