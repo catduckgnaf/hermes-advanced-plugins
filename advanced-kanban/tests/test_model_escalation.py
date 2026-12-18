@@ -114,6 +114,13 @@ def test_a_streak_ending_block_wins_over_an_exhausted_iteration_budget(board, ki
     assert task.model_override is None and comments == []
 
 
+def test_a_failure_older_than_the_lookback_does_not_count(board):
+    run(board, 'crashed', started=int(time.time()) - ak.ESCALATION_LOOKBACK_S - 3600)
+    run(board, 'crashed', started=int(time.time()) - 600)
+    task, comments = escalate(board)
+    assert task.model_override is None and comments == []
+
+
 def test_capability_transient_lost_worker_and_iteration_budget_count(board):
     run(board, 'blocked', 'tool missing', block={'kind': 'capability', 'reason': 'browser tool missing'})
     run(board, 'blocked', 'provider 502', block={'kind': 'transient', 'reason': 'provider 502'})

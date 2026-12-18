@@ -747,8 +747,9 @@ def _escalation_plan(conn, task, threshold: int, now: int) -> Optional[dict]:
     reasons: list[str] = []
     for run in conn.execute(
             "SELECT id, outcome, summary, error, started_at FROM task_runs WHERE task_id = ? "
-            "AND ended_at IS NOT NULL AND started_at >= ? ORDER BY started_at DESC, id DESC LIMIT 50",
-            (task.id, last_switch)):
+            "AND ended_at IS NOT NULL AND started_at >= ? AND ended_at > ? "
+            "ORDER BY started_at DESC, id DESC LIMIT 50",
+            (task.id, last_switch, now - ESCALATION_LOOKBACK_S)):  # same lookback as the card scan
         verdict = _run_verdict(run, by_run.get(int(run["id"]), []))
         if verdict is None:
             break
