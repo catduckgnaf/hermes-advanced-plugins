@@ -277,3 +277,15 @@ def test_verify_pass_replaces_draft_sections_and_keeps_dropped_ones(ac, request_
     assert "[DRAFT]" in calls[1][1]["content"] and "[USER MESSAGES, verbatim]" in calls[1][1]["content"]
     assert "not verified on CI" in out.content and "Kept old key." in out.content
     assert [a["route"] for a in out.attempts] == ["verify", "hybrid"]
+
+
+def test_rules_mode_never_calls_core_when_the_rules_summary_fails(ac, request_messages):
+    local = local_ok()
+
+    def core():
+        raise AssertionError("rules mode must not call a model")
+    with pytest.raises(ac.pipeline.SummaryRejected) as err:
+        ac.pipeline.summarize(request_messages, call_local=local, call_core=core,
+                              settings={"mode": "rules", "required_headings": ["## No Such Heading"]})
+    assert not local.calls
+    assert [a["route"] for a in err.value.advanced_compression_attempts] == ["rules"]

@@ -43,10 +43,10 @@ DEFAULTS: dict[str, Any] = {
     "hybrid_max_tokens": 1600,
     "hybrid_temperature": 0.2,
     "hybrid_detail": "compact",       # compact | rich | full (the whole transcript plus the rules ledger)
-    "hybrid_sections": "core",
+    "hybrid_sections": "core",        # core (4 reasoning sections) | extended (also Goal, Critical Context, ...)
     "hybrid_verify": False,           # second local pass: drop or correct claims the ledger and user messages don't support
     "evidence": "off",                # off | embed (repeat the most relevant records at the end; needs an embedder)
-    "evidence_k": 8,        # core (4 reasoning sections) | extended (also Goal, Critical Context, ...)
+    "evidence_k": 8,                  # records repeated at the end with evidence: embed
     "hybrid_min_sections": 2,         # fewer model sections than this counts as a failed hybrid call
     "rules_fallback": False,
     "notify": "inbox",                # inbox (Advanced Inbox notice for fall-throughs and rejections) | off
@@ -104,6 +104,10 @@ def summarize(messages: list[dict[str, Any]], *, call_local: Callable[..., dict[
         note("rules", t0, v.ok, v.reason)
         if v.ok:
             return Outcome(v.content, "rules", attempts)
+        # rules mode never calls a model: a failed rules summary goes to core's failure path, not core's model.
+        err = SummaryRejected(f"advanced-compression rejected the summary (rules={v.reason or 'failed'})")
+        err.advanced_compression_attempts = attempts
+        raise err
     elif mode == "hybrid":
         key_records = ""
         if s["evidence"] == "embed" and call_embed is not None:
