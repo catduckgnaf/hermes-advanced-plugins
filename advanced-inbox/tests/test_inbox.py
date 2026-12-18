@@ -200,7 +200,8 @@ def test_one_list_with_sections_counts_and_cards(env, clarify):
     out = make_hub(env, clarify).items(seen=True)
     assert core.inbox_active() and out["clarify"]
     assert [i["type"] for i in out["items"][:3]] == ["question"] * 3  # open questions lead
-    assert out["sections"]["skill-review"] == {"label": "Skills & memory", "waiting": 2, "unread": 2, "needs_you": 2}
+    assert out["sections"]["skill-review"] == {"label": "Skills & memory", "waiting": 2, "unread": 2, "needs_you": 2,
+                                              "matching": 2}
     assert out["sections"]["alerts"]["waiting"] == 1 and out["sections"]["cron"]["unread"] == 1
     assert out["unread"] == 5 and out["needs_you"] == 3 and out["tasks"] == ["t_42"]
     assert {i["section_label"] for i in out["items"]} == {"Skills & memory", "Kanban", "Cron", "Alerts"}

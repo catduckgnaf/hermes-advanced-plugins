@@ -6,6 +6,7 @@ reads answers (``clarify_spool.py ask|clear|answer``); it never talks to Telegra
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -108,13 +109,18 @@ def inbox_active(root: Path) -> bool:
 
 
 def notify(root: Path, title: str, text: str = "", *, level: str = "info", key: str = "",
-           route: str = "auto") -> str:
+           route: str = "auto", actions: Optional[list] = None) -> str:
     """Post an Advanced Inbox notice in the Skills & memory section under the ``notices`` route. Returns what
-    is left for the caller: ``""`` (the Inbox has it) or ``"telegram"`` (put it in the digest as before)."""
+    is left for the caller: ``""`` (the Inbox has it) or ``"telegram"`` (put it in the digest as before).
+    ``actions`` are fix actions (``[{id, label, args}]``) the Inbox shows as buttons and runs through
+    ``inbox_fix``; an older Advanced Inbox without ``--actions`` gets the notice without them."""
     args = ["notify", "--route", route, "--section", "skill-review", "--level", level, "--title", title[:120]]
     if key:
         args += ["--key", key]
-    code, out = _inbox(root, args + ["--", text or title])
+    tail = ["--", text or title]
+    code, out = _inbox(root, args + (["--actions", json.dumps(actions)] if actions else []) + tail)
+    if actions and code == 2 and "--actions" in out:
+        code, out = _inbox(root, args + tail)
     last = out.strip().splitlines()[-1:] if code == 0 else []
     return {"inbox": "", "inbox+telegram": "telegram"}.get(last[0] if last else "", "telegram")
 

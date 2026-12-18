@@ -9,6 +9,7 @@ them, and the Inbox shows them through Clarify's seam.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import secrets
@@ -28,14 +29,69 @@ DAY = 86400
 ACTIVE_DAYS = 14   # route auto picks the Inbox while a Desktop window opened it this recently
 KEEP_DAYS = 30     # notices cleared, or read, this long ago are dropped
 WAIT_KEY_PREFIX = "kanban:wait:"   # Advanced Kanban's wait notice key, one per card
+# Fix actions (#38): only these sections may carry them, and a fix runs in that section's own plugin through
+# its ``inbox_fix`` seam. Alerts, Custom and Questions have no plugin behind them to run a fix.
+FIX_PLUGINS = {"skill-review": "advanced-skill-review", "cron": "advanced-cron", "kanban": "advanced-kanban"}
+MAX_ACTIONS = 4
+ACTION_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+ARG_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,31}$")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS notice(
   key TEXT PRIMARY KEY, section TEXT NOT NULL, level TEXT NOT NULL, title TEXT, text TEXT, profile TEXT,
   source TEXT, task TEXT, board TEXT, count INTEGER NOT NULL DEFAULT 1, first_seen REAL, last_seen REAL,
-  read_at REAL, cleared_at REAL);
+  read_at REAL, cleared_at REAL, actions TEXT, note TEXT);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 """
+# Columns added after 0.1.5; an older inbox.db gets them on open.
+LATER_COLUMNS = {"actions": "TEXT", "note": "TEXT"}
+
+
+def clean_actions(raw: Any, section: str) -> Optional[str]:
+    """Fix actions for one notice, as stored JSON text (None without any). Each is ``{id, label, args}``: an id
+    the source plugin knows, a button label, and flat arguments (short strings, numbers, booleans). Never a
+    command: the plugin behind the section decides what an id does and checks the arguments again. Raises
+    ValueError for anything else, or for actions on a section no plugin stands behind."""
+    if raw in (None, "", []):
+        return None
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            raise ValueError("actions must be a JSON list") from None
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("actions must be a JSON list")
+    if section not in FIX_PLUGINS:
+        raise ValueError(f"only {', '.join(FIX_PLUGINS)} notices can carry fix actions")
+    if len(raw) > MAX_ACTIONS:
+        raise ValueError(f"at most {MAX_ACTIONS} fix actions")
+    out, seen = [], set()
+    for a in raw:
+        if not isinstance(a, dict) or not ACTION_ID_RE.match(str(a.get("id") or "")):
+            raise ValueError("a fix action needs an id of lowercase letters, digits, _ and - (max 32)")
+        label = " ".join(str(a.get("label") or "").split())[:48]
+        if not label:
+            raise ValueError("a fix action needs a label")
+        if a["id"] in seen:
+            raise ValueError("fix action ids must differ")
+        seen.add(a["id"])
+        args = a.get("args") or {}
+        if not isinstance(args, dict) or len(args) > 8:
+            raise ValueError("fix action args are a mapping of at most 8 entries")
+        for k, v in args.items():
+            if not ARG_KEY_RE.match(str(k)) or isinstance(v, (dict, list)) or v is None \
+                    or (isinstance(v, str) and len(v) > 200):
+                raise ValueError("fix action args are short names with a string, number or boolean value")
+        out.append({"id": a["id"], "label": label, "args": args})
+    return json.dumps(out, separators=(",", ":"))
+
+
+def load_actions(text: Optional[str]) -> list:
+    try:
+        value = json.loads(text) if text else []
+    except ValueError:
+        return []
+    return value if isinstance(value, list) else []
 
 
 def root_home() -> Path:
@@ -111,6 +167,7 @@ def clean(ev: dict) -> dict:
         raise ValueError("a notice needs text or a title")
     out["section"] = ev.get("section") if ev.get("section") in SECTIONS else "alerts"
     out["level"] = ev.get("level") if ev.get("level") in LEVELS else "info"
+    out["actions"] = clean_actions(ev.get("actions"), out["section"])
     return out
 
 
@@ -154,6 +211,13 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
+        have = {r[1] for r in self.db.execute("PRAGMA table_info(notice)")}
+        for col, kind in LATER_COLUMNS.items():
+            if col not in have:
+                try:
+                    self.db.execute(f"ALTER TABLE notice ADD COLUMN {col} {kind}")
+                except sqlite3.OperationalError:  # another process added it first
+                    pass
 
     def close(self) -> None:
         self.db.close()
@@ -165,15 +229,17 @@ class Store:
         self.close()
 
     def post(self, ev: dict) -> str:
-        """new | repeat. A repeat updates the notice in place, unread and back out of the cleared ones."""
+        """new | repeat. A repeat updates the notice in place, unread and back out of the cleared ones; its
+        actions are the new post's (none when it carries none), and the last fix note is dropped."""
         ev = clean(ev)
-        fields = {k: ev[k] for k in ("section", "level", "title", "text", "profile", "source", "task", "board")}
+        fields = {k: ev[k] for k in ("section", "level", "title", "text", "profile", "source", "task", "board",
+                                     "actions")}
         self.db.execute("BEGIN IMMEDIATE")
         try:
             if self.db.execute("SELECT 1 FROM notice WHERE key=?", (ev["key"],)).fetchone():
                 sets = ", ".join(f"{k}=?" for k in fields)
                 self.db.execute(f"UPDATE notice SET {sets}, count=count+1, last_seen=?, read_at=NULL, "
-                                "cleared_at=NULL WHERE key=?", (*fields.values(), ev["ts"], ev["key"]))
+                                "cleared_at=NULL, note=NULL WHERE key=?", (*fields.values(), ev["ts"], ev["key"]))
                 how = "repeat"
             else:
                 cols = ", ".join(fields)
@@ -209,6 +275,18 @@ class Store:
         marks, now = ",".join("?" * len(keys)), self.clock()
         return self.db.execute(f"UPDATE notice SET cleared_at=?, read_at=COALESCE(read_at, ?) WHERE key IN "
                                f"({marks}) AND cleared_at IS NULL", (now, now, *keys)).rowcount
+
+    def fixed(self, key: str, note: str, level: Optional[str], keep_actions: bool) -> bool:
+        """Record the outcome of a fix on one notice: ``note`` says what happened, ``level`` (if given) replaces
+        the level, and the actions go unless ``keep_actions`` (a failed fix can be tried again). Read either way:
+        the owner just acted on it."""
+        sets, values = ["note=?", "read_at=COALESCE(read_at, ?)"], [note[:500], self.clock()]
+        if level in LEVELS:
+            sets.append("level=?")
+            values.append(level)
+        if not keep_actions:
+            sets.append("actions=NULL")
+        return self.db.execute(f"UPDATE notice SET {', '.join(sets)} WHERE key=?", (*values, key)).rowcount > 0
 
     def purge(self) -> int:
         """Drop notices cleared, or read, more than ``KEEP_DAYS`` ago. A successful Wait released notice is hidden
