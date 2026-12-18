@@ -47,6 +47,7 @@ jobs:
             advanced-kanban/tests/test_wait_in_place.py \
             advanced-kanban/tests/test_kanban.py \
             advanced-kanban/tests/test_inbox_notices.py \
+            advanced-kanban/tests/test_model_escalation.py \
             advanced-skill-review/tests \
             advanced-cron/tests \
             -p no:cacheprovider

@@ -24,9 +24,9 @@ Legacy `WAIT:` gate cards in Ready or Blocked continue to be closed when their c
 
 **Requires** Hermes Agent 0.23.5 or newer and the `gh` CLI logged in for the gateway's user.
 
-**Disclosure:** runs `gh` read-only from a short-lived background thread in the gateway after dispatcher ticks, writes current-card wait state only under `<root>/plugin-data/advanced-kanban/waits.json` (+ its lock file; an unreadable file is renamed to `waits.json.bad-<time>` with a logged warning), and comments on and unblocks the card on release, never re-assigns it, blocks it when its release budget is spent, and schedules Ready cards stuck in a rate-limit streak. It creates no separate gate card. Legacy `WAIT:` gates continue to be completed by the existing compatibility path. With Advanced Inbox installed, each release, timeout and spent release budget is also a notice in its Desktop Inbox (Kanban section, one per card, updated in place), posted by running Advanced Inbox's `inbox_spool.py notify` as a subprocess; setting `notices`: `auto` (only while a Desktop window reads the Inbox; the default), `inbox`, or `off`. Never Telegram. No GitHub writes, credentials handled or telemetry.
+**Disclosure:** runs `gh` read-only from a short-lived background thread in the gateway after dispatcher ticks, writes current-card wait state only under `<root>/plugin-data/advanced-kanban/waits.json` (+ its lock file; an unreadable file is renamed to `waits.json.bad-<time>` with a logged warning), and comments on and unblocks the card on release, never re-assigns it, sets a card's model override (core `set_model_override`) when model escalation applies, blocks it when its release budget is spent, and schedules Ready cards stuck in a rate-limit streak. It creates no separate gate card. Legacy `WAIT:` gates continue to be completed by the existing compatibility path. With Advanced Inbox installed, each release, timeout and spent release budget is also a notice in its Desktop Inbox (Kanban section, one per card, updated in place), posted by running Advanced Inbox's `inbox_spool.py notify` as a subprocess; setting `notices`: `auto` (only while a Desktop window reads the Inbox; the default), `inbox`, or `off`. Never Telegram. No GitHub writes, credentials handled or telemetry.
 
-**Design limits:** uses `hermes_cli.kanban_db` (`create_task`, `get_task`, `schedule_task`, `add_comment`, `unblock_task`, `block_task`, and legacy `complete_task`) and reads `task_comments`, `task_events` and `task_runs` and `kanban_db_connect.connect` directly; `hermes plugins validate` may flag private imports. If an update breaks those APIs, waits remain Scheduled until manually unblocked or archived. No core patch, no GitHub writes, no network besides `gh`.
+**Design limits:** uses `hermes_cli.kanban_db` (`create_task`, `get_task`, `schedule_task`, `add_comment`, `unblock_task`, `block_task`, `set_model_override`, and legacy `complete_task`), reads the root `model-fleet-policy.yaml` and profile `config.yaml` files for the escalation chain, and reads `task_comments`, `task_events` and `task_runs` and `kanban_db_connect.connect` directly; `hermes plugins validate` may flag private imports. If an update breaks those APIs, waits remain Scheduled until manually unblocked or archived. No core patch, no GitHub writes, no network besides `gh`.
 
 ## Self-requeue guard
 
@@ -34,21 +34,41 @@ A worker's `time` wait on its own card shorter than 10 minutes restarts the card
 
 ## Respawn budget
 
-Every release returns the card to Ready, where core starts a fresh worker that rereads the whole card. Each card gets 4 plugin releases per 24 hours, counted from the plugin's own release comments on the board. Once they are used, `kanban_wait_then` on that card is refused with a message telling the worker to finish, complete or block it, and a wait that resolves anyway (one recorded before the budget filled) leaves the card Blocked (`needs_input`) with the outcome in a comment instead of starting another worker. Set `HERMES_ADVANCED_KANBAN_MAX_RELEASES` in the gateway's environment to change the limit.
+Every release returns the card to Ready, where core starts a fresh worker that rereads the whole card. Each card gets 4 plugin releases per 24 hours, counted from the plugin's own release comments on the board. Once they are used, `kanban_wait_then` on that card is refused with a message telling the worker to finish, complete or block it, and a wait that resolves anyway (one recorded before the budget filled) leaves the card Blocked (`needs_input`) with the outcome in a comment instead of starting another worker. Set `max_releases` to change the limit.
 
 ## Rate-limit backoff
 
 Core requeues a worker that exits rate-limited without counting a failure and retries it after a 5-minute cooldown, indefinitely. After 3 consecutive rate-limited runs on a Ready card, the gateway pass parks the card in Scheduled for 1 hour, then 2, 4 and at most 6 hours for each further rate-limited run, and releases it with no comment. It acts only within 4 minutes of the latest rate-limited run, while core's own cooldown still holds the card. Any other run outcome resets the streak. Set `rate_limit_streak: 0` in the plugin settings to turn this off.
 
-Set these under `plugins.entries.advanced-kanban.settings` in each profile:
+## Model escalation
+
+A card that keeps coming back unfinished on the same model gets a different model for its next attempt. On each gateway pass the plugin looks at the runs of every open card (Ready, Running, Blocked, Todo, Triage) that started after the card's latest `model_override_set` event, newest first:
+
+- **Counted:** `crashed`, `timed_out`, `gave_up`, a run with a `worker_lost` event, a run whose summary or error says "Iteration budget exhausted", and a `blocked` run of kind `capability` or `transient`.
+- **Ignored (neither counted nor breaking):** `spawn_failed`, `rate_limited` (see backoff above) and `reclaimed`.
+- **Ends the streak:** `completed`, any `needs_input` or `dependency` block, and any block whose reason mentions an approval gate, single-query approval, "not to retry through another route" or a denied command. A different model cannot answer a question or get past a gate.
+
+At `escalation_threshold` counted runs (default 2) the plugin calls core's `set_model_override` with the first route in the chain whose model the card has not tried (its profile's default model, any earlier override, and the current one count as tried) and comments once with why. Core applies the override at the next spawn, so a run that is live keeps its model. When the chain is used up it posts one "model escalation exhausted" comment (and an Inbox notice) and changes nothing; it posts again only after someone changes the route. A card blocked `needs_input` or assigned to an excluded profile is never touched.
+
+The chain is `escalation_chain` if set, else `chains.kanban_escalation` in the root home's `model-fleet-policy.yaml`, else the card profile's `fallback_providers`.
+
+**With another escalator (for example a local supervisor script).** The plugin counts only runs that started after the latest route change by anyone, and it skips a card whose route changed in the last 5 minutes, so it never switches twice on the same failures. The other tool must do the same: one that counts runs regardless of a recent `model_override_set` will switch again after the plugin did. Turn one of them off, or make the other skip cards with an Advanced Kanban escalation comment newer than the runs it is judging.
+
+## Settings
+
+Set these under `plugins.entries.advanced-kanban.settings` in each profile (the gateway profile's settings drive the gateway pass), or in Hermes' plugin settings form:
 
 | Setting | Default | Effect |
 | --- | ---: | --- |
 | `max_releases` | `4` | Maximum wait releases per card per 24 hours; `0` disables the limit. |
 | `rate_limit_streak` | `3` | Consecutive rate-limited runs before backoff; `0` disables backoff. |
 | `notices` | `auto` | Advanced Inbox route: `auto`, `inbox` or `off`. |
+| `model_escalation` | `true` | Switch a card's model after repeated unfinished runs. |
+| `escalation_threshold` | `2` | Counted runs in a row on one route before switching; `0` disables escalation. |
+| `escalation_chain` | `[]` | Routes to try, `[{"provider": "cpa-main", "model": "luna-latest"}, ...]`; empty uses the fleet policy chain, then the profile's `fallback_providers`. |
+| `escalation_exclude_profiles` | `[]` | Assignee profiles whose cards are never escalated, for example `["3dprinting"]`. |
 
-The former `HERMES_ADVANCED_KANBAN_MAX_RELEASES` and `HERMES_ADVANCED_KANBAN_RATE_LIMIT_STREAK` environment variables remain supported as deprecated fallbacks when the corresponding plugin setting is unset.
+Each setting has an environment fallback used when the setting is unset: `HERMES_ADVANCED_KANBAN_MAX_RELEASES`, `HERMES_ADVANCED_KANBAN_RATE_LIMIT_STREAK` (both deprecated), `HERMES_ADVANCED_KANBAN_MODEL_ESCALATION` (`0` turns it off), `HERMES_ADVANCED_KANBAN_ESCALATION_THRESHOLD`, `HERMES_ADVANCED_KANBAN_ESCALATION_CHAIN` (JSON, or `provider:model,provider:model`) and `HERMES_ADVANCED_KANBAN_ESCALATION_EXCLUDE` (comma list).
 
 ## Install
 

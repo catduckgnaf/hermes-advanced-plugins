@@ -3,7 +3,8 @@
 Worker callers schedule their current card and create no additional cards. Chat callers
 create one scheduled continuation card. Wait records live in root plugin data and are
 atomically replaced under a file lock. The gateway checks existing conditions and posts
-the outcome plus continuation instructions before unblocking the card.
+the outcome plus continuation instructions before unblocking the card. The same gateway pass moves a
+card whose runs keep ending unfinished on one model to the next untried model route (model escalation).
 """
 from __future__ import annotations
 
@@ -486,7 +487,8 @@ def _notices_setting() -> str:
     return str(value or "auto").strip().lower()
 
 
-def _inbox_notice(task, board: Optional[str], title: str, text: str, level: str) -> None:
+def _inbox_notice(task, board: Optional[str], title: str, text: str, level: str,
+                  key: Optional[str] = None) -> None:
     """A wait outcome as a notice in the Advanced Inbox (Kanban section), when the owner uses the
     Inbox (``notices: auto``) or always (``inbox``); ``off`` posts nothing. Never Telegram: Kanban waits
     were never announced there. One notice per card: a later release updates it. Never raises."""
@@ -497,7 +499,7 @@ def _inbox_notice(task, board: Optional[str], title: str, text: str, level: str)
     task_id = getattr(task, "id", None) or str(task)
     label = getattr(task, "title", None) or task_id
     args = [sys.executable, "-I", str(path), "notify", "--route", route, "--section", "kanban", "--level", level,
-            "--key", f"kanban:wait:{task_id}", "--card", task_id, "--title", f"{title}: {label}"[:120]]
+            "--key", key or f"kanban:wait:{task_id}", "--card", task_id, "--title", f"{title}: {label}"[:120]]
     if board:
         args += ["--board", board]
     try:
@@ -573,6 +575,253 @@ def _back_off_rate_limited(kb, conn, board: Optional[str]) -> None:
         except Exception as exc:
             log.warning("could not record backoff for %s (%s); returning it to Ready", task_id, exc)
             kb.unblock_task(conn, task_id)
+
+
+# --------------------------------------------------------------------------- model escalation (gateway)
+
+# 2026-12-18: cards blocked or crashed over and over on the same model. After ``escalation_threshold``
+# runs in a row that end without finishing on one route, the card's ``model_override`` moves to the next
+# route of the chain it has not tried. Only core's ``set_model_override`` (event ``model_override_set``)
+# writes the route; core applies it at the NEXT spawn, so a live run keeps its model.
+ESCALATION_PREFIX = "Advanced Kanban model escalation:"
+EXHAUSTED_PREFIX = "Advanced Kanban model escalation exhausted:"
+FAILED_OUTCOMES = frozenset({"crashed", "timed_out", "gave_up"})
+# Runs that say nothing about the model: the run never really started, or something outside it ended it.
+NEUTRAL_OUTCOMES = frozenset({"spawn_failed", "rate_limited", "reclaimed"})
+RETRYABLE_BLOCKS = frozenset({"capability", "transient"})
+BLOCK_EVENTS = ("blocked", "block_loop_detected")
+ITERATION_BUDGET = "iteration budget exhausted"
+# A different model cannot get past an approval gate or a denied command, nor answer a question for Andrew.
+GATE_RE = re.compile(r"approval gate|single[- ]query|not to retry through another route|"
+                     r"\b(?:command|approval)\s+(?:was\s+)?denied|denied by (?:the )?(?:approval|user|terminal)", re.I)
+# Another switch (the local supervisor, a human, or this plugin) this recently: leave the card alone.
+OVERRIDE_SETTLE_S = 5 * 60
+ESCALATION_LOOKBACK_S = 7 * 24 * 3600
+ESCALATION_STATUSES = ("ready", "running", "blocked", "todo", "triage")
+_FALSE = {"0", "false", "no", "off"}
+
+
+def _root_home() -> Path:
+    try:
+        from hermes_constants import get_default_hermes_root
+        return Path(get_default_hermes_root())
+    except Exception:
+        home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+        return home.parent.parent if home.parent.name == "profiles" else home
+
+
+def _setting(key: str) -> Any:
+    ctx = _S.get("ctx")
+    if ctx is None:
+        return None
+    try:
+        return ctx.get_config(key, None)
+    except Exception:
+        return None
+
+
+def _parse_routes(value: Any) -> list[dict]:
+    """``[{provider, model}, ...]`` from a settings list, a JSON string, or ``provider:model,provider:model``."""
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return []
+        try:
+            value = json.loads(text)
+        except ValueError:
+            value = [{"provider": p.partition(":")[0], "model": p.partition(":")[2]} if ":" in p else {"model": p}
+                     for p in (part.strip() for part in text.split(",")) if p]
+    routes = []
+    for item in value if isinstance(value, list) else []:
+        if isinstance(item, str):
+            item = {"model": item}
+        if not isinstance(item, dict):
+            continue
+        model = str(item.get("model") or "").strip()
+        provider = str(item.get("provider") or "").strip() or None
+        if model:
+            routes.append({"model": model, "provider": provider})
+    return routes
+
+
+def _yaml_file(path: Path) -> dict:
+    try:
+        import yaml
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _profile_config(profile: Optional[str]) -> dict:
+    root = _root_home()
+    name = (profile or "default").strip() or "default"
+    return _yaml_file(root / "config.yaml" if name == "default" else root / "profiles" / name / "config.yaml")
+
+
+def _escalation_settings() -> dict:
+    """Enabled, threshold, explicit chain (or None) and excluded profiles: plugin settings, then env."""
+    enabled = _setting("model_escalation")
+    if enabled is None:
+        enabled = os.environ.get("HERMES_ADVANCED_KANBAN_MODEL_ESCALATION", "1").strip().lower() not in _FALSE
+    elif isinstance(enabled, str):
+        enabled = enabled.strip().lower() not in _FALSE
+    threshold = _config_int("escalation_threshold", "HERMES_ADVANCED_KANBAN_ESCALATION_THRESHOLD", 2)
+    chain = _setting("escalation_chain")
+    if chain in (None, "", []):
+        chain = os.environ.get("HERMES_ADVANCED_KANBAN_ESCALATION_CHAIN") or None
+    exclude = _setting("escalation_exclude_profiles")
+    if exclude in (None, "", []):
+        exclude = os.environ.get("HERMES_ADVANCED_KANBAN_ESCALATION_EXCLUDE", "")
+    if isinstance(exclude, str):
+        exclude = exclude.split(",")
+    return {"enabled": bool(enabled) and threshold > 0, "threshold": threshold,
+            "chain": _parse_routes(chain) if chain is not None else None,
+            "exclude": {str(p).strip().lower() for p in (exclude or []) if str(p).strip()}}
+
+
+def _escalation_chain(explicit: Optional[list[dict]], profile: Optional[str]) -> list[dict]:
+    """The setting; else ``chains.kanban_escalation`` in the root home's model-fleet-policy.yaml; else the
+    card's profile ``fallback_providers``."""
+    if explicit:
+        return explicit
+    chains = _yaml_file(_root_home() / "model-fleet-policy.yaml").get("chains")
+    routes = _parse_routes(chains.get("kanban_escalation")) if isinstance(chains, dict) else []
+    return routes or _parse_routes(_profile_config(profile).get("fallback_providers"))
+
+
+def _payload(raw: Any) -> dict:
+    try:
+        value = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _run_verdict(run: Any, events: list) -> Optional[str]:
+    """Why ``run`` counts toward a streak ("crashed", "blocked capability", ...), "" when it is neutral,
+    None when it ends the streak (it finished, or a different model would not help)."""
+    outcome = str(run["outcome"] or "").lower()
+    text = f"{run['summary'] or ''} {run['error'] or ''}"
+    if outcome == "completed":
+        return None
+    if any(e["kind"] == "worker_lost" for e in events):
+        return "worker lost"
+    if ITERATION_BUDGET in text.lower():
+        return "iteration budget exhausted"
+    if outcome in FAILED_OUTCOMES:
+        return outcome
+    if outcome == "blocked":
+        block = next((_payload(e["payload"]) for e in reversed(events) if e["kind"] in BLOCK_EVENTS), {})
+        kind = str(block.get("kind") or "").lower()
+        reason = f"{block.get('reason') or ''} {text}"
+        if kind in RETRYABLE_BLOCKS and not GATE_RE.search(reason):
+            return f"blocked {kind}"
+        return None
+    if outcome in NEUTRAL_OUTCOMES:
+        return ""
+    return None
+
+
+def _escalation_plan(conn, task, threshold: int, now: int) -> Optional[dict]:
+    """What to do for one card: None, or ``{"streak", "reasons", "previous", "last_switch"}`` when its
+    latest ``threshold`` or more counted runs on the current route ended without finishing."""
+    events = conn.execute("SELECT kind, payload, run_id, created_at FROM task_events WHERE task_id = ? "
+                          "ORDER BY id", (task.id,)).fetchall()
+    switches = [int(e["created_at"]) for e in events if e["kind"] == "model_override_set"]
+    last_switch = switches[-1] if switches else 0
+    if last_switch and now - last_switch < OVERRIDE_SETTLE_S:
+        return None
+    by_run: dict[int, list] = {}
+    for e in events:
+        if e["run_id"] is not None:
+            by_run.setdefault(int(e["run_id"]), []).append(e)
+    reasons: list[str] = []
+    for run in conn.execute(
+            "SELECT id, outcome, summary, error, started_at FROM task_runs WHERE task_id = ? "
+            "AND ended_at IS NOT NULL AND started_at >= ? ORDER BY started_at DESC, id DESC LIMIT 50",
+            (task.id, last_switch)):
+        verdict = _run_verdict(run, by_run.get(int(run["id"]), []))
+        if verdict is None:
+            break
+        if verdict:
+            reasons.append(verdict)
+    if len(reasons) < threshold:
+        return None
+    return {"streak": len(reasons), "reasons": reasons, "last_switch": last_switch,
+            "previous": getattr(task, "model_override", None)}
+
+
+def _tried_models(conn, task, profile_cfg: dict) -> set[str]:
+    tried = {str(_payload(p).get("model") or "").lower() for (p,) in conn.execute(
+        "SELECT payload FROM task_events WHERE task_id = ? AND kind = 'model_override_set'", (task.id,))}
+    tried.add(str(getattr(task, "model_override", None) or "").lower())
+    model = profile_cfg.get("model")
+    tried.add(str((model.get("default") if isinstance(model, dict) else model) or "").lower())
+    tried.discard("")
+    return tried
+
+
+def _escalate_models(kb, conn, board: Optional[str]) -> None:
+    """Move cards that keep coming back unfinished to the next untried model route."""
+    settings = _escalation_settings()
+    if not settings["enabled"] or not hasattr(kb, "set_model_override"):
+        return
+    now = _now()
+    marks = ",".join("?" * len(ESCALATION_STATUSES))
+    rows = conn.execute(
+        f"SELECT DISTINCT t.id FROM tasks t JOIN task_runs r ON r.task_id = t.id WHERE t.status IN ({marks}) "
+        "AND r.ended_at > ?", (*ESCALATION_STATUSES, now - ESCALATION_LOOKBACK_S)).fetchall()
+    for (task_id,) in rows:
+        try:
+            _escalate_card(kb, conn, board, task_id, settings, now)
+        except Exception as exc:
+            log.warning("model escalation for %s failed: %s", task_id, exc)
+
+
+def _escalate_card(kb, conn, board: Optional[str], task_id: str, settings: dict, now: int) -> None:
+    task = kb.get_task(conn, task_id)
+    if task is None or task.status not in ESCALATION_STATUSES:
+        return
+    profile = (task.assignee or "default").strip().lower()
+    if profile in settings["exclude"] or getattr(task, "block_kind", None) == "needs_input" \
+            and task.status in ("blocked", "triage"):
+        return
+    plan = _escalation_plan(conn, task, settings["threshold"], now)
+    if plan is None:
+        return
+    profile_cfg = _profile_config(profile)
+    tried = _tried_models(conn, task, profile_cfg)
+    chain = _escalation_chain(settings["chain"], profile)
+    route = next((r for r in chain if r["model"].lower() not in tried), None)
+    previous = plan["previous"] or "the profile's default model"
+    why = ", ".join(plan["reasons"][: settings["threshold"]])
+    if route is None:
+        posted = conn.execute(
+            "SELECT 1 FROM task_comments WHERE task_id = ? AND author = 'advanced-kanban' AND body LIKE ? "
+            "AND created_at >= ?", (task_id, EXHAUSTED_PREFIX + "%", plan["last_switch"])).fetchone()
+        if posted:
+            return
+        tried_text = ", ".join(r["model"] for r in chain) or "none configured"
+        kb.add_comment(conn, task_id, "advanced-kanban",
+                       f"{EXHAUSTED_PREFIX} {plan['streak']} attempts in a row on {previous} ended without "
+                       f"finishing ({why}), and every model in the escalation chain was already tried "
+                       f"({tried_text}). The model stays as it is; rescope, answer or reassign the card.")
+        _inbox_notice(task, board, "Card needs you",
+                      f"{plan['streak']} attempts in a row ended without finishing ({why}) and the model "
+                      "escalation chain is used up.", "warning", key=f"kanban:escalation:{task_id}")
+        return
+    if task.status == "running" and getattr(task, "current_run_id", None):
+        live = " The attempt running now keeps its model; core applies the new one at the next spawn."
+    else:
+        live = ""
+    if not kb.set_model_override(conn, task_id, route["model"], route["provider"]):
+        return
+    target = f"{route['model']} ({route['provider']})" if route["provider"] else route["model"]
+    kb.add_comment(conn, task_id, "advanced-kanban",
+                   f"{ESCALATION_PREFIX} {plan['streak']} attempts in a row on {previous} ended without "
+                   f"finishing ({why}). The next attempt uses {target}.{live}")
+    log.info("model escalation: %s %s -> %s", task_id, previous, route["model"])
 
 
 def _process_waits(board: Optional[str]) -> None:
@@ -662,6 +911,10 @@ def _process_board(board: Optional[str]) -> None:
             _back_off_rate_limited(kb, conn, board)
         except Exception as exc:
             log.warning("rate-limit backoff pass failed: %s", exc)
+        try:
+            _escalate_models(kb, conn, board)
+        except Exception as exc:
+            log.warning("model escalation pass failed: %s", exc)
         rows = conn.execute(
             "SELECT id, body FROM tasks WHERE status IN ('ready', 'blocked') AND (assignee IS NULL OR assignee = '') "
             "AND title LIKE ?", (TITLE_PREFIX + "%",)).fetchall()
