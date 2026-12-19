@@ -69,7 +69,9 @@ hermes plugins install 'catduckgnaf/hermes-advanced-plugins#advanced-kanban' --e
 
 Replace `advanced-kanban` with the plugin you want. Follow its README for which profiles to enable it in and whether to restart the gateway. Use `hermes plugins list` to confirm the source, `hermes plugins check-updates` to see what's available, and `hermes plugins update <name>` to apply a specific update.
 
-The first five have been [submitted to the Hermes plugin catalog](https://github.com/NousResearch/hermes-agent/pull/162075); Advanced Compression is not in the catalog yet. While that PR is open, use the direct Git install above. Direct installs are not reviewed catalog installs. Catalog installs follow reviewed commit pins, not this repository's branch tip.
+Advanced Kanban, Clarify, Skill Review, Cron and Inbox are in the [Hermes plugin catalog](https://github.com/NousResearch/hermes-agent/tree/main/plugin-catalog), so they also install by name: `hermes plugins install advanced-kanban --enable`. A catalog install gets the commit a Nous maintainer reviewed, which can be older than this repository, and `hermes plugins update <name>` moves it to the next reviewed pin. Advanced Compression is not in the catalog yet; install it from Git as above. A Git install follows this repository and is not a reviewed catalog install.
+
+For maintainers: a release reaches catalog users only through a pull request on `hermes-agent` that moves each entry's pin. The **Catalog bump** workflow (Actions) writes the updated entries and the pull request text with `tools/catalog_entries.py`; **Catalog validate** runs Nous's `hermes plugins validate` on every pull request here.
 
 ## Before enabling
 

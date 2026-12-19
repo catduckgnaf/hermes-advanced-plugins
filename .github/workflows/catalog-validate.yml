@@ -49,3 +49,12 @@ jobs:
         env:
           HERMES_HOME: ${{ runner.temp }}/hermes-home
         run: .venv/bin/python -m hermes_cli.main plugins validate "$GITHUB_WORKSPACE/plugins/${{ matrix.plugin }}"
+
+  catalog-tooling:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test tools/catalog_entries.py
+        run: python3 -m unittest discover -s tools/tests
