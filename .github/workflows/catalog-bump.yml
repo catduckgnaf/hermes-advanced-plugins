@@ -52,19 +52,22 @@ jobs:
       - name: Check the entries with Nous's structural validator
         run: |
           set -euo pipefail
+          shopt -s nullglob
+          entries=(out/*.yaml)
+          if (( ${#entries[@]} == 0 )); then
+            echo "No entry changed."
+            exit 0
+          fi
           # The same pin Nous's Plugin Catalog CI installs for this script.
           python3 -m pip install --quiet ruamel.yaml==0.18.17
-          mkdir checked && cp out/*.yaml checked/ 2>/dev/null || true
-          if compgen -G "checked/*.yaml" > /dev/null; then
-            python3 hermes-agent/scripts/validate_plugin_catalog.py checked/
-          else
-            echo "No entry changed."
-          fi
+          python3 hermes-agent/scripts/validate_plugin_catalog.py "${entries[@]}"
       - name: Summary
         if: always()
         run: |
+          set -euo pipefail
+          shopt -s nullglob
           {
-            echo '```'; cat report.txt; echo '```'
+            if [[ -f report.txt ]]; then echo '```'; cat report.txt; echo '```'; else echo "The generator wrote no report."; fi
             for body in out/PR-*.md; do echo; echo "---"; echo; cat "$body"; done
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
