@@ -179,16 +179,25 @@ def set_settings(changes: str | Iterable[str] | Mapping[str, Any]) -> dict[str, 
 # ---- status ----------------------------------------------------------------------------------------
 
 def _hermes_home() -> str:
-    from .engine import _hermes_home as home
-    return home()
+    try:
+        from hermes_constants import get_hermes_home
+        return str(get_hermes_home())
+    except Exception:
+        return os.path.expanduser(os.environ.get("HERMES_HOME", "~/.hermes"))
 
 
 def ledger_tail(n: int = LEDGER_LINES, home: str | None = None) -> list[dict[str, Any]]:
-    """The last *n* compactions from ``<profile-home>/advanced-compression/summaries.jsonl``."""
-    path = os.path.join(home or _hermes_home(), "advanced-compression", "summaries.jsonl")
+    """Read the plugin-data ledger, falling back to the legacy file if it is absent."""
+    home_dir = home or _hermes_home()
+    path = os.path.join(home_dir, "plugin-data", "advanced-compression", "summaries.jsonl")
+    legacy = os.path.join(home_dir, "advanced-compression", "summaries.jsonl")
     rows: deque[dict[str, Any]] = deque(maxlen=n)
     try:
-        with open(path, encoding="utf-8") as fh:
+        try:
+            fh = open(path, encoding="utf-8")
+        except FileNotFoundError:
+            fh = open(legacy, encoding="utf-8")
+        with fh:
             for line in fh:
                 try:
                     row = json.loads(line)
@@ -204,7 +213,8 @@ def ledger_tail(n: int = LEDGER_LINES, home: str | None = None) -> list[dict[str
 def status() -> dict[str, Any]:
     """Effective settings with their source, the core compression values, and the ledger tail."""
     from hermes_cli.config import get_config_path, read_raw_config
-    from .engine import _load_config, compressor_kwargs, local_route_configured
+    from .settings import _load_config, compressor_kwargs, local_route_configured
+    from . import compatibility_problem
     merged_cfg, raw_cfg = _load_config(), read_raw_config()
     in_profile, in_merged = _settings_of(raw_cfg), _settings_of(merged_cfg)
     settings = {}
@@ -216,6 +226,9 @@ def status() -> dict[str, Any]:
         else:
             settings[key] = {"value": spec.get("default"), "source": "default"}
     notes = []
+    problem = compatibility_problem()
+    if problem:
+        notes.append(f"Advanced Compression unavailable ({problem}); Hermes uses its stock compressor.")
     if settings["mode"]["value"] in ("hybrid", "full") and not local_route_configured(merged_cfg):
         notes.append(f"mode {settings['mode']['value']} runs as validate: auxiliary.advanced_compression is not set")
     raw_comp = raw_cfg.get("compression") or {}
@@ -234,6 +247,7 @@ def status() -> dict[str, Any]:
         return "default"
 
     return {"config_path": str(get_config_path()), "settings": settings,
+            "engine_available": not bool(problem),
             "compression": {k: {"value": v, "source": _comp_source(k)}
                             for k, v in core.items()},
             "problems": check({k: v["value"] for k, v in settings.items() if v["source"] != "default"}),
@@ -259,7 +273,9 @@ def format_status(st: Mapping[str, Any]) -> str:
     lines = [f"Advanced Compression ({st['config_path']})", "", "Settings:"]
     for key, s in st["settings"].items():
         lines.append(f"  {key} = {json.dumps(s['value'])}  [{s['source']}]")
-    lines += ["", "Core compression (applied at the next compaction check):"]
+    heading = ("Core compression (applied at the next compaction check):" if st.get("engine_available", True)
+               else "Core compression (Advanced Compression unavailable; stock behavior applies):")
+    lines += ["", heading]
     for key, s in st["compression"].items():
         lines.append(f"  {_core_key(key)} = {json.dumps(s['value'])}  [{s['source']}]")
     for p in st["problems"]:

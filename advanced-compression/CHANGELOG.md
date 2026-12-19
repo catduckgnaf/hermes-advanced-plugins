@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.3
+
+- Harden compatibility with Hermes core: check the private compressor interface at startup and fall back to stock compaction if incompatible; apply live compression edits through public properties where supported (#59).
+- Write compaction records under `<profile-home>/plugin-data/advanced-compression/summaries.jsonl`; status falls back to the old path until the new file exists, without moving or merging history (#59).
+
 ## 0.1.2
 
 - Runtime self-configuration (#52). `/advanced-compression status` shows the effective settings, where each came from (this profile's `config.yaml`, another config layer, or the default), the core `compression:` values in force, and the last five compactions from `summaries.jsonl`. `/advanced-compression set key=value ...` validates against the new `config_schema` (core's `validate_config_schema()` for types, where any warning is a rejection, plus the schema's `choices`, `min` and `max`) and writes only `plugins.entries.advanced-compression.settings.<key>` to the active profile's `config.yaml` through `read_raw_config()` + `atomic_config_write()`, all or nothing; it applies at the next compaction. The `advanced_compression_config` tool does the same for the agent. `context.engine`, the `auxiliary.advanced_compression` model slot and core `compression:` keys are refused.
