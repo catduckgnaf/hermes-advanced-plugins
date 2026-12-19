@@ -166,6 +166,8 @@ def bump_entry(text: str, plugin: Plugin, url: str, sha: str) -> str:
     text = _set_key(text, "version", f'"{manifest["version"]}"', "sha")
     if manifest.get("requires_hermes"):
         text = _set_key(text, "requires_hermes", f'"{manifest["requires_hermes"]}"', "sha")
+    else:  # the plugin no longer declares a floor, so the entry must not keep the old one
+        text = re.sub(r"(?m)^requires_hermes:.*\n", "", text)
     raw = url.replace("https://github.com/", "https://raw.githubusercontent.com/")
     text = re.sub(re.escape(raw) + r"/[0-9a-f]{40}/", lambda _m: f"{raw}/{sha}/", text)
     block = capabilities_block(manifest)

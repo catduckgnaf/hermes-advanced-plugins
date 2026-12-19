@@ -110,6 +110,16 @@ class CatalogEntriesTest(unittest.TestCase):
         self.assertIn("1.0.0 → 1.1.0", body)
         self.assertIn(f"compare/{self.old}...{new}", body)
 
+    def test_bump_drops_a_requires_hermes_floor_the_manifest_no_longer_declares(self):
+        (self.catalog / "demo-plugin.yaml").write_text(ENTRY.format(sha=self.old))
+        manifest = self.repo / "demo-plugin" / "plugin.yaml"
+        manifest.write_text(MANIFEST.format(version="1.1.0").replace('requires_hermes: ">=1.0.0"\n', ""))
+        self.commit("no floor")
+        self.run_tool()
+        text = (self.out / "demo-plugin.yaml").read_text()
+        self.assertNotIn("requires_hermes", text)
+        self.assertIn('version: "1.1.0"', text)
+
     def test_a_plugin_untouched_since_its_pin_is_left_alone(self):
         (self.catalog / "demo-plugin.yaml").write_text(ENTRY.format(sha=self.old))
         (self.repo / "README.md").write_text("unrelated")

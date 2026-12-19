@@ -46,7 +46,9 @@ jobs:
             git clone --quiet "https://github.com/$repo" "repos/${repo#*/}"
           done
       - name: Write the entries and the pull request text
-        run: python3 -I tooling/tools/catalog_entries.py --catalog hermes-agent/plugin-catalog --out out repos/* | tee report.txt
+        run: |
+          set -euo pipefail  # a generator failure must fail the step, not be hidden by tee
+          python3 -I tooling/tools/catalog_entries.py --catalog hermes-agent/plugin-catalog --out out repos/* | tee report.txt
       - name: Check the entries with Nous's structural validator
         run: |
           set -euo pipefail
