@@ -142,7 +142,7 @@ def test_full_settings_path_is_accepted(rt, homes):
 
 def test_status_reads_ledger_and_sources(rt, homes):
     _, profile = homes
-    ledger = profile / "advanced-compression" / "summaries.jsonl"
+    ledger = profile / "plugin-data" / "advanced-compression" / "summaries.jsonl"
     ledger.parent.mkdir(parents=True)
     rows = [{"ts": i, "route": "hybrid", "mode": "hybrid", "seconds": i / 10} for i in range(8)]
     rows.append({"ts": 99, "route": None, "mode": "rules", "seconds": 0.1, "error": "SummaryRejected"})
@@ -158,6 +158,22 @@ def test_status_reads_ledger_and_sources(rt, homes):
     text = rt.command("status")
     assert "mode = \"hybrid\"  [profile]" in text and "error=SummaryRejected" in text
     assert json.loads(rt.tool({"action": "status"}))["recent"][-1]["error"] == "SummaryRejected"
+
+
+def test_ledger_tail_falls_back_to_legacy_only_when_new_file_is_absent(rt, homes):
+    _, profile = homes
+    legacy = profile / "advanced-compression" / "summaries.jsonl"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text('{"ts": 1}\n', encoding="utf-8")
+    assert rt.ledger_tail() == [{"ts": 1}]
+
+    current = profile / "plugin-data" / "advanced-compression" / "summaries.jsonl"
+    current.parent.mkdir(parents=True)
+    current.write_text('{"ts": 2}\n', encoding="utf-8")
+    assert rt.ledger_tail() == [{"ts": 2}]
+    current.write_text('', encoding="utf-8")
+    assert rt.ledger_tail() == []
+    assert legacy.read_text(encoding="utf-8") == '{"ts": 1}\n'
 
 
 def test_tool_set_round_trip(rt, homes):
@@ -218,28 +234,10 @@ def test_register_adds_command_and_tool_only_with_the_general_loader(ac, monkeyp
 
 # ---- live apply of core compression settings ---------------------------------------------------------
 
-def test_core_private_attributes_still_exist():
-    """LOUD: the live apply writes these private ContextCompressor attributes. If this fails, a Hermes release
-    renamed or removed one; update engine.AdvancedCompressor.apply_core_kwargs before shipping."""
-    import inspect
+def test_core_public_budget_setters_exist():
     from agent.context_compressor import ContextCompressor
-    import agent.context_compressor as core
-    import advanced_compression.engine as engine
-
-    eng = ContextCompressor(model="m", quiet_mode=True)
-    missing = [a for a in engine.AdvancedCompressor.CORE_PRIVATE_ATTRS if not hasattr(eng, a)]
-    assert not missing, f"Hermes core renamed ContextCompressor private attributes: {missing}"
-    for name in ("_effective_threshold_percent", "_coerce_threshold_tokens_cap", "should_compress_info"):
-        assert callable(getattr(ContextCompressor, name, None)), f"Hermes core removed ContextCompressor.{name}"
-    assert callable(getattr(core, "resolve_model_threshold", None)), "Hermes core removed resolve_model_threshold"
-    # The cache the live apply clears is the cache core's own context_length setter clears.
-    setter = inspect.getsource(ContextCompressor.context_length.fset)
-    for attr in ("_threshold_tokens", "_tail_token_budget"):
-        assert attr in setter, f"core's context_length setter no longer clears {attr}; recheck apply_core_kwargs"
-    # The cached values are what the public properties read.
-    eng.context_length = 1_000_000
-    assert eng.threshold_tokens and eng._threshold_tokens == eng.threshold_tokens
-    assert eng.tail_token_budget and eng._tail_token_budget == eng.tail_token_budget
+    for name in ("threshold_tokens", "tail_token_budget"):
+        assert getattr(ContextCompressor, name).fset is not None
 
 
 def test_compression_edit_applies_at_the_next_check(homes, ac):
@@ -256,7 +254,7 @@ def test_compression_edit_applies_at_the_next_check(homes, ac):
     _write(profile / "config.yaml", cfg)
     eng.should_compress_info(prompt_tokens=0)
 
-    assert eng._config_threshold_percent == pytest.approx(0.6)
+    assert eng.threshold_percent == pytest.approx(0.6)
     assert eng.threshold_tokens > before  # recomputed from the new percent, not the cached value
     assert eng.protect_last_n == 8 and eng.tail_mode == "legacy" and eng.summary_target_ratio == pytest.approx(0.3)
     assert eng.tail_token_budget != budget_before
@@ -292,18 +290,34 @@ def test_failed_config_read_preserves_live_settings(homes, ac, monkeypatch):
     cfg["compression"].update({"threshold": 0.6, "protect_last_n": 8})  # non-default, so a reset would show
     _write(profile / "config.yaml", cfg)
     eng.should_compress_info(prompt_tokens=0)
-    assert eng.protect_last_n == 8 and eng._config_threshold_percent == pytest.approx(0.6)
+    assert eng.protect_last_n == 8 and eng.threshold_percent == pytest.approx(0.6)
 
     monkeypatch.setattr(engine, "_load_config_strict", lambda: None)
     eng.should_compress_info(prompt_tokens=0)
     assert eng.protect_last_n == 8
-    assert eng._config_threshold_percent == pytest.approx(0.6)
+    assert eng.threshold_percent == pytest.approx(0.6)
+
+
+def test_status_available_when_engine_import_fails(rt, homes, ac, monkeypatch):
+    import builtins
+    real_import = builtins.__import__
+
+    def guarded(name, *args, **kwargs):
+        if name.endswith("engine"):
+            raise ImportError("engine unavailable")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(ac, "_compatibility_problem", "missing ContextCompressor")
+    monkeypatch.setattr(builtins, "__import__", guarded)
+    assert "stock compressor" in rt.command("status")
+    result = json.loads(rt.tool({"action": "status"}))
+    assert result["ok"] and any("missing ContextCompressor" in note for note in result["notes"])
 
 
 def test_status_reports_merged_core_compression_source(rt, homes, monkeypatch):
-    import advanced_compression.engine as engine
+    import advanced_compression.settings as settings
     merged = {**PROFILE_CFG, "compression": {**PROFILE_CFG["compression"], "target_ratio": 0.35}}
-    monkeypatch.setattr(engine, "_load_config", lambda: merged)
+    monkeypatch.setattr(settings, "_load_config", lambda: merged)
     st = rt.status()
     assert st["compression"]["threshold_percent"]["source"] == "profile"
     assert st["compression"]["summary_target_ratio"] == {"value": 0.35, "source": "config"}

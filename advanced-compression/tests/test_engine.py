@@ -87,7 +87,8 @@ def test_summary_call_uses_local_task_first(engine_mod, monkeypatch, tmp_path):
     assert seen["local"][0]["purpose"] == "advanced-compression.summary"
     assert seen["local"][0]["max_tokens"] == 1600
     assert "## Completed Actions\n1. terminal" in out and "KeyError fixed" in out
-    rows = [json.loads(l) for l in (tmp_path / "advanced-compression" / "summaries.jsonl").read_text().splitlines()]
+    rows = [json.loads(l) for l in (tmp_path / "plugin-data" / "advanced-compression" / "summaries.jsonl").read_text().splitlines()]
+    assert not (tmp_path / "advanced-compression" / "summaries.jsonl").exists()
     assert rows[-1]["route"] == "hybrid" and "content" not in rows[-1]
 
 

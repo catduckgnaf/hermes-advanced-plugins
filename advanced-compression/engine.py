@@ -10,6 +10,7 @@ core's method does.
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from contextlib import nullcontext
 import logging
 import os
@@ -19,6 +20,7 @@ from typing import Any
 import agent.context_compressor as _core
 
 from . import evidence, notices, pipeline
+from .settings import compressor_kwargs, local_route_configured
 
 log = logging.getLogger("advanced-compression")
 PLUGIN = "advanced-compression"
@@ -46,42 +48,10 @@ def plugin_settings(cfg: dict[str, Any]) -> dict[str, Any]:
     return dict(entry.get("settings") or entry.get("config") or {})
 
 
-def local_route_configured(cfg: dict[str, Any]) -> bool:
-    task = ((cfg.get("auxiliary") or {}).get(TASK)) or {}
-    return bool(str(task.get("provider") or "").strip() not in ("", "auto") or task.get("base_url"))
-
-
-def _num(value: Any, default: float, cast=float) -> Any:
-    try:
-        return cast(value) if value is not None else default
-    except (TypeError, ValueError):
-        return default
-
-
-def compressor_kwargs(cfg: dict[str, Any]) -> dict[str, Any]:
-    """ContextCompressor kwargs from the same ``compression`` keys and defaults core's agent_init uses
-    (read here, not through core's private parser). Codex threshold autoraise is core's and does not
-    apply to plugin engines (agent_init drops its notice for them)."""
-    c = cfg.get("compression") or {}
-    cap = c.get("threshold_tokens")
-    return dict(
-        threshold_percent=_num(c.get("threshold"), 0.5), protect_first_n=max(0, _num(c.get("protect_first_n"), 3, int)),
-        protect_last_n=_num(c.get("protect_last_n"), 20, int), summary_target_ratio=_num(c.get("target_ratio"), 0.2),
-        abort_on_summary_failure=str(c.get("abort_on_summary_failure", False)).strip().lower() in ("1", "true", "yes", "on"),
-        model_thresholds={str(k): float(v) for k, v in (c.get("model_thresholds") or {}).items()
-                          if isinstance(v, (int, float)) and not isinstance(v, bool)},
-        threshold_tokens_cap=_num(cap, None, int) if cap is not None else None,
-        proactive_prune_tokens=max(0, _num(c.get("proactive_prune_tokens"), 0, int)),
-        proactive_prune_min_result_chars=_num(c.get("proactive_prune_min_result_chars"), 8000, int),
-        proactive_prune_min_reclaim_tokens=max(0, _num(c.get("proactive_prune_min_reclaim_tokens"), 4096, int)),
-        min_tail_user_messages=max(1, _num(c.get("min_tail_user_messages"), 1, int)),
-        tail_mode=str(c.get("tail_mode", "lean")).strip().lower())
-
-
 def _record(home_dir: str, row: dict[str, Any]) -> None:
     """One line per compaction (routes, timings, reasons; never content) for measuring speed and health."""
     try:
-        path = os.path.join(home_dir, "advanced-compression", "summaries.jsonl")
+        path = os.path.join(home_dir, "plugin-data", "advanced-compression", "summaries.jsonl")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(row) + "\n")
@@ -124,13 +94,23 @@ class AdvancedCompressor(_core.ContextCompressor):
         cfg = _load_config() if cfg is None else cfg
         kwargs = compressor_kwargs(cfg)
         engine = cls(model="", quiet_mode=True, custom_providers=cfg.get("custom_providers") or None, **kwargs)
-        engine._ac_core_kwargs = kwargs
+        engine._ac_core_kwargs = deepcopy(kwargs)
+        engine._ac_live_edited = False
         return engine
 
-    # Core attributes the live apply writes. Private ones are core's, not an API: tests/test_runtime.py
-    # fails loudly if a Hermes release renames any of them.
-    CORE_PRIVATE_ATTRS = ("_threshold_tokens", "_tail_token_budget", "_config_threshold_percent",
-                          "_base_threshold_percent", "_resolved_context_length")
+    _LIVE_SETTINGS = ("threshold_percent", "threshold_tokens_cap", "protect_first_n", "protect_last_n",
+                      "tail_mode", "summary_target_ratio", "model_thresholds", "abort_on_summary_failure",
+                      "proactive_prune_tokens", "proactive_prune_min_result_chars",
+                      "proactive_prune_min_reclaim_tokens", "min_tail_user_messages")
+
+    def update_model(self, *args, **kwargs):
+        result = super().update_model(*args, **kwargs)
+        if getattr(self, "_ac_live_edited", False):
+            try:
+                self.apply_core_kwargs(self._ac_core_kwargs, force=True)
+            except Exception as exc:
+                log.warning("advanced-compression: could not reapply settings after model change (%s)", type(exc).__name__)
+        return result
 
     def should_compress_info(self, prompt_tokens: int | None = None):
         """Core's check, after reapplying the profile's ``compression:`` settings when they changed.
@@ -146,36 +126,48 @@ class AdvancedCompressor(_core.ContextCompressor):
             log.debug("advanced-compression: compression settings not reapplied: %s", exc)
         return super().should_compress_info(prompt_tokens)
 
-    def apply_core_kwargs(self, kw: dict[str, Any]) -> bool:
-        """Apply ``compressor_kwargs`` to this engine the way core's ``__init__`` does; True when anything changed.
-
-        Unchanged settings are a no-op, so runtime corrections core made (a context step-down, a model switch)
-        are kept. On a change the cached trigger and tail budget are cleared, exactly as core's
-        ``context_length`` setter does, and recompute on next use."""
-        if kw == getattr(self, "_ac_core_kwargs", None):
+    def apply_core_kwargs(self, kw: dict[str, Any], *, force: bool = False) -> bool:
+        """Derive edited settings with a stock compressor, without changing its private caches."""
+        changed = kw != getattr(self, "_ac_core_kwargs", None)
+        if not changed and not getattr(self, "_ac_live_edited", False):
             return False
-        self._ac_core_kwargs = dict(kw)
-        tail_mode = kw["tail_mode"]
-        self.tail_mode = tail_mode if tail_mode in ("legacy", "lean") else "lean"
-        self.model_thresholds = kw["model_thresholds"] or {}
-        self._config_threshold_percent = kw["threshold_percent"]
-        self._base_threshold_percent = _core.resolve_model_threshold(
-            self.model, self.model_thresholds, kw["threshold_percent"], self.provider)
-        window = self._resolved_context_length
-        self.threshold_percent = (self._effective_threshold_percent(window, self._base_threshold_percent)
-                                  if window else self._base_threshold_percent)
-        self.threshold_tokens_cap = self._coerce_threshold_tokens_cap(kw["threshold_tokens_cap"])
-        self.protect_first_n, self.protect_last_n = kw["protect_first_n"], kw["protect_last_n"]
-        self.summary_target_ratio = max(0.10, min(kw["summary_target_ratio"], 0.80))
-        self.abort_on_summary_failure = kw["abort_on_summary_failure"]
-        self.proactive_prune_tokens = int(kw["proactive_prune_tokens"] or 0)
-        self.proactive_prune_min_result_chars = max(getattr(_core, "_PRUNE_MIN_CHARS", 200),
-                                                    int(kw["proactive_prune_min_result_chars"] or 8000))
-        self.proactive_prune_min_reclaim_tokens = max(0, int(kw["proactive_prune_min_reclaim_tokens"] or 0))
-        self.min_tail_user_messages = kw["min_tail_user_messages"]
-        self._threshold_tokens = self._tail_token_budget = None
+        if getattr(self, "_ac_live_disabled", False):
+            return False
+        for name in ("threshold_tokens", "tail_token_budget"):
+            prop = getattr(_core.ContextCompressor, name, None)
+            if not isinstance(prop, property) or prop.fset is None:
+                log.warning("advanced-compression: live settings disabled; core lacks %s setter", name)
+                self._ac_live_disabled = True
+                return False
+        runtime = (self.model, self.provider, self.base_url, self.context_length,
+                   getattr(self, "api_mode", ""), getattr(self, "max_tokens", None))
+        if not changed and not force and runtime == getattr(self, "_ac_live_runtime", None):
+            return False
+        stock = _core.ContextCompressor(model=self.model, quiet_mode=True,
+                                        custom_providers=getattr(self, "custom_providers", None), **kw)
+        stock.update_model(model=self.model, provider=self.provider, base_url=self.base_url,
+                           api_key=self.api_key, api_mode=getattr(self, "api_mode", ""),
+                           context_length=self.context_length, max_tokens=getattr(self, "max_tokens", None))
+        # Core does not expose the feasibility-probe ceiling publicly. Preserve it without
+        # changing the live engine's state; compute the stock tail against the clamped trigger.
+        ceiling = getattr(self, "_aux_context_ceiling", None)
+        if isinstance(ceiling, int) and 0 < ceiling < stock.threshold_tokens:
+            stock.threshold_tokens = ceiling
+            tail_source = _core.ContextCompressor(model=self.model, quiet_mode=True, **kw)
+            tail_source.context_length = self.context_length
+            tail_source.threshold_tokens = ceiling
+            tail_budget = tail_source.tail_token_budget
+        else:
+            tail_budget = stock.tail_token_budget
+        for name in self._LIVE_SETTINGS:
+            setattr(self, name, deepcopy(getattr(stock, name)))
+        self.threshold_tokens = stock.threshold_tokens
+        self.tail_token_budget = tail_budget
+        self._ac_core_kwargs = deepcopy(kw)
+        self._ac_live_edited = True
+        self._ac_live_runtime = runtime
         log.info("advanced-compression: compression settings reapplied (threshold %.2f, protect_last_n %d, tail %s)",
-                 self._config_threshold_percent, self.protect_last_n, self.tail_mode)
+                 self.threshold_percent, self.protect_last_n, self.tail_mode)
         return True
 
     def clone_for_agent(self) -> "AdvancedCompressor":
