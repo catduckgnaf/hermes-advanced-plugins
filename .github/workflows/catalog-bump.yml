@@ -1,0 +1,77 @@
+name: Catalog bump
+
+# Prepares the Hermes plugin catalog pull request for a release. Updates reach catalog users only
+# through a pull request on NousResearch/hermes-agent that moves each entry's pinned commit
+# (plugin-catalog/README.md, rules 2 and 4). This workflow writes the edited entries and the pull
+# request text for every plugin repository listed below, checks them with Nous's own structural
+# validator, and uploads them as the `catalog-bump` artifact. It opens nothing on GitHub: a person
+# copies the entries into a branch of their hermes-agent fork and opens the pull request.
+on:
+  workflow_dispatch:
+    inputs:
+      repos:
+        description: "Plugin repositories to pin at the head of their default branch (owner/name, space separated)"
+        type: string
+        default: "catduckgnaf/hermes-advanced-plugins catduckgnaf/hermes-advanced-github catduckgnaf/hermes-drive-pane"
+
+permissions:
+  contents: read
+
+jobs:
+  catalog-bump:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tooling
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: NousResearch/hermes-agent
+          ref: main
+          path: hermes-agent
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Clone the plugin repositories with full history
+        env:
+          REPOS: ${{ inputs.repos }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          mkdir repos
+          for repo in $REPOS; do
+            [[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || { echo "::error::not an owner/name: $repo"; exit 1; }
+            git clone --quiet "https://github.com/$repo" "repos/${repo#*/}"
+          done
+      - name: Write the entries and the pull request text
+        run: |
+          set -euo pipefail  # a generator failure must fail the step, not be hidden by tee
+          python3 -I tooling/tools/catalog_entries.py --catalog hermes-agent/plugin-catalog --out out repos/* | tee report.txt
+      - name: Check the entries with Nous's structural validator
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          entries=(out/*.yaml)
+          if (( ${#entries[@]} == 0 )); then
+            echo "No entry changed."
+            exit 0
+          fi
+          # The same pin Nous's Plugin Catalog CI installs for this script.
+          python3 -m pip install --quiet ruamel.yaml==0.18.17
+          python3 hermes-agent/scripts/validate_plugin_catalog.py "${entries[@]}"
+      - name: Summary
+        if: always()
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          {
+            if [[ -f report.txt ]]; then echo '```'; cat report.txt; echo '```'; else echo "The generator wrote no report."; fi
+            for body in out/PR-*.md; do echo; echo "---"; echo; cat "$body"; done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: catalog-bump
+          path: out/
