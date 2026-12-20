@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.4
+
+- **Upgrade:** Old `embedding_url` and `rerank_url` values are ignored. To resume sending transcript excerpts, review the switches in your profile’s plugin settings and enter trusted destinations in `owner_embedding_url` and `owner_rerank_url`. The model tool and `/advanced-compression set` can no longer enable these services or change their destinations.
+- Notices use only the active profile’s Advanced Inbox helper. Its environment contains only `HERMES_HOME`.
+
 ## 0.1.3
 
 - Harden compatibility with Hermes core: check the private compressor interface at startup and fall back to stock compaction if incompatible; apply live compression edits through public properties where supported (#59).

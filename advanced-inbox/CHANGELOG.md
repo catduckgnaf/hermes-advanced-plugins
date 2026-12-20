@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.7
+
+- Switching profiles no longer reuses another installation’s fix or Clarify helper. Fallback imports, including their submodules, are scoped to the profile and resolved installation path. Fix handlers receive the active profile name.
+
 ## 0.1.6
 
 - **Filter** (#34): Everything, Unread (unread items and open questions) or Errors (`level: error` notices), combined with the selected section. Section counts follow the filter; the last choice is kept in `ctx.storage`. `GET /items` takes `unread` and `level`; `hermes advanced-inbox list` takes `--unread` and `--level`.
