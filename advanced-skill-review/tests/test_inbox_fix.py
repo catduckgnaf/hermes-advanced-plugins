@@ -88,6 +88,18 @@ def test_arguments_are_checked_again(plugin, failed):
     assert not plugin.inbox_fix(key(failed), "rm", args(failed))["ok"]
 
 
+@pytest.mark.parametrize('action', ['retry', 'reject'])
+def test_foreign_failure_is_not_authority(plugin, failed, monkeypatch, action):
+    monkeypatch.setattr(plugin, '_caller_profile', lambda: 'other')
+    assert not plugin.inbox_fix(key(failed), action, args(failed))['ok']
+
+
+def test_reject_needs_a_recorded_failure(plugin, hermes, monkeypatch, notices):
+    pid = stage(monkeypatch, hermes[1], 'demo-pending')
+    out = plugin.inbox_fix(key(pid), 'reject', args(pid))
+    assert not out['ok'] and 'no failed approval' in out['message']
+
+
 def test_retry_needs_a_recorded_failure(plugin, hermes, monkeypatch, notices):
     root, prof = hermes
     pid = stage(monkeypatch, prof, "demo-nofail")
