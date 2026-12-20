@@ -57,8 +57,8 @@ def test_schema_covers_every_pipeline_setting(rt, ac):
     schema = rt.schema()
     missing = set(pipeline.DEFAULTS) - set(schema)
     assert not missing, f"config_schema lacks {missing}"
-    for key in ("embedding_url", "embedding_model", "embedding_timeout", "embedding_top_k",
-                "rerank_url", "rerank_model", "rerank_timeout", "rerank_top_k"):
+    for key in ("owner_embedding_url", "embedding_model", "embedding_timeout", "embedding_top_k",
+                "owner_rerank_url", "rerank_model", "rerank_timeout", "rerank_top_k"):
         assert key in schema
     # Defaults in the schema are the ones the code uses (rules_fallback's runtime default lives in the engine).
     for key, value in pipeline.DEFAULTS.items():

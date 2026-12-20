@@ -91,7 +91,9 @@ def test_arguments_are_checked_again(plugin, failed):
 @pytest.mark.parametrize('action', ['retry', 'reject'])
 def test_foreign_failure_is_not_authority(plugin, failed, monkeypatch, action):
     monkeypatch.setattr(plugin, '_caller_profile', lambda: 'other')
-    assert not plugin.inbox_fix(key(failed), action, args(failed))['ok']
+    monkeypatch.setattr(plugin.actions, 'apply_decision', lambda *a, **k: pytest.fail('foreign action'))
+    out = plugin.inbox_fix(key(failed), action, args(failed))
+    assert not out['ok'] and 'own profile' in out['message']
 
 
 def test_reject_needs_a_recorded_failure(plugin, hermes, monkeypatch, notices):

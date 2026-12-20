@@ -30,7 +30,7 @@ def test_post_goes_inbox_only_with_a_stable_key(ac, tmp_path):
     assert args[args.index("--level") + 1] == "warning" and args[-1] == "text"
 
 
-def test_profile_home_finds_root_inbox_and_missing_inbox_is_silent(ac, tmp_path):
+def test_profile_home_ignores_root_inbox(ac, tmp_path):
     root = tmp_path
     (root / "plugins" / "advanced-inbox").mkdir(parents=True)
     (root / "plugins" / "advanced-inbox" / "inbox_spool.py").write_text("")

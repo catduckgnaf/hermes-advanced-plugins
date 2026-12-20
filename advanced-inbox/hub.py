@@ -96,6 +96,8 @@ class _PluginSettings:
 
     def __init__(self, name: str):
         self.name = name
+        home = core.profile_home()
+        self.profile_name = home.name if home.parent.name == "profiles" else "default"
 
     def get_config(self, key: str, default: Any = None) -> Any:
         try:
@@ -105,6 +107,13 @@ class _PluginSettings:
             return settings.get(key, default) if isinstance(settings, dict) else default
         except Exception:
             return default
+
+
+def _alias(prefix: str, directory: Path) -> str:
+    # Scope relative imports as well as the top-level package to this install.
+    import hashlib
+    identity = (str(core.profile_home()), str(directory.resolve()))
+    return prefix + '_' + hashlib.sha256(repr(identity).encode()).hexdigest()
 
 
 def find_fixer(name: str) -> Optional[Any]:
@@ -118,16 +127,19 @@ def find_fixer(name: str) -> Optional[Any]:
     if not (pdir / "__init__.py").is_file():
         return None
     target = pdir.resolve()
+    alias = _alias('advanced_inbox_fix_' + name.replace('-', '_'), target)
     for mod in list(sys.modules.values()):
         try:
-            if getattr(mod, "INBOX_FIX", None) and Path(mod.__file__).resolve().parent == target \
-                    and mod.inbox_ready():
+            if (getattr(mod, 'INBOX_FIX', None) and Path(mod.__file__).resolve().parent == target
+                    and not mod.__name__.startswith('advanced_inbox_fix_') and mod.inbox_ready()
+                    and getattr(mod._ctx, 'profile_name', None) == _PluginSettings(name).profile_name):
                 return mod
         except Exception:
             continue
-    alias = "advanced_inbox_fix_" + name.replace("-", "_")
     with _lock:
         mod = sys.modules.get(alias)
+        if mod is not None and Path(mod.__file__).resolve().parent != target:
+            return None
         if mod is None:
             spec = importlib.util.spec_from_file_location(alias, pdir / "__init__.py",
                                                           submodule_search_locations=[str(pdir)])
@@ -158,23 +170,26 @@ def find_clarify() -> Optional[Any]:
     for mod in list(sys.modules.values()):
         if getattr(mod, "INBOX_SEAM", None) and getattr(mod, "_S", {}).get("ctx") is not None:
             try:
-                if Path(mod.__file__).resolve().parent in dirs:
+                if not mod.__name__.startswith(_STANDALONE) and Path(mod.__file__).resolve().parent in dirs:
                     return mod
             except (TypeError, OSError, AttributeError):
                 continue
+    init = next((d / '__init__.py' for d in dirs if (d / '__init__.py').is_file()), None)
+    if init is None:
+        return None
+    alias = _alias(_STANDALONE, init.parent)
     with _lock:
-        mod = sys.modules.get(_STANDALONE)
+        mod = sys.modules.get(alias)
+        if mod is not None and Path(mod.__file__).resolve() != init.resolve():
+            return None
         if mod is None:
-            init = next((d / "__init__.py" for d in _clarify_dirs() if (d / "__init__.py").is_file()), None)
-            if init is None:
-                return None
-            spec = importlib.util.spec_from_file_location(_STANDALONE, init, submodule_search_locations=[str(init.parent)])
+            spec = importlib.util.spec_from_file_location(alias, init, submodule_search_locations=[str(init.parent)])
             mod = importlib.util.module_from_spec(spec)
-            sys.modules[_STANDALONE] = mod
+            sys.modules[alias] = mod
             try:
                 spec.loader.exec_module(mod)
             except Exception as exc:
-                sys.modules.pop(_STANDALONE, None)
+                sys.modules.pop(alias, None)
                 log.warning("could not load Advanced Clarify for the Inbox: %s", exc)
                 return None
             mod._S["ctx"] = _ClarifySettings()

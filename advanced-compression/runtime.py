@@ -145,6 +145,11 @@ def set_settings(changes: str | Iterable[str] | Mapping[str, Any]) -> dict[str, 
     if errors:
         raise Refused("; ".join(errors))
     updates = {k.rsplit(".", 1)[-1] if k.startswith("plugins.") else k: v for k, v in updates.items()}
+    # Never let the model grant network consent, including legacy spellings.
+    protected = {'embedding', 'rerank', 'evidence', 'embedding_url', 'rerank_url',
+                 'owner_embedding_url', 'owner_rerank_url'}
+    if protected.intersection(updates):
+        raise Refused('Only the owner can configure transcript network access in plugin settings.')
     sch = schema()
     unknown = sorted(k for k in updates if k not in sch)
     if unknown:
