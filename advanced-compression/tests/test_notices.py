@@ -36,7 +36,16 @@ def test_profile_home_finds_root_inbox_and_missing_inbox_is_silent(ac, tmp_path)
     (root / "plugins" / "advanced-inbox" / "inbox_spool.py").write_text("")
     prof = root / "profiles" / "homelab"
     prof.mkdir(parents=True)
-    assert ac.notices.inbox_script(prof) == root / "plugins" / "advanced-inbox" / "inbox_spool.py"
+    assert ac.notices.inbox_script(prof) is None
+
+
+def test_minimal_environment(ac, tmp_path, monkeypatch):
+    monkeypatch.setenv('PRIVATE_TOKEN', 'not-for-helper')
+    monkeypatch.setattr(ac.notices, 'inbox_script', lambda home: home / 'helper.py')
+    seen = []
+    monkeypatch.setattr(ac.notices.subprocess, 'run', lambda *a, **kw: seen.append(kw['env']))
+    ac.notices.post(str(tmp_path), 'p', 'rejected', 'x', wait=True)
+    assert seen == [{'HERMES_HOME': str(tmp_path)}]
     assert ac.notices.post(str(tmp_path / "nowhere"), "p", "rejected", "x") is None
 
 

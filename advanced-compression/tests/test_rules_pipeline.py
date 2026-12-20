@@ -243,6 +243,9 @@ def test_rerank_reorders_the_shortlist_and_fails_open(ac, request_messages):
 
 def test_embedding_and_rerank_switches_are_off_by_default(ac):
     url = {"embedding_url": "http://127.0.0.1:9/v1", "rerank_url": "http://127.0.0.1:9"}
+    legacy = {**url, 'embedding': True, 'rerank': True, 'evidence': 'embed'}
+    assert ac.evidence.embedder(legacy) is None and ac.evidence.reranker(legacy) is None
+    url = {'owner_' + key: value for key, value in url.items()}
     assert ac.evidence.embedder(url) is None and ac.evidence.reranker(url) is None
     assert ac.evidence.embedder({**url, "embedding": True}) is not None
     assert ac.evidence.reranker({**url, "rerank": True}) is None  # rerank needs embedding

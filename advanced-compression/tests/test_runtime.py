@@ -71,6 +71,18 @@ def test_schema_covers_every_pipeline_setting(rt, ac):
     assert rt.check({k: s["default"] for k, s in schema.items()}) == []
 
 
+@pytest.mark.parametrize('key,value', [('embedding', True), ('rerank', True), ('evidence', 'embed'),
+    ('embedding_url', 'https://example.invalid'), ('rerank_url', 'https://example.invalid'),
+    ('owner_embedding_url', 'https://example.invalid'), ('owner_rerank_url', 'https://example.invalid')])
+def test_owner_only(rt, homes, key, value):
+    path = homes[1] / 'config.yaml'
+    before = path.read_bytes()
+    for prefix in ('', 'plugins.entries.advanced-compression.settings.'):
+        with pytest.raises(rt.Refused):
+            rt.set_settings({'mode': 'rules', prefix + key: value})
+        assert path.read_bytes() == before
+
+
 def test_set_validates_and_writes_the_profile_config_only(rt, homes):
     root, profile = homes
     from hermes_cli.config import get_config_path
