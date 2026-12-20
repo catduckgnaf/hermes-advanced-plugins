@@ -249,7 +249,8 @@ def test_find_fixer_needs_the_plugin_enabled_in_this_profile(env, monkeypatch):
 
 
 @pytest.mark.parametrize('name', ['advanced-cron', 'advanced-clarify'])
-def test_fallback_follows_install(env, monkeypatch, name):
+def test_fallback_follows_install(tmp_path, monkeypatch, name):
+    env = tmp_path
     monkeypatch.setattr(hub_mod, 'enabled_plugins', lambda: [name])
     monkeypatch.setattr(hub_mod, '_clarify_enabled', lambda: True)
     for home in (env, env / 'profiles' / 'other'):

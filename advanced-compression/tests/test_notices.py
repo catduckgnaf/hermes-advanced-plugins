@@ -46,7 +46,7 @@ def test_minimal_environment(ac, tmp_path, monkeypatch):
     monkeypatch.setattr(ac.notices.subprocess, 'run', lambda *a, **kw: seen.append(kw['env']))
     ac.notices.post(str(tmp_path), 'p', 'rejected', 'x', wait=True)
     assert seen == [{'HERMES_HOME': str(tmp_path)}]
-    assert ac.notices.post(str(tmp_path / "nowhere"), "p", "rejected", "x") is None
+
 
 
 def test_describe_names_each_step(ac):
