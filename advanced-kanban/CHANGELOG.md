@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.2
 
 - Fix: a chat caller is now subscribed to the continuation card `kanban_wait_then` creates for it, through the same core helper `kanban_create` uses. The card used to be created with no subscriber, so the chat that asked for it never heard that it finished, blocked or went to triage.
 - A card that a block loop sends to triage gets one "Card needs you" notice in the Advanced Inbox (Kanban section, key `kanban:triage:<card>`), once per triage entry, with the worker's block reason. Core runs nothing in triage and tells only a subscribed chat. Follows the `notices` setting; the entries already noticed are kept in `<root>/plugin-data/advanced-kanban/triage-notices.json`.
