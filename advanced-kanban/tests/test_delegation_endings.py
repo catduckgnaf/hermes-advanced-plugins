@@ -1,0 +1,124 @@
+"""Delegation endings: a running subagent is never Done; an unverified change gets a card."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+
+import pytest
+
+
+def _load_sibling(name: str, filename: str):
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(filename))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules[name]
+
+
+_waits = _load_sibling("advanced_kanban_wait_in_place_helpers", "test_wait_in_place.py")
+FakeBoard, ak = _waits.FakeBoard, _waits.ak
+
+DISPATCHED = json.dumps({"status": "dispatched", "mode": "background", "delegation_id": "deleg_1", "count": 1,
+                         "goals": ["Configure Home Assistant"]})
+RETURNED = "[ASYNC DELEGATION BATCH COMPLETE \u2014 deleg_1]\n**Done.** Both printer lights are off."
+UNDERWAY = "I handed the Home Assistant changes to the coding profile. **Done:** the work is underway."
+UNVERIFIED = ("The worker reports the lights are off, but I could not check it.\n\n"
+              "**Blocked:** the configuration still needs verification by the Home Assistant owner.")
+
+
+@pytest.fixture
+def board(monkeypatch):
+    board = FakeBoard()
+    _waits.install_fake_core(monkeypatch, board)
+    settings = {}
+    monkeypatch.setitem(ak._S, "ctx", SimpleNamespace(get_config=lambda key, default=None: settings.get(key, default)))
+    monkeypatch.setattr(ak, "_turns", {})
+    monkeypatch.setattr(ak, "_profile_names", lambda: ["3dprinting", "coding", "homeassistant", "homelab"])
+    monkeypatch.setenv("HERMES_PROFILE", "3dprinting")
+    subscribed = []
+    tools = ModuleType("tools")
+    tools.__path__ = []
+    kanban_tools = ModuleType("tools.kanban_tools")
+    kanban_tools._maybe_auto_subscribe = lambda conn, task_id: subscribed.append(task_id) or True
+    tools.kanban_tools = kanban_tools
+    monkeypatch.setitem(sys.modules, "tools", tools)
+    monkeypatch.setitem(sys.modules, "tools.kanban_tools", kanban_tools)
+    board.settings, board.subscribed = settings, subscribed
+    return board
+
+
+def test_done_while_the_subagent_still_runs_becomes_waiting(board):
+    ak._on_turn_start(session_id="s1", user_message="turn the lights off")
+    ak._on_tool_done(tool_name="delegate_task", result=DISPATCHED, session_id="s1")
+    out = ak._fix_ending(response_text=UNDERWAY, session_id="s1")
+    assert out == UNDERWAY.replace("**Done:**", "**Waiting:**") and board.created == 0
+    plain = "Handed off.\nDone: the work is underway."
+    assert ak._fix_ending(response_text=plain, session_id="s1") == "Handed off.\nWaiting: the work is underway."
+
+
+def test_done_is_left_alone_without_a_running_subagent(board):
+    ak._on_turn_start(session_id="s1", user_message="rename the file")
+    assert ak._fix_ending(response_text="**Done:** renamed.", session_id="s1") is None
+    # a foreground batch already returned inside the turn: Done is honest
+    ak._on_tool_done(tool_name="delegate_task", result=json.dumps({"results": [{"status": "completed"}]}), session_id="s1")
+    assert ak._fix_ending(response_text="**Done:** both checks pass.", session_id="s1") is None
+    assert ak._fix_ending(response_text="**Done:** fine.", session_id="another-session") is None
+
+
+def test_the_next_turn_starts_clean(board):
+    ak._on_turn_start(session_id="s1", user_message="go")
+    ak._on_tool_done(tool_name="delegate_task", result=DISPATCHED, session_id="s1")
+    ak._on_turn_start(session_id="s1", user_message="thanks")
+    assert ak._fix_ending(response_text="**Done:** nothing left.", session_id="s1") is None
+
+
+def test_blocked_on_an_unverified_change_opens_a_card_for_the_named_owner(board):
+    ak._on_turn_start(session_id="s1", user_message=RETURNED)
+    out = ak._fix_ending(response_text=UNVERIFIED, session_id="s1")
+    [card] = [t for k, t in board.tasks.items() if k != "card-1"]
+    assert out == UNVERIFIED + f"\n\nOpened card `{card.id}` for `homeassistant` to verify and fix this."
+    assert card.assignee == "homeassistant" and card.created_by == "3dprinting" and card.status == "ready"
+    assert card.title.startswith("Verify delegated change: the configuration still needs verification")
+    assert "Both printer lights are off" in card.body and "could not check it" in card.body
+    assert board.subscribed == [card.id]
+    # the same turn asked again (the hook is idempotent per turn in core, but never two cards here)
+    assert ak._fix_ending(response_text=UNVERIFIED, session_id="s1") is None and board.created == 1
+
+
+def test_no_named_profile_falls_back_to_the_setting(board):
+    board.settings["verify_card_assignee"] = "homelab"
+    ak._on_turn_start(session_id="s1", user_message=RETURNED)
+    out = ak._fix_ending(response_text="**Blocked:** I could not confirm the change took effect.", session_id="s1")
+    assert out.endswith("for `homelab` to verify and fix this.")
+
+
+def test_blocked_is_left_alone_when_a_card_exists_or_nothing_is_unverified(board):
+    ak._on_turn_start(session_id="s1", user_message=RETURNED)
+    ak._on_tool_done(tool_name="kanban_create", result="{}", session_id="s1")
+    assert ak._fix_ending(response_text=UNVERIFIED, session_id="s1") is None
+    ak._on_turn_start(session_id="s2", user_message=RETURNED)
+    assert ak._fix_ending(response_text="**Blocked:** which printer did you mean?", session_id="s2") is None
+    ak._on_turn_start(session_id="s3", user_message="no delegation here")
+    assert ak._fix_ending(response_text=UNVERIFIED, session_id="s3") is None
+    assert board.created == 0
+
+
+def test_setting_off_touches_nothing(board):
+    board.settings["delegation_endings"] = False
+    ak._on_turn_start(session_id="s1", user_message="go")
+    ak._on_tool_done(tool_name="delegate_task", result=DISPATCHED, session_id="s1")
+    assert ak._fix_ending(response_text=UNDERWAY, session_id="s1") is None
+    ak._on_turn_start(session_id="s2", user_message=RETURNED)
+    assert ak._fix_ending(response_text=UNVERIFIED, session_id="s2") is None and board.created == 0
+
+
+def test_a_card_that_cannot_be_opened_leaves_the_reply_alone(board, monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("board locked")
+    monkeypatch.setattr(sys.modules["hermes_cli"].kanban_db, "create_task", boom)
+    ak._on_turn_start(session_id="s1", user_message=RETURNED)
+    assert ak._fix_ending(response_text=UNVERIFIED, session_id="s1") is None
