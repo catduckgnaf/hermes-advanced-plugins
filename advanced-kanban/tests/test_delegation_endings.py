@@ -121,20 +121,20 @@ def test_a_card_that_cannot_be_opened_is_said_in_the_reply_and_the_inbox(board, 
         raise RuntimeError("board locked")
     monkeypatch.setattr(sys.modules["hermes_cli"].kanban_db, "create_task", boom)
     notices = []
-    monkeypatch.setattr(ak, "_inbox_notice", lambda task, brd, title, text, level, key=None:
-                        notices.append((task.id, title, level, key, text)))
+    monkeypatch.setattr(ak, "_inbox_notice", lambda task, brd, title, text, level, key=None, always=False:
+                        notices.append((task.id, title, level, key, text, always)) or True)
     ak._on_turn_start(session_id="s1", user_message=RETURNED)
     out = ak._fix_ending(response_text=UNVERIFIED, session_id="s1")
     assert out == (UNVERIFIED + "\n\nNo verify card could be opened (RuntimeError: board locked). "
-                   "Nobody has been asked to check this yet.")
-    [(card, title, level, key, text)] = notices
-    assert (card, title, level, key) == ("", "Unverified delegated change", "error", "kanban:verify:s1")
+                   "It is in the Advanced Inbox as an error; nobody has been assigned to check it yet.")
+    [(card, title, level, key, text, always)] = notices
+    assert (card, title, level, key, always) == ("", "Unverified delegated change", "error", "kanban:verify:s1", True)
     assert "board locked" in text and "could not check it" in text
 
 
 def test_a_board_that_returns_no_card_takes_the_same_fallback(board, monkeypatch):
     monkeypatch.setattr(sys.modules["hermes_cli"].kanban_db, "create_task", lambda *a, **k: None)
-    monkeypatch.setattr(ak, "_inbox_notice", lambda *a, **k: None)
+    monkeypatch.setattr(ak, "_inbox_notice", lambda *a, **k: False)  # no Inbox: the reply is the notice
     ak._on_turn_start(session_id="s1", user_message=RETURNED)
     out = ak._fix_ending(response_text=UNVERIFIED, session_id="s1")
     assert out.endswith("No verify card could be opened (the board returned no card). Nobody has been asked to check this yet.")
@@ -157,3 +157,20 @@ def test_only_a_label_in_the_last_paragraph_is_a_closing_label(board):
     ak._on_turn_start(session_id="s2", user_message=RETURNED)
     reply = "**Blocked:** it needs verification by the owner.\n\nSeparately, here are the temperatures I read."
     assert ak._fix_ending(response_text=reply, session_id="s2") is None and board.created == 0
+
+
+def test_the_fallback_notice_is_stored_even_when_no_desktop_window_reads_the_inbox(monkeypatch, tmp_path):
+    monkeypatch.setitem(ak._S, "ctx", SimpleNamespace(get_config=lambda key, default=None: "auto" if key == "notices" else default))
+    monkeypatch.setattr(ak, "_profile_home", lambda: tmp_path)
+    monkeypatch.setattr(ak, "_inbox_spool", lambda: tmp_path / "inbox_spool.py")
+    calls = []
+    def fake_run(args, **kw):
+        calls.append(args[args.index("--route") + 1])
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(ak.subprocess, "run", fake_run)
+    assert ak._inbox_notice(SimpleNamespace(id="", title="x"), None, "Unverified delegated change", "t", "error",
+                            key="kanban:verify:s1", always=True) is True
+    assert ak._inbox_notice("card-1", None, "Wait released", "t", "success") is True
+    assert calls == ["inbox", "auto"]  # ordinary notices keep the owner's routing
+    monkeypatch.setitem(ak._S, "ctx", SimpleNamespace(get_config=lambda key, default=None: "off" if key == "notices" else default))
+    assert ak._inbox_notice("card-1", None, "x", "t", "error", always=True) is False and len(calls) == 2

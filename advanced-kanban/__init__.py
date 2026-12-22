@@ -518,14 +518,19 @@ def _notices_setting() -> str:
 
 
 def _inbox_notice(task, board: Optional[str], title: str, text: str, level: str,
-                  key: Optional[str] = None) -> None:
+                  key: Optional[str] = None, always: bool = False) -> bool:
     """A wait outcome as a notice in the Advanced Inbox (Kanban section), when the owner uses the
     Inbox (``notices: auto``) or always (``inbox``); ``off`` posts nothing. Never Telegram: Kanban waits
-    were never announced there. One notice per card: a later release updates it. Never raises."""
+    were never announced there. One notice per card: a later release updates it. Never raises.
+    ``always`` stores the notice in the Inbox under ``auto`` too, whether or not a Desktop window reads it:
+    under ``auto`` alone the helper hands an unread Inbox's notice back for Telegram, which this plugin
+    never sends. Returns whether the helper stored it."""
     route = _notices_setting()
     path = _inbox_spool() if route in ("auto", "inbox") else None
     if path is None:
-        return
+        return False
+    if always:
+        route = "inbox"
     task_id = getattr(task, "id", None) or str(task or "")
     label = getattr(task, "title", None) or task_id
     args = [sys.executable, "-I", str(path), "notify", "--route", route, "--section", "kanban", "--level", level,
@@ -535,9 +540,11 @@ def _inbox_notice(task, board: Optional[str], title: str, text: str, level: str,
     if board:
         args += ["--board", board]
     try:
-        subprocess.run(args + ["--", text[:2000]], capture_output=True, text=True, timeout=30, env=_inbox_env())
+        run = subprocess.run(args + ["--", text[:2000]], capture_output=True, text=True, timeout=30, env=_inbox_env())
+        return getattr(run, "returncode", 1) == 0
     except Exception as exc:
         log.debug("inbox notice for %s failed: %s", task_id, exc)
+        return False
 
 
 def _park_over_budget(kb, conn, task_id: str, outcome: str, record: dict) -> None:
@@ -1230,12 +1237,16 @@ def _fix_ending(response_text: Any = "", session_id: Any = "", **_: Any) -> Opti
         state["carded"] = True  # one card, or one fallback, per turn
         if opened:
             return f"{text.rstrip()}\n\nOpened card `{opened[0]}` for `{opened[1]}` to verify and fix this."
-        # No card: say so in the reply, and put it in the Inbox, so the gap is never silent.
-        _inbox_notice(SimpleNamespace(id="", title=" ".join(why.split())[:80]), None, "Unverified delegated change",
-                      f"A subagent's change could not be verified and no verify card could be opened ({failure})."
-                      f"\n\n{_no_pr_urls(text)[:1500]}", "error", key=f"kanban:verify:{session_id}")
+        # No card. The reply always says so, and the Inbox keeps it whether or not a window is open, so the
+        # gap is never silent. With no Inbox (not installed, or notices off) the reply is the notice.
+        stored = _inbox_notice(SimpleNamespace(id="", title=" ".join(why.split())[:80]), None,
+                               "Unverified delegated change",
+                               f"A subagent's change could not be verified and no verify card could be opened ({failure})."
+                               f"\n\n{_no_pr_urls(text)[:1500]}", "error", key=f"kanban:verify:{session_id}",
+                               always=True)
         return (f"{text.rstrip()}\n\nNo verify card could be opened ({failure[:200]}). "
-                "Nobody has been asked to check this yet.")
+                + ("It is in the Advanced Inbox as an error; nobody has been assigned to check it yet."
+                   if stored else "Nobody has been asked to check this yet."))
     return None
 
 
