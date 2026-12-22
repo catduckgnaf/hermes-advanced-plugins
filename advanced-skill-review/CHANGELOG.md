@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.2
+
+- The Advanced Inbox helper (`inbox_spool.py`) is taken only from the active profile's own plugin directory, with no root-home fallback, and runs with a minimal environment: that profile's `HERMES_HOME`, plus `HERMES_PROFILE` and Advanced Inbox's `ADVANCED_INBOX_DIR` override when set. It used to fall back to the root install and inherit the gateway's whole environment. A profile without its own Advanced Inbox gets its notices in the digest, as when the Inbox is not installed. Same rule as Advanced Compression 0.1.4 and Advanced Kanban 1.2.3.
+
 ## 1.6.1
 
 - **Retry** and **Reject proposal** in Advanced Inbox now require a recorded, unresolved approval failure for the current proposal content in the active profile. Editing the proposal invalidates the old notice. If you share an Inbox, open the owning profile to act on its failed approval.

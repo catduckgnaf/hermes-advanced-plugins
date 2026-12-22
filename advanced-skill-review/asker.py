@@ -85,12 +85,20 @@ def ask(root: Path, key: str, *, title: str, text: str = "", why: str = "", opti
 
 
 def inbox_script(root: Path) -> Optional[Path]:
-    """The installed Advanced Inbox ``inbox_spool.py`` (this profile's plugins, else the root's), or None."""
-    for base in dict.fromkeys((_home(root), Path(root))):
-        path = base / "plugins" / "advanced-inbox" / "inbox_spool.py"
-        if path.is_file():
-            return path
-    return None
+    """Advanced Inbox's ``inbox_spool.py`` from the active profile's own plugin directory, or None.
+    There is no root-home fallback: another install's helper is not this profile's Inbox."""
+    path = _home(root) / "plugins" / "advanced-inbox" / "inbox_spool.py"
+    return path if path.is_file() else None
+
+
+def inbox_env(root: Path) -> dict:
+    """The whole environment the Inbox helper gets: the active profile's home, plus the profile name
+    and Advanced Inbox's own data-directory override when set. The gateway's tokens and keys stay here."""
+    env = {"HERMES_HOME": str(_home(root))}
+    for name in ("HERMES_PROFILE", "ADVANCED_INBOX_DIR"):
+        if os.environ.get(name):
+            env[name] = os.environ[name]
+    return env
 
 
 def _inbox(root: Path, args: list[str]) -> tuple[int, str]:
@@ -98,7 +106,7 @@ def _inbox(root: Path, args: list[str]) -> tuple[int, str]:
     if path is None:
         return 2, "advanced-inbox is not installed"
     run = subprocess.run([sys.executable, "-I", str(path), *args], capture_output=True, text=True, timeout=60,
-                         env={**os.environ, "HERMES_HOME": str(_home(root))})
+                         env=inbox_env(root))
     return run.returncode, (run.stdout or "").strip() or (run.stderr or "").strip()
 
 
