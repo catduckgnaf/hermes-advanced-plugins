@@ -4,7 +4,7 @@
 
 - **Verify cards need Kanban access.** The verify card for an unverified Blocked reply is opened only where `kanban_wait_then` would be available: core's Kanban gate is asked for the chat's own platform. A chat without Kanban, a delegated subagent, or a check that fails opens no card and leaves the reply as it is.
 - **Verify cards go to `verify_card_assignee`.** A profile named in the reply gets the card only when the owner listed it in the new `verify_card_profiles` setting (empty by default). Before, any profile named in the reply could get it.
-- **A model someone chose is left alone.** Model escalation skips a card whose model was set when it was made, or later by anyone but this plugin. The new `escalate_pinned_models` setting (off by default) restores the old behavior.
+- **A model someone chose is left alone.** Model escalation skips a card whose model was set when it was made, or later by anyone but this plugin. The new `escalate_pinned_models` setting (off by default) restores the old behavior. The plugin recognizes its own switch by the event number at the end of its comment, so a card it escalated before this version counts as chosen by someone.
 
 ## 1.2.4
 

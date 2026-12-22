@@ -205,6 +205,24 @@ def test_a_model_someone_pinned_is_left_alone_unless_the_setting_allows_it(board
     assert escalate(board)[0].model_override == 'luna-latest'
 
 
+def test_a_pin_in_the_same_second_as_the_plugins_own_switch_is_still_a_pin(board, monkeypatch):
+    run(board, 'crashed')
+    run(board, 'crashed')
+    task, comments = escalate(board)
+    assert task.model_override == 'luna-latest' and len(comments) == 1
+    assert ak._pinned_by_someone(board.conn, task) is False
+    board.kb.set_model_override(board.conn, board.task_id, 'luna-latest', 'cpa-main')  # a person picks the same model
+    same = int(time.time())
+    board.conn.execute('UPDATE task_events SET created_at = ? WHERE task_id = ?', (same, board.task_id))
+    board.conn.execute('UPDATE task_comments SET created_at = ? WHERE task_id = ?', (same, board.task_id))
+    board.conn.commit()
+    monkeypatch.setattr(ak, '_now', lambda: same + 3600)
+    run(board, 'crashed', started=same + 10)
+    run(board, 'crashed')
+    task, comments = escalate(board)
+    assert task.model_override == 'luna-latest' and len(comments) == 1
+
+
 def test_a_model_pinned_when_the_card_was_made_is_left_alone(board):
     board.task_id = board.kb.create_task(board.conn, title='Pinned', body='do it', assignee='fixture',
                                          created_by='fixture', model_override='picked-by-user')

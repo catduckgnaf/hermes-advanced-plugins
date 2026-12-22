@@ -803,19 +803,23 @@ def _escalation_plan(conn, task, threshold: int, now: int) -> Optional[dict]:
 
 def _pinned_by_someone(conn, task) -> bool:
     """Whether the card's model was chosen by anyone but this plugin: set when the card was made, or set later.
-    The plugin's own switch is the one its escalation comment names, posted right after the switch."""
+    The plugin's own switch is the event whose id its escalation comment ends with; times are too coarse to tell
+    a switch made in the same second apart."""
     model = str(getattr(task, "model_override", None) or "")
     if not model:
         return False
-    last = conn.execute("SELECT MAX(created_at) FROM task_events WHERE task_id = ? AND kind = 'model_override_set'",
-                        (task.id,)).fetchone()[0]
-    if last is None:
+    last = _last_switch_id(conn, task.id)
+    if not last:
         return True
-    own = conn.execute("SELECT body FROM task_comments WHERE task_id = ? AND author = 'advanced-kanban' "
-                       "AND created_at >= ?", (task.id, last)).fetchall()
-    return not any(str(body).startswith(ESCALATION_PREFIX)
-                   and (f"The next attempt uses {model}." in body or f"The next attempt uses {model} (" in body)
+    own = conn.execute("SELECT body FROM task_comments WHERE task_id = ? AND author = 'advanced-kanban'",
+                       (task.id,)).fetchall()
+    return not any(str(body).startswith(ESCALATION_PREFIX) and str(body).endswith(f"[switch {last}]")
                    for (body,) in own)
+
+
+def _last_switch_id(conn, task_id: str) -> int:
+    return int(conn.execute("SELECT MAX(id) FROM task_events WHERE task_id = ? AND kind = 'model_override_set'",
+                            (task_id,)).fetchone()[0] or 0)
 
 
 def _tried_models(conn, task, profile_cfg: dict) -> set[str]:
@@ -883,12 +887,17 @@ def _escalate_card(kb, conn, board: Optional[str], task_id: str, settings: dict,
         live = " The attempt running now keeps its model; core applies the new one at the next spawn."
     else:
         live = ""
+    before = _last_switch_id(conn, task_id)
     if not kb.set_model_override(conn, task_id, route["model"], route["provider"]):
         return
+    # Another switch landing around ours makes ours not the only new one: then name none, so the card counts as pinned.
+    new = [i for (i,) in conn.execute("SELECT id FROM task_events WHERE task_id = ? AND kind = 'model_override_set' "
+                                      "AND id > ?", (task_id, before))]
+    mark = f" [switch {new[0]}]" if len(new) == 1 else ""
     target = f"{route['model']} ({route['provider']})" if route["provider"] else route["model"]
     kb.add_comment(conn, task_id, "advanced-kanban",
                    f"{ESCALATION_PREFIX} {plan['streak']} attempts in a row on {previous} ended without "
-                   f"finishing ({why}). The next attempt uses {target}.{live}")
+                   f"finishing ({why}). The next attempt uses {target}.{live}{mark}")
     log.info("model escalation: %s %s -> %s", task_id, previous, route["model"])
 
 
