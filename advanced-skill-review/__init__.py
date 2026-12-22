@@ -376,7 +376,8 @@ def _held_keys(state: dict, root: Path, now: float) -> set[str]:
             held.add(k)
         elif e.get("review_card") and now - e.get("review_requested", now) < wait:
             review = store.recorded_review(store.load_explanation(root, k))
-            if not review.get("reviewed_by") or (review.get("group") or "") != (e.get("review_group") or ""):
+            if not review.get("reviewed_by") or (e.get("review_group")
+                                                 and review.get("group") != e["review_group"]):
                 held.add(k)
     return held
 
@@ -643,6 +644,8 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
         for group in _groups([r for r in survivors if not _with_author(state, r["_key"], now)]) if reviewer else []:
             rec, key = group.leader, group.leader["_key"]
             ent = entries[key]
+            if not group.combined:
+                ent.pop("review_group", None)
             if group.combined and (store.recorded_review(store.load_explanation(root, key)).get("group")
                                    == group.hash):
                 ent["review_group"] = group.hash  # already reviewed as one
@@ -650,7 +653,8 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
             again = group.combined and ent.get("review_group") != group.hash
             if (ent.get("review_card") and not again) or _owner_revision(entries, key):
                 continue
-            if not again and store.load_explanation(root, key) is None and now - ent["first_seen"] < wait:
+            if (not ent.get("review_card") and store.load_explanation(root, key) is None
+                    and now - ent["first_seen"] < wait):
                 continue
             rounds = ent.get("review_round", 0) + (1 if ent.get("review_card") else 0)
             brief = _review_brief(rec, store.load_explanation(root, key))
@@ -934,8 +938,13 @@ def inbox_pass(root: Optional[Path] = None, now: Optional[float] = None) -> None
     profile, everyone = _caller_profile(), bool(_setting("all_profiles"))
     asks, reads, clears = [], [], []
     with store.locked_state(root, wait=False) as state:
-        entries = state["proposals"]
-        ready, waiting = _decisions(root, state, _proposals(root), now)
+        entries, recs = state["proposals"], _proposals(root)
+        for rec in recs:
+            ent = entries.get(rec["_key"]) or {}
+            if ent.get("revision") and ent.get("inbox_key") and not ent.get("inbox_done") \
+                    and _with_author(state, rec["_key"], now):
+                clears.append(ent.pop("inbox_key"))
+        ready, waiting = _decisions(root, state, recs, now)
         for group, held in [(g, False) for g in ready] + [(g, True) for g in waiting]:
             rec = group.leader
             want = (f"skill-review:{rec['_profile']}:{rec['id']}"

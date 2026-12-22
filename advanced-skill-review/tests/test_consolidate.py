@@ -144,3 +144,37 @@ def test_conflicting_memory_rewrites_are_one_item(plugin, hermes, monkeypatch, i
     inbox["answers"][key] = "Use #1"
     plugin.inbox_pass(root)
     assert path.read_text().strip() == "Likes coffee." and pending(prof, "memory") == []
+
+
+def test_review_is_asked_again_and_an_old_recommendation_is_labeled(plugin, hermes, monkeypatch, inbox):
+    root, prof = hermes
+    live_skill(prof)
+    first = patch(monkeypatch, prof, "Alpha step.", "Alpha step, checked.")
+    plugin.ctx.settings.update(review_first="default", explain_wait_minutes=0, kanban_card=False,
+                               telegram_message=False)
+
+    def explain(**extra):
+        args = {"pending_id": first, "why": "Because.", "changes": "Checks.", **extra}
+        return json.loads(plugin.ctx.tools["skill_proposal_explain"][2](args))
+
+    run(plugin, root)
+    plugin.ctx.profile_name = "default"
+    plugin.ctx.settings["all_profiles"] = True
+    assert explain(recommendation="Approve it.")["ok"]
+    plugin.ctx.profile_name = "coding"
+    plugin.ctx.settings["all_profiles"] = False
+    run(plugin, root)
+    [(old, kw)] = inbox["asks"]
+    assert "Approve it." in kw["text"]
+    patch(monkeypatch, prof, "Bravo step.", "Bravo step, logged.")
+    run(plugin, root)
+    assert inbox["cleared"] == [old] and len(keys(inbox)) == 1  # held until it is reviewed as one
+    out = plugin.ctx.commands["skill-review"]("list")
+    assert "waiting for review" in out
+    plugin.ctx.profile_name = "default"
+    plugin.ctx.settings["all_profiles"] = True
+    assert explain(recommendation="Approve both.")["ok"]
+    plugin.ctx.profile_name = "coding"
+    plugin.ctx.settings["all_profiles"] = False
+    run(plugin, root)
+    assert "Approve both." in inbox["asks"][-1][1]["text"] and keys(inbox)[-1] != old
