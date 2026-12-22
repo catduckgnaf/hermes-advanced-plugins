@@ -1215,15 +1215,20 @@ def inbox_fix(notice_key: str, action_id: str, args: dict) -> dict:
         pid, profile = str((args or {}).get("id") or ""), str((args or {}).get("profile") or "")
         if not pid or not profile or notice_key != f"skill-review:failed:{profile}:{pid}":
             return {"ok": False, "message": "This notice does not match a failed approval."}
+        caller = _caller_profile()
+        if not getattr(_ctx, "profile_name", None) or caller != profile or ":" in pid:
+            return {"ok": False, "message": "Open the failed approval in its own profile."}
         root = store.root_home()
-        rec = store.find(root, f"{profile}:{pid}", profile=profile)
+        rec = store.find(root, f"{caller}:{pid}", profile=caller, all_profiles=False)
         if rec is None:
             return {"ok": True, "done": True, "message": f"{pid} is no longer pending; nothing to do."}
         with store.locked_state(root) as state:
-            failed = bool((state["proposals"].get(rec["_key"]) or {}).get("apply_failure"))
+            ent = state["proposals"].get(rec["_key"]) or {}
+            failure = ent.get("apply_failure") or {}
+            if (rec["_profile"] != caller or ent.get("resolved") or not failure
+                    or failure.get("content_hash") != store.content_hash(rec)):
+                return {"ok": False, "message": f"{pid} has no failed approval for this content."}
         if action_id == "retry":
-            if not failed:
-                return {"ok": False, "message": f"{pid} has no failed approval to retry."}
             said = _approve_in_background(root, rec)
             return {"ok": "approved" in said, "done": False, "message": said}
         if action_id == "reject":

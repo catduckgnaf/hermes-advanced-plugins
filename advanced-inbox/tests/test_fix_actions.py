@@ -248,6 +248,19 @@ def test_find_fixer_needs_the_plugin_enabled_in_this_profile(env, monkeypatch):
     assert hub_mod.find_fixer("some-other-plugin") is None  # only the plugins behind a section
 
 
+@pytest.mark.parametrize('name', ['advanced-cron', 'advanced-clarify'])
+def test_fallback_follows_install(tmp_path, monkeypatch, name):
+    env = tmp_path
+    monkeypatch.setattr(hub_mod, 'enabled_plugins', lambda: [name])
+    monkeypatch.setattr(hub_mod, '_clarify_enabled', lambda: True)
+    for home in (env, env / 'profiles' / 'other'):
+        _fake_plugin(home, name, SEAM_SRC + '\nINBOX_SEAM = 1\n_S = {}\nfrom .marker import value\n')
+        (home / 'plugins' / name / 'marker.py').write_text(f'value = {home.name!r}')
+        monkeypatch.setattr(core, 'profile_home', lambda: home)
+        mod = hub_mod.find_clarify() if name == 'advanced-clarify' else hub_mod.find_fixer(name)
+        assert mod.value == home.name
+
+
 def test_find_fixer_loads_a_bound_copy(env, monkeypatch):
     _fake_plugin(env, "advanced-cron", SEAM_SRC)
     (env / "config.yaml").write_text("plugins:\n  enabled: [advanced-cron]\n  entries:\n    advanced-cron:\n"

@@ -57,8 +57,8 @@ def test_schema_covers_every_pipeline_setting(rt, ac):
     schema = rt.schema()
     missing = set(pipeline.DEFAULTS) - set(schema)
     assert not missing, f"config_schema lacks {missing}"
-    for key in ("embedding_url", "embedding_model", "embedding_timeout", "embedding_top_k",
-                "rerank_url", "rerank_model", "rerank_timeout", "rerank_top_k"):
+    for key in ("owner_embedding_url", "embedding_model", "embedding_timeout", "embedding_top_k",
+                "owner_rerank_url", "rerank_model", "rerank_timeout", "rerank_top_k"):
         assert key in schema
     # Defaults in the schema are the ones the code uses (rules_fallback's runtime default lives in the engine).
     for key, value in pipeline.DEFAULTS.items():
@@ -69,6 +69,18 @@ def test_schema_covers_every_pipeline_setting(rt, ac):
     from hermes_cli.plugins_manifest import validate_config_schema
     assert validate_config_schema("advanced-compression", schema, {k: s["default"] for k, s in schema.items()}) == []
     assert rt.check({k: s["default"] for k, s in schema.items()}) == []
+
+
+@pytest.mark.parametrize('key,value', [('embedding', True), ('rerank', True), ('evidence', 'embed'),
+    ('embedding_url', 'https://example.invalid'), ('rerank_url', 'https://example.invalid'),
+    ('owner_embedding_url', 'https://example.invalid'), ('owner_rerank_url', 'https://example.invalid')])
+def test_owner_only(rt, homes, key, value):
+    path = homes[1] / 'config.yaml'
+    before = path.read_bytes()
+    for prefix in ('', 'plugins.entries.advanced-compression.settings.'):
+        with pytest.raises(rt.Refused):
+            rt.set_settings({'mode': 'rules', prefix + key: value})
+        assert path.read_bytes() == before
 
 
 def test_set_validates_and_writes_the_profile_config_only(rt, homes):

@@ -1,6 +1,6 @@
 """Advanced Inbox notices for compactions that did not go the normal way.
 
-Posted only when Advanced Inbox is installed in this profile (or the root home), through its own
+Posted only when Advanced Inbox is installed in the active profile, through its own
 ``inbox_spool.py`` (stdlib, no Hermes import), the way the other advanced plugins post. Inbox only, never
 Telegram: a compaction is background work. One stable key per profile and kind, so a repeat updates the
 same notice instead of adding another. Never blocks the compaction: the post runs on a daemon thread.
@@ -60,14 +60,8 @@ def describe(kind: str, attempts: list[dict[str, Any]], seconds: float) -> str:
 
 
 def inbox_script(home: Path) -> Optional[Path]:
-    roots = [home]
-    if home.parent.name == "profiles":  # a profile home: the root home's install counts too
-        roots.append(home.parent.parent)
-    for base in roots:
-        path = base / "plugins" / "advanced-inbox" / "inbox_spool.py"
-        if path.is_file():
-            return path
-    return None
+    path = home / 'plugins' / 'advanced-inbox' / 'inbox_spool.py'
+    return path if path.is_file() else None
 
 
 def post(home: str, profile: str, kind: str, text: str, *, wait: bool = False) -> Optional[threading.Thread]:
@@ -80,7 +74,7 @@ def post(home: str, profile: str, kind: str, text: str, *, wait: bool = False) -
 
     def run() -> None:
         try:
-            subprocess.run(args, capture_output=True, timeout=30, env={**os.environ, "HERMES_HOME": str(home)})
+            subprocess.run(args, capture_output=True, timeout=30, env={"HERMES_HOME": str(home)})
         except Exception:
             pass  # a notice is best effort; the compaction already finished
 
