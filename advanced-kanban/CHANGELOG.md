@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.3
+
+- The Advanced Inbox helper (`inbox_spool.py`) now runs with a minimal environment: the active profile's `HERMES_HOME`, plus `HERMES_PROFILE` and Advanced Inbox's `ADVANCED_INBOX_DIR` override when set. It used to inherit the gateway's whole environment, tokens and keys included, though it needs none of them. Same rule as Advanced Compression 0.1.4.
+
 ## 1.2.2
 
 - Fix: a chat caller is now subscribed to the continuation card `kanban_wait_then` creates for it, through the same core helper `kanban_create` uses. The card used to be created with no subscriber, so the chat that asked for it never heard that it finished, blocked or went to triage.
