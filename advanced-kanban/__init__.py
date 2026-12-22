@@ -719,6 +719,7 @@ def _escalation_settings() -> dict:
     if isinstance(exclude, str):
         exclude = exclude.split(",")
     return {"enabled": bool(enabled) and threshold > 0, "threshold": threshold,
+            "pinned": str(_setting("escalate_pinned_models") or "").strip().lower() in ("true", "1", "yes", "on"),
             "chain": _parse_routes(chain) if chain is not None else None,
             "exclude": {str(p).strip().lower() for p in (exclude or []) if str(p).strip()}}
 
@@ -800,6 +801,23 @@ def _escalation_plan(conn, task, threshold: int, now: int) -> Optional[dict]:
             "previous": getattr(task, "model_override", None)}
 
 
+def _pinned_by_someone(conn, task) -> bool:
+    """Whether the card's model was chosen by anyone but this plugin: set when the card was made, or set later.
+    The plugin's own switch is the one its escalation comment names, posted right after the switch."""
+    model = str(getattr(task, "model_override", None) or "")
+    if not model:
+        return False
+    last = conn.execute("SELECT MAX(created_at) FROM task_events WHERE task_id = ? AND kind = 'model_override_set'",
+                        (task.id,)).fetchone()[0]
+    if last is None:
+        return True
+    own = conn.execute("SELECT body FROM task_comments WHERE task_id = ? AND author = 'advanced-kanban' "
+                       "AND created_at >= ?", (task.id, last)).fetchall()
+    return not any(str(body).startswith(ESCALATION_PREFIX)
+                   and (f"The next attempt uses {model}." in body or f"The next attempt uses {model} (" in body)
+                   for (body,) in own)
+
+
 def _tried_models(conn, task, profile_cfg: dict) -> set[str]:
     tried = {str(_payload(p).get("model") or "").lower() for (p,) in conn.execute(
         "SELECT payload FROM task_events WHERE task_id = ? AND kind = 'model_override_set'", (task.id,))}
@@ -834,6 +852,8 @@ def _escalate_card(kb, conn, board: Optional[str], task_id: str, settings: dict,
     profile = (task.assignee or "default").strip().lower()
     if profile in settings["exclude"] or getattr(task, "block_kind", None) == "needs_input" \
             and task.status in ("blocked", "triage"):
+        return
+    if not settings["pinned"] and _pinned_by_someone(conn, task):
         return
     plan = _escalation_plan(conn, task, settings["threshold"], now)
     if plan is None:
@@ -1174,11 +1194,21 @@ def _profile_names() -> list[str]:
         return []
 
 
+def _verify_profiles() -> set[str]:
+    """Profiles the owner listed in ``verify_card_profiles``; only these may be picked by a reply's wording."""
+    value = _setting("verify_card_profiles")
+    if isinstance(value, str):
+        value = value.split(",")
+    return {str(p).strip().lower() for p in value if str(p).strip()} if isinstance(value, (list, tuple)) else set()
+
+
 def _named_profile(text: str) -> Optional[str]:
-    """The profile a sentence names ("the Home Assistant owner" names ``homeassistant``), longest first."""
+    """The listed profile a sentence names ("the Home Assistant owner" names ``homeassistant``), longest first.
+    None unless the owner listed it in ``verify_card_profiles``."""
+    allowed = _verify_profiles()
     flat = re.sub(r"[^a-z0-9]", "", text.lower())
     own = (os.environ.get("HERMES_PROFILE") or "").lower()
-    for name in sorted(_profile_names(), key=len, reverse=True):
+    for name in sorted((n for n in _profile_names() if n.lower() in allowed), key=len, reverse=True):
         slim = re.sub(r"[^a-z0-9]", "", name.lower())
         if len(slim) >= 4 and slim != own and slim in flat:
             return name
@@ -1187,7 +1217,8 @@ def _named_profile(text: str) -> Optional[str]:
 
 def _open_verify_card(reply: str, report: str, why: str) -> Optional[tuple[str, str]]:
     """One ready card for the owner of the system a subagent changed, with what was reported. The owner
-    is the profile the session named, else ``verify_card_assignee`` (default ``default``)."""
+    is ``verify_card_assignee`` (default ``default``), or the profile the session named when the owner listed
+    it in ``verify_card_profiles``."""
     ctx = _S["ctx"]
     try:
         fallback = str(ctx.get_config("verify_card_assignee", "default") or "default") if ctx is not None else "default"
@@ -1212,7 +1243,7 @@ def _open_verify_card(reply: str, report: str, why: str) -> Optional[tuple[str, 
         conn.close()
 
 
-def _fix_ending(response_text: Any = "", session_id: Any = "", **_: Any) -> Optional[str]:
+def _fix_ending(response_text: Any = "", session_id: Any = "", platform: Any = "", **_: Any) -> Optional[str]:
     """``transform_llm_output``: the replacement reply, or None to leave it alone."""
     text = str(response_text or "")
     if not text or not _endings_on():
@@ -1234,6 +1265,8 @@ def _fix_ending(response_text: Any = "", session_id: Any = "", **_: Any) -> Opti
         return None
     why = last_paragraph[len(_BLOCKED_LABEL):].strip()
     if state["returned"] and not state["carded"] and _UNVERIFIED_RE.search(why):
+        if not _kanban_allowed(platform):  # no Kanban in this chat: no card, and the reply stays as it is
+            return None
         opened, failure = None, "the board returned no card"
         try:
             opened = _open_verify_card(text, state["report"], why)
@@ -1264,6 +1297,37 @@ def _visibility_gate() -> Any:
         return _check_kanban_mode
     except Exception:
         return None
+
+
+def _platform_toolsets(platform: Any) -> set[str]:
+    """The toolsets the active profile enables for one chat platform; empty when the platform is unknown."""
+    key = str(getattr(platform, "value", platform) or "").strip().lower()
+    if not key or key == "subagent":
+        return set()
+    # Core builds terminal UI and Desktop sessions from the ``cli`` list.
+    key = "cli" if key in ("tui", "desktop", "local") else key
+    from hermes_cli.config import load_config_readonly
+    try:
+        from tools.toolsets import _get_platform_tools
+    except ImportError:  # Hermes before 1.0
+        from hermes_cli.tools_config import _get_platform_tools
+    return set(_get_platform_tools(load_config_readonly(), key, include_default_mcp_servers=False))
+
+
+def _kanban_allowed(platform: Any) -> bool:
+    """Whether this chat may use Kanban: the gate ``kanban_wait_then`` is shown by, asked for this chat's own
+    platform. Outside tool selection core's gate answers yes when any platform has Kanban, so the platform is
+    bound the way core binds it. Anything that cannot be checked is a no."""
+    gate = _visibility_gate()
+    if gate is None:
+        return False
+    try:
+        from tools.kanban_toolset_context import scoped_kanban_toolset_selection
+        with scoped_kanban_toolset_selection(_platform_toolsets(platform)):
+            return bool(gate())
+    except Exception as exc:
+        log.debug("kanban access could not be checked: %s", exc)
+        return False
 
 
 def register(ctx: Any) -> None:

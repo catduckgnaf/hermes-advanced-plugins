@@ -153,6 +153,7 @@ def test_neutral_runs_neither_count_nor_break(board):
 
 def test_models_already_tried_are_skipped(board):
     board.settings['escalation_chain'] = [{'provider': 'cpa-main', 'model': 'base-model'}] + CHAIN
+    board.settings['escalate_pinned_models'] = True
     board.kb.set_model_override(board.conn, board.task_id, 'luna-latest', 'cpa-main')
     board.conn.execute("UPDATE task_events SET created_at = created_at - 7200 WHERE kind = 'model_override_set'")
     board.conn.commit()
@@ -190,6 +191,27 @@ def test_recent_switch_by_someone_else_is_left_alone(board):
     board.conn.commit()
     task, comments = escalate(board)
     assert task.model_override == 'picked-by-supervisor' and comments == []
+
+
+def test_a_model_someone_pinned_is_left_alone_unless_the_setting_allows_it(board):
+    board.kb.set_model_override(board.conn, board.task_id, 'picked-by-user', 'cpa-main')
+    board.conn.execute("UPDATE task_events SET created_at = created_at - 7200 WHERE kind = 'model_override_set'")
+    board.conn.commit()
+    run(board, 'crashed')
+    run(board, 'crashed')
+    task, comments = escalate(board)
+    assert task.model_override == 'picked-by-user' and comments == []
+    board.settings['escalate_pinned_models'] = True
+    assert escalate(board)[0].model_override == 'luna-latest'
+
+
+def test_a_model_pinned_when_the_card_was_made_is_left_alone(board):
+    board.task_id = board.kb.create_task(board.conn, title='Pinned', body='do it', assignee='fixture',
+                                         created_by='fixture', model_override='picked-by-user')
+    run(board, 'crashed')
+    run(board, 'crashed')
+    task, comments = escalate(board)
+    assert task.model_override == 'picked-by-user' and comments == []
 
 
 def test_exhausted_chain_comments_once_and_stops(board):
