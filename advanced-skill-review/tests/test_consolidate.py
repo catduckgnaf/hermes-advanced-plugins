@@ -3,8 +3,12 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+from pathlib import Path
 
-from test_inbox import inbox, keys, stage_memory  # noqa: F401  (fixture)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from test_inbox import inbox, keys, stage_memory  # noqa: E402,F401  (fixture)
 
 SKILL = "---\nname: demo\ndescription: Demo skill.\n---\n# demo\n\nAlpha step.\n\nBravo step.\n"
 
