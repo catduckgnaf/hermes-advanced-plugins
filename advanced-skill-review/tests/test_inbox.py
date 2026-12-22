@@ -19,7 +19,7 @@ def stage_skill(monkeypatch, home, name):
     return data["pending_id"]
 
 
-def stage_memory(monkeypatch, home, content, target="memory"):
+def stage_memory(monkeypatch, home, content, target="memory", **payload):
     """A staged memory write exactly as core records it (memory.write_approval)."""
     try:
         from approval import write_approval as wa  # Hermes 1.0
@@ -28,7 +28,7 @@ def stage_memory(monkeypatch, home, content, target="memory"):
     old = os.environ["HERMES_HOME"]
     monkeypatch.setenv("HERMES_HOME", str(home))
     try:
-        rec = wa.stage_write(wa.MEMORY, {"action": "add", "target": target, "content": content},
+        rec = wa.stage_write(wa.MEMORY, {"action": "add", "target": target, "content": content, **payload},
                              summary=f"add {target}: {content[:40]}", origin="foreground")
     finally:
         monkeypatch.setenv("HERMES_HOME", old)
@@ -126,6 +126,15 @@ def test_memory_proposal_is_described_and_approved_like_slash_memory(plugin, her
     assert not (root / "memories" / "MEMORY.md").exists()  # the owning profile's memory, not the root's
     plugin.inbox_pass(root)
     assert len(inbox["asks"]) == 1 and inbox["cleared"] == []
+
+
+def test_repeated_pending_memory_entry_has_one_inbox_decision(plugin, hermes, monkeypatch, inbox):
+    root, prof = hermes
+    first = stage_memory(monkeypatch, prof, "Prefers dark mode.")
+    duplicate = stage_memory(monkeypatch, prof, "Prefers dark mode.")
+    assert first != duplicate
+    plugin.inbox_pass(root)
+    assert keys(inbox) == [f"memory-review:coding:{first}"]
 
 
 def test_memory_reject_and_decided_elsewhere(plugin, hermes, monkeypatch, inbox):

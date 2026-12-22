@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 from typing import Any, Optional
 
-from . import store
+from . import consolidate, store
 
 KEY_PREFIX = "memory-review:"
 TARGETS = {"memory": "Memory", "user": "User profile"}
@@ -74,6 +74,45 @@ def describe(rec: dict) -> tuple[str, str]:
     text = "\n\n".join(lines) or staged or "(no detail)"
     origin = "a background review" if rec.get("origin") == "background_review" else "a chat"
     return title[:120], f"{target} of profile {rec['_profile']}, staged from {origin} ({rec['id']}).\n\n{text}"[:2000]
+
+
+def describe_group(group) -> tuple[str, str]:
+    """``(title, text)`` for one decision on a memory entry: every different change and what results."""
+    title, text = describe(group.leader)
+    if not group.combined:
+        if len(group.members) > 1:
+            text = f"Staged {len(group.members)} times ({', '.join(group.ids)}); one decision.\n\n{text}"
+        return title, text[:2000]
+    blocks = [f"#{n}\n{describe(r)[1]}" for n, r in enumerate(group.distinct, 1)]
+    if group.conflict:
+        head = [f"These changes conflict: {group.conflict}. Pick the version to keep."]
+        for n in range(1, len(group.distinct) + 1):
+            kept = group.choose(n)
+            dropped = [r["id"] for r in group.distinct if r not in kept.distinct]
+            head.append(f"Use #{n} rejects: {', '.join(dropped) or 'nothing'}.")
+    else:
+        head = ["Approving gives:\n" + "\n".join(consolidate.entry_results(group))]
+    return f"{title}: {len(group.distinct)} changes"[:120], consolidate.fit(head, blocks, 2000)
+
+
+def replay(home: Path, pid: str, payload: dict) -> tuple[bool, str]:
+    """Core's own replay of a staged write whose pinned entry an earlier write of the same approval changed,
+    then core's discard of the record."""
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    token = set_hermes_home_override(str(home))
+    try:
+        try:
+            from approval import write_approval as wa  # Hermes 1.0
+        except ImportError:
+            from tools import write_approval as wa  # Hermes 0.23
+        from tools.memory_tool import apply_memory_pending, load_on_disk_store
+        result = apply_memory_pending(payload, load_on_disk_store())
+        if not result.get("success"):
+            return False, f"Failed: {result.get('error')}"
+        wa.discard_pending(wa.MEMORY, pid)
+        return True, f"Approved 1 memory write(s): {pid}."
+    finally:
+        reset_hermes_home_override(token)
 
 
 def decide(home: Path, action: str, pid: str) -> tuple[bool, str]:

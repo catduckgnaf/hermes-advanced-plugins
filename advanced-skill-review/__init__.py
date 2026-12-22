@@ -29,11 +29,12 @@ import json
 import logging
 import threading
 import time
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
-from . import actions, asker, freshness, memory, publish, store
+from . import actions, asker, consolidate, freshness, memory, publish, store
 
 log = logging.getLogger("advanced-skill-review")
 
@@ -225,14 +226,16 @@ def _explain(args: Any, **_: Any) -> str:
                "recorded_at": int(time.time()), "recorded_at_ns": time.time_ns()}
         if addressed:
             exp["addressed_review_points"] = addressed
+        group = _group_of(root, rec)
+        shown = group.hash if group else ""
         if review:
-            exp.update({"reviewed_by": reviewer, "content_hash": store.content_hash(rec),
+            exp.update({"reviewed_by": reviewer, "content_hash": store.content_hash(rec), "group": shown,
                         "recommendation": _clean(args.get("recommendation"), 600),
                         "what_to_check": _clean(args.get("what_to_check"), 600),
                         "options": [_clean(item, 300) for item in args.get("options") or []]})
 
         def validate_submission(stored: dict) -> None:
-            if stored.get("review"):
+            if stored.get("review") and (stored["review"].get("group") or "") == shown:
                 raise ValueError(f"{reviewer or 'The reviewer'} already explained this proposal; that stands")
 
         store.save_explanation(root, rec["_key"], exp, review=review, validate=validate_submission)
@@ -276,11 +279,17 @@ def _supersede(root: Path, rec: dict, old_id: str) -> str:
     old = store.find(root, key, profile=rec["_profile"])
     if not wanted or old is None:
         return f" {old_id} was not waiting for a revision, so it stays pending."
-    ok, out = _decide(root, old, "reject", f"Replaced by revision {rec['id']}.", by="supersede")
-    if ok:
-        with store.locked_state(root) as state:
-            state["proposals"][key]["superseded_by"] = rec["_key"]
-    return f" Replaced {old_id}." if ok else f" Could not reject {old_id}: {out[:200]}"
+    notes = []
+    for pid in [old_id] + [i for i in ent["revision"].get("members") or [] if i not in (old_id, rec["id"])]:
+        other = store.find(root, f"{rec['_profile']}:{pid}", profile=rec["_profile"])
+        if other is None:
+            continue
+        ok, out = _decide(root, other, "reject", f"Replaced by revision {rec['id']}.", by="supersede")
+        if ok:
+            with store.locked_state(root) as state:
+                state["proposals"][other["_key"]]["superseded_by"] = rec["_key"]
+        notes.append(f" Replaced {pid}." if ok else f" Could not reject {pid}: {out[:200]}")
+    return "".join(notes)
 
 
 # --------------------------------------------------------------------------- hook: transform_tool_result
@@ -365,10 +374,209 @@ def _held_keys(state: dict, root: Path, now: float) -> set[str]:
             held.add(k)
         elif e.get("revision") and now - (e["revision"].get("at") or now) < REVISION_HOLD_DAYS * 86400:
             held.add(k)
-        elif (e.get("review_card") and now - e.get("review_requested", now) < wait
-              and not store.recorded_review(store.load_explanation(root, k)).get("reviewed_by")):
-            held.add(k)
+        elif e.get("review_card") and now - e.get("review_requested", now) < wait:
+            review = store.recorded_review(store.load_explanation(root, k))
+            if not review.get("reviewed_by") or (e.get("review_group")
+                                                 and review.get("group") != e["review_group"]):
+                held.add(k)
     return held
+
+
+# --------------------------------------------------------------------------- one decision per target
+
+def _publish_repo() -> str:
+    return str(_setting("publish_repo") or "skills-repo")
+
+
+def _groups(recs: list[dict]) -> list[consolidate.Group]:
+    return consolidate.groups(consolidate.SKILL, recs, _publish_repo())
+
+
+def _with_author(state: dict, key: str, now: float) -> bool:
+    """Decided, failed or sent back: not part of a decision the owner is being asked for."""
+    e = state["proposals"].get(key) or {}
+    return bool(e.get("resolved") or e.get("decision") or e.get("apply_failure")
+                or (e.get("revision") and now - (e["revision"].get("at") or now) < REVISION_HOLD_DAYS * 86400))
+
+
+def _decisions(root: Path, state: dict, recs: list[dict], now: float) -> tuple[list, list]:
+    """``(ready, held)`` groups. The whole group waits while any part of it is being explained or applied."""
+    held = _held_keys(state, root, now)
+    busy = set()
+    for r in recs:
+        if now - ((state["proposals"].get(r["_key"]) or {}).get("applying") or 0) < APPLYING_TTL:
+            busy |= consolidate.targets(consolidate.SKILL, r)
+    ready, waiting = [], []
+    for g in _groups([r for r in recs if not _with_author(state, r["_key"], now)]):
+        (waiting if any(r["_key"] in held for r in g.members) or g.targets() & busy else ready).append(g)
+    return ready, waiting
+
+
+def _group_of(root: Path, rec: dict) -> Optional[consolidate.Group]:
+    now = time.time()
+    with store.locked_state(root) as state:
+        recs = [r for r in store.pending(root, profile=rec["_profile"])
+                if r["_key"] == rec["_key"] or not _with_author(state, r["_key"], now)]
+    return next((g for g in _groups(recs) if rec["id"] in g.ids), None)
+
+
+def _changed(root: Path, group: consolidate.Group) -> str:
+    """Why an approval of *group* as it was shown must not apply now ("" when it still stands). A new
+    identical copy changes nothing; a new or missing write does."""
+    kind = group.kind
+    if kind == consolidate.SKILL:
+        recs = store.pending(root, profile=group.profile)
+    else:
+        recs = memory.pending(root, profile=group.profile)
+    present = {r["id"] for r in recs}
+    if any(r["id"] not in present for r in group.distinct):
+        return "a proposal in it is no longer pending"
+    now, known, keys = time.time(), {store.payload_hash(r) for r in group.distinct}, group.targets()
+    with store.locked_state(root) as state:
+        for r in recs:
+            if r["id"] in group.ids or store.payload_hash(r) in known or not consolidate.targets(kind, r) & keys:
+                continue
+            if kind == consolidate.MEMORY or not _with_author(state, r["_key"], now):
+                return f"{r['id']} was staged for the same target after it was shown"
+    return ""
+
+
+def _outdated_note(exp: Optional[dict], group: consolidate.Group) -> str:
+    review = store.recorded_review(exp)
+    if review and (review.get("group") or "") != group.hash:
+        return "\nThat recommendation was written for different content than this decision."
+    return ""
+
+
+def _describe_group(root: Path, group: consolidate.Group, reviewer: str = "",
+                    fresh: Optional[dict] = None, limit: int = 0) -> str:
+    """One card for the decision. Each proposal keeps its author's explanation and the reviewer's
+    recommendation as separate parts."""
+    fresh = fresh or {}
+    if not group.combined:
+        rec = group.leader
+        exp = store.load_explanation(root, rec["_key"])
+        text = store.describe(rec, exp, reviewer, fresh.get(rec["_key"])) + _outdated_note(exp, group)
+        if len(group.members) > 1:
+            text += f"\nStaged {len(group.members)} times with the same content ({', '.join(group.ids)}); one decision."
+        return text
+    head = (f"{store.skill_names(group.leader)} ({group.profile}): {len(group.distinct)} pending changes, "
+            + (f"NEEDS RESOLUTION: {group.conflict}." if group.conflict else "combined into one decision."))
+    heads, blocks = [head], []
+    if group.conflict:
+        for n in range(1, len(group.distinct) + 1):
+            kept = group.choose(n)
+            dropped = [r["id"] for r in group.distinct if r not in kept.distinct]
+            heads.append(f"Use #{n} rejects: {', '.join(dropped) or 'nothing'}.")
+    for n, rec in enumerate(group.distinct, 1):
+        exp = store.load_explanation(root, rec["_key"])
+        part = f"#{n}\n{store.describe(rec, exp, reviewer)}" + _outdated_note(exp, group)
+        if not group.conflict and rec not in group.writes:
+            part += "\nAlready contained in a later change."
+        blocks.append(part)
+    return consolidate.fit(heads, blocks, limit) if limit else "\n\n".join(heads + blocks)
+
+
+def _options(group: consolidate.Group, revisable: bool) -> list[str]:
+    tail = [SEND_BACK] if revisable else []
+    if not group.conflict:
+        return list(INBOX_OPTIONS) + tail
+    tail = ["Reject all"] + tail
+    return [f"Use #{n}" for n in group.numbers(CLARIFY_OPTIONS - len(tail))] + tail
+
+
+def _run_group(root: Path, group: consolidate.Group, action: str, *, by: str = "owner",
+               close_review: bool = True, shown: Optional[consolidate.Group] = None) -> tuple[bool, str, list[str]]:
+    """Approve or reject a whole decision through the official replay, one record at a time under the apply
+    lock. Returns ``(ok, message, unapplied ids)``. Nothing is decided if the content changed."""
+    with store.apply_lock(root):
+        why = (action == "approve" and group.conflict) or _changed(root, shown or group)
+        if why:
+            return False, f"Not applied, {why}.", []
+        todo = group.writes if action == "approve" else group.members
+        for i, rec in enumerate(todo):
+            ok, out = _decide(root, rec, action, by=by, close_review=close_review, locked=True)
+            if not ok:
+                return False, out, [r["id"] for r in todo[i:]]
+        if action == "approve":  # identical copies and changes a later one contains are now done
+            done = {r["id"] for r in group.writes}
+            for rec in group.members:
+                if rec["id"] not in done:
+                    _decide(root, rec, "reject", "Covered by the approved change.", by="supersede",
+                            close_review=close_review, locked=True)
+    return True, "", []
+
+
+def _approve_group(root: Path, group: consolidate.Group) -> str:
+    """Approve one decision in the background."""
+    ids = ", ".join(group.ids)
+    why = group.conflict or _changed(root, group)
+    if why:
+        return f"{ids}: not applied, {why}."
+    if len(group.members) == 1:
+        return _approve_in_background(root, group.leader)
+    now = int(time.time())
+    with store.locked_state(root) as state:
+        ents = [state["proposals"].setdefault(r["_key"], {"first_seen": now, "home": r["_home"]})
+                for r in group.members]
+        if any(e.get("resolved") or now - (e.get("applying") or 0) < APPLYING_TTL for e in ents):
+            return f"{ids}: already decided or applying."
+        for ent in ents:
+            ent["applying"] = now
+        for rec in group.writes:
+            _record_decision(state, rec, "approve", "owner", now)
+
+    def run() -> None:
+        with _apply_lock:
+            try:
+                ok, out, left = _run_group(root, group, "approve")
+            except Exception as exc:
+                ok, out, left = False, f"{type(exc).__name__}: {exc}", [r["id"] for r in group.writes]
+            try:
+                if not ok:
+                    for rec in group.writes:
+                        if rec["id"] in left:
+                            _approve_failed(root, rec, out)
+                    if not left:  # refused before anything applied: ask again with what is there now
+                        with store.locked_state(root) as state:
+                            for rec in group.members:
+                                (state["proposals"].get(rec["_key"]) or {}).pop("decision", None)
+                            for rec in group.writes:
+                                state.get("decided", {}).pop(store.payload_hash(rec), None)
+                        _tell_owner(root, f"{ids}: {out}")
+            finally:
+                with store.locked_state(root) as state:
+                    for rec in group.members:
+                        (state["proposals"].get(rec["_key"]) or {}).pop("applying", None)
+
+    _spawn_apply(run)
+    return f"{ids}: approved together. Applying in the background; a failure is listed in the next digest."
+
+
+def _answer_group(root: Path, group: consolidate.Group, choice: str) -> str:
+    """``approve``, ``reject`` or ``use_<n>`` for one decision."""
+    if choice.startswith("use_"):
+        kept = group.choose(int(choice[4:]))
+        if kept is None:
+            return "No such version."
+        why = kept.conflict or _changed(root, group)
+        if why:
+            return f"{', '.join(group.ids)}: not applied, {why}."
+        losers = [r for r in group.members if r["id"] not in kept.ids]
+        ok, out, _ = _run_group(root, kept, "approve", shown=group)
+        if not ok:
+            return f"{', '.join(kept.ids)}: approve failed: {out[:400]}"
+        for rec in losers:
+            _decide(root, rec, "reject", "The owner chose another version.")
+        return f"{', '.join(kept.ids)}: approved; {', '.join(r['id'] for r in losers) or 'nothing'} rejected."
+    if choice == "approve":
+        return _approve_group(root, group)
+    ids = ", ".join(group.ids)
+    why = _changed(root, group)
+    if why:
+        return f"{ids}: not applied, {why}."
+    ok, out, _ = _run_group(root, group, "reject")
+    return f"{ids}: rejected." if ok else f"{ids}: reject failed: {out[:400]}"
 
 
 def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
@@ -386,7 +594,11 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
     with store.locked_state(root, wait=False) as state:
         entries, decided = state["proposals"], state.setdefault("decided", {})
         live: dict[tuple[str, str], str] = {}
-        for rec in _proposals(root):
+        recs = _proposals(root)
+        shared = {r["_key"] for g in _groups([r for r in recs if not _with_author(state, r["_key"], now)])
+                  if g.combined and not g.conflict for r in g.members}
+        survivors = []
+        for rec in recs:
             key = rec["_key"]
             ent = entries.setdefault(key, {"first_seen": int(now), "home": rec["_home"]})
             ent.setdefault("names", publish.skill_names(rec))
@@ -421,25 +633,52 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
                 if status == freshness.APPLIED and _flag(_setting("retire_applied")):
                     retire.append((rec, f"the live skill already contains it ({why})"))
                     continue
-                if status == freshness.STALE:
+                if status == freshness.STALE and key in shared:
+                    ent.pop("fresh", None)  # an edit built on another pending one is judged with it
+                elif status == freshness.STALE:
                     if ent.get("revision"):
                         continue  # sent back; the author owes a revision
                     if _flag(_setting("revise_stale")) and _may_auto_revise(state, rec, now):
                         revise.append((rec, why))
                         continue
                     continue  # nothing to review: the digest shows it to the owner as stale
-            if reviewer and not ent.get("review_card") and not _owner_revision(entries, key):
-                if store.load_explanation(root, key) is None and now - ent["first_seen"] < wait:
-                    continue
-                try:
-                    ent["review_card"] = actions.review_card(
-                        key, reviewer, f"Explain skill proposal: {rec['_profile']}/{store.skill_names(rec)}",
-                        _review_brief(rec, store.load_explanation(root, key)), board=board,
-                        hold=_batch_hold(now), budget=max(0, _int("max_batches_per_day")))
-                    ent["review_board"] = board
-                except Exception as exc:
-                    log.warning("review card for %s failed: %s", key, exc)
-                ent["review_requested"] = int(now)
+            survivors.append(rec)
+        for group in _groups([r for r in survivors if not _with_author(state, r["_key"], now)]) if reviewer else []:
+            rec, key = group.leader, group.leader["_key"]
+            ent = entries[key]
+            if not group.combined:
+                ent.pop("review_group", None)
+            if group.combined and (store.recorded_review(store.load_explanation(root, key)).get("group")
+                                   == group.hash):
+                ent["review_group"] = group.hash  # already reviewed as one
+                continue
+            again = group.combined and ent.get("review_group") != group.hash
+            if (ent.get("review_card") and not again) or _owner_revision(entries, key):
+                continue
+            if (not ent.get("review_card") and store.load_explanation(root, key) is None
+                    and now - ent["first_seen"] < wait):
+                continue
+            rounds = ent.get("review_round", 0) + (1 if ent.get("review_card") else 0)
+            brief = _review_brief(rec, store.load_explanation(root, key))
+            if group.combined:
+                brief += ("\n\nThis proposal is decided together with these. Review them as one change, record it "
+                          f"on {rec['id']}:\n\n" + _describe_group(root, group))
+            try:
+                ent["review_card"] = actions.review_card(
+                    key, reviewer, f"Explain skill proposal: {rec['_profile']}/{store.skill_names(rec)}",
+                    brief, board=board, round_=rounds, hold=_batch_hold(now),
+                    budget=max(0, _int("max_batches_per_day")))
+                ent["review_board"] = board
+                ent["review_round"] = rounds
+                if group.combined:
+                    ent["review_group"] = group.hash
+                    for member in group.members[1:]:
+                        entries[member["_key"]]["review_requested"] = 0
+                else:
+                    ent.pop("review_group", None)
+            except Exception as exc:
+                log.warning("review card for %s failed: %s", key, exc)
+            ent["review_requested"] = int(now)
         for key, ent in list(entries.items()):
             pid = key.split(":", 1)[1]
             if not ent.get("resolved") and not store.pending_path(Path(ent.get("home", root)), pid).exists():
@@ -510,8 +749,7 @@ def _due_digest(root: Path, state: dict, now: float, skip: frozenset = frozenset
     last = state.get("digest") or {}
     if last.get("date") == day or local.hour < min(max(_int("digest_hour"), 0), 23):
         return None
-    held = _held_keys(state, root, now) | set(skip)
-    ready = [r for r in _proposals(root) if r["_key"] not in held]
+    ready, _ = _decisions(root, state, [r for r in _proposals(root) if r["_key"] not in skip], now)
     shown = set(last.get("keys") or [])
     failures = []
     for k, e in state["proposals"].items():
@@ -521,19 +759,21 @@ def _due_digest(root: Path, state: dict, now: float, skip: frozenset = frozenset
             failures.append(f"{k}: approve failed ({' '.join(str(fail.get('reason') or '').split())[:160]}). "
                             f"Retry with /skill-review retry {k.split(':', 1)[1]}.")
     notices = state.pop("notices", [])
-    state["digest"] = {"date": day, "at": int(now), "keys": [r["_key"] for r in ready], "card": None,
+    state["digest"] = {"date": day, "at": int(now), "keys": [r["_key"] for g in ready for r in g.members],
+                       "card": None,
                        "board": _setting("board") or "default"}
     text = _digest_text(root, state, ready, shown, failures, notices) if ready or failures or notices else None
     return {"day": day, "text": text, "prev_card": last.get("card"), "prev_board": last.get("board")}
 
 
-def _digest_text(root: Path, state: dict, ready: list[dict], shown: set, failures: list[str],
+def _digest_text(root: Path, state: dict, ready: list, shown: set, failures: list[str],
                  notices: list[str]) -> str:
     cap = max(1, _int("digest_max_items"))
-    new = sum(1 for r in ready if r["_key"] not in shown)
+    new = sum(1 for g in ready if any(r["_key"] not in shown for r in g.members))
     lines = [f"Skill proposals waiting for your decision: {len(ready)} ({new} new since the last digest)."
              if ready else "No skill proposals are waiting for your decision."]
-    for n, rec in enumerate(ready[:cap], 1):
+    for n, group in enumerate(ready[:cap], 1):
+        rec = group.leader
         ent = state["proposals"].get(rec["_key"]) or {}
         author, review = store.explanation_parts(store.load_explanation(root, rec["_key"]))
         lines.append(f"\n{n}. {store.skill_names(rec)} ({rec['_profile']}), id {rec['id']}, staged "
@@ -541,6 +781,9 @@ def _digest_text(root: Path, state: dict, ready: list[dict], shown: set, failure
         lines.append("   Changes: " + store._brief(author.get("changes") or review.get("changes")
                                                       or rec.get("summary") or "(no summary)", 160))
         lines.append("   Why: " + store._brief(author.get("why") or review.get("why") or "no reason given", 120))
+        if group.combined:
+            lines.append(f"   One decision for {len(group.distinct)} changes ({', '.join(group.ids)})"
+                         + (": they conflict and need resolution." if group.conflict else ", combined."))
         for part in (author, review):
             if store._notes(part):
                 lines.append("   Note: " + store._brief(store._notes(part), 120))
@@ -604,6 +847,11 @@ def _apply_answer(root: Path, rec: dict, picked: str, options: dict) -> None:
         return
     choice = options.get(picked, picked.lower())
     if choice == "approve":
+        group = _group_of(root, rec)
+        if group is not None and group.combined:
+            _tell_owner(root, f"{rec['id']}: an old approval was ignored; more changes are now waiting on "
+                              f"{store.skill_names(rec)}. Decide them together with /skill-review.")
+            return
         _approve_in_background(root, rec)
     elif choice == "reject":
         ok, out = _decide(root, rec, "reject")
@@ -671,6 +919,7 @@ def _on_tick(dry_run: bool = False, **_: Any) -> None:
 # --------------------------------------------------------------------------- the Advanced Inbox
 
 INBOX_OPTIONS = ("Approve", "Reject")
+CLARIFY_OPTIONS, CLARIFY_TEXT = 6, 2000  # Advanced Clarify drops buttons and text past these
 
 
 def _inbox_on(root: Path) -> bool:
@@ -691,67 +940,104 @@ def inbox_pass(root: Optional[Path] = None, now: Optional[float] = None) -> None
     profile, everyone = _caller_profile(), bool(_setting("all_profiles"))
     asks, reads, clears = [], [], []
     with store.locked_state(root, wait=False) as state:
-        entries, held = state["proposals"], _held_keys(state, root, now)
-        for rec in _proposals(root):
+        entries, recs = state["proposals"], _proposals(root)
+        for rec in recs:
+            ent = entries.get(rec["_key"]) or {}
+            if ent.get("revision") and ent.get("inbox_key") and not ent.get("inbox_done") \
+                    and _with_author(state, rec["_key"], now):
+                clears.append(ent.pop("inbox_key"))
+        ready, waiting = _decisions(root, state, recs, now)
+        for group, held in [(g, False) for g in ready] + [(g, True) for g in waiting]:
+            rec = group.leader
+            want = (f"skill-review:{rec['_profile']}:{rec['id']}"
+                    + (f":g{group.hash}" if group.combined else "") + ":inbox")
+            for member in group.members:  # a question about different content is withdrawn, answered or not
+                other = entries.get(member["_key"]) or {}
+                if other.get("inbox_key") and (member is not rec or other["inbox_key"] != want):
+                    clears.append(other.pop("inbox_key"))
+                    other.pop("inbox_done", None)
             ent = entries.get(rec["_key"])
-            if ent is None or ent.get("resolved") or ent.get("decision") or ent.get("apply_failure"):
+            if ent is None:
                 continue
             if ent.get("inbox_key"):
                 if not ent.get("inbox_done"):
-                    reads.append(("skill", rec, ent["inbox_key"]))
-            elif on and rec["_key"] not in held:
-                ent["inbox_key"] = f"skill-review:{rec['_profile']}:{rec['id']}:inbox"
-                asks.append(("skill", rec, ent["inbox_key"]))
+                    reads.append(("skill", group, ent["inbox_key"]))
+            elif on and not held:
+                ent["inbox_key"] = want
+                asks.append(("skill", group, want))
         mem, live = state.setdefault("memory", {}), set()
-        for rec in memory.pending(root, profile=profile, all_profiles=everyone):
-            live.add(rec["_key"])
+        pending = memory.pending(root, profile=profile, all_profiles=everyone)
+        for group in consolidate.groups(consolidate.MEMORY, pending, _publish_repo()):
+            rec = group.leader
+            want = memory.inbox_key(rec) + (f":g{group.hash}" if group.combined else "")
+            live.update(r["_key"] for r in group.members)
+            for member in group.members:
+                other = mem.get(member["_key"])
+                if other and (member is not rec or other["inbox_key"] != want):
+                    if other["inbox_key"] != want:
+                        clears.append(other["inbox_key"])
+                    del mem[member["_key"]]
             ent = mem.get(rec["_key"])
             if ent and not ent.get("done"):
-                reads.append(("memory", rec, ent["inbox_key"]))
+                reads.append(("memory", group, want))
             elif ent is None and on:
-                mem[rec["_key"]] = {"inbox_key": memory.inbox_key(rec), "asked": int(now), "home": rec["_home"]}
-                asks.append(("memory", rec, memory.inbox_key(rec)))
+                mem[rec["_key"]] = {"inbox_key": want, "asked": int(now), "home": rec["_home"]}
+                asks.append(("memory", group, want))
         for key in [k for k in mem if k not in live]:  # decided elsewhere (/memory) or applied
             if not mem[key].get("done"):
                 clears.append(mem[key]["inbox_key"])
             del mem[key]
-    for kind, rec, key in asks:
-        if kind == "skill":
-            title = f"Skill: {store.skill_names(rec)} ({rec['_profile']})"
-            text = store.describe(rec, store.load_explanation(root, rec["_key"]))
-            options = INBOX_OPTIONS + (SEND_BACK,)
-        else:
-            title, text = memory.describe(rec)
-            options = INBOX_OPTIONS
-        ok, out = asker.ask(root, key, title=title, text=text, options=list(options), inbox_only=True,
-                            profile=rec["_profile"])
-        if not ok:
-            log.warning("inbox ask %s failed: %s", key, out[:200])
-    for kind, rec, key in reads:
-        picked = asker.answer(root, key)
-        if picked:
-            (_inbox_skill_answer if kind == "skill" else _inbox_memory_answer)(root, rec, key, picked)
-    for key in clears:
+    for key in clears:  # withdraw first: a replaced question must not linger beside the new one
         try:
             asker.clear(root, key)
         except Exception as exc:
             log.warning("could not clear %s: %s", key, exc)
+    for kind, group, key in asks:
+        rec = group.leader
+        if kind == "skill":
+            title = f"Skill: {store.skill_names(rec)} ({rec['_profile']})"
+            text = _describe_group(root, group, limit=CLARIFY_TEXT)
+        else:
+            title, text = memory.describe_group(group)
+        if group.conflict:
+            title = f"Needs resolution: {title}"[:120]
+        ok, out = asker.ask(root, key, title=title, text=text, options=_options(group, kind == "skill"),
+                            inbox_only=True, profile=rec["_profile"])
+        if not ok:
+            log.warning("inbox ask %s failed: %s", key, out[:200])
+    for kind, group, key in reads:
+        picked = asker.answer(root, key)
+        if picked:
+            (_inbox_skill_answer if kind == "skill" else _inbox_memory_answer)(root, group, key, picked)
 
 
-def _inbox_skill_answer(root: Path, rec: dict, key: str, picked: str) -> None:
+def _choice(picked: str) -> Optional[str]:
+    if picked.startswith("Use #") and picked[5:].isdigit():
+        return f"use_{picked[5:]}"
+    return {"Approve": "approve", "Reject": "reject", "Reject all": "reject"}.get(picked)
+
+
+def _inbox_skill_answer(root: Path, group: consolidate.Group, key: str, picked: str) -> None:
+    rec = group.leader
     with store.locked_state(root) as state:
         ent = state["proposals"].get(rec["_key"]) or {}
-        if ent.get("inbox_done") or ent.get("resolved"):
+        if ent.get("inbox_done") or ent.get("resolved") or ent.get("inbox_key") != key:
             return
         ent["inbox_done"] = picked
     store.log_event(root, key=rec["_key"], inbox_answer=picked[:200])
+    choice = _choice(picked)
     if picked == SEND_BACK:
         _request_revision(root, rec, "Bring it up to date with the live skill and improve it, or retire it.")
-    else:
-        _apply_answer(root, rec, picked, {"Approve": "approve", "Reject": "reject"})
+    elif picked.startswith("revise:"):
+        _request_revision(root, rec, picked[len("revise:"):].strip() or SEND_BACK)
+    elif choice:
+        said = _answer_group(root, group, choice)
+        if "not applied" in said or "failed" in said:
+            _tell_owner(root, said)
 
 
-def _inbox_memory_answer(root: Path, rec: dict, key: str, picked: str) -> None:
+def _inbox_memory_answer(root: Path, group: consolidate.Group, key: str, picked: str) -> None:
+    rec = group.leader
     if picked.startswith("revise:"):
         # A memory write is approved or rejected as staged; ask again rather than lose the proposal.
         _tell_owner(root, f"Memory proposals cannot be revised, only approved or rejected: {rec['_key']}. "
@@ -760,21 +1046,52 @@ def _inbox_memory_answer(root: Path, rec: dict, key: str, picked: str) -> None:
         with store.locked_state(root) as state:
             state.setdefault("memory", {}).pop(rec["_key"], None)
         return
-    action = {"Approve": "approve", "Reject": "reject"}.get(picked)
-    if action is None:
+    choice = _choice(picked)
+    if choice is None:
         return
     with store.locked_state(root) as state:
         ent = state.setdefault("memory", {}).get(rec["_key"]) or {}
-        if ent.get("done"):
+        if ent.get("done") or ent.get("inbox_key") != key:
             return
         ent["done"] = picked
     try:
-        ok, out = memory.decide(Path(rec["_home"]), action, rec["id"])
+        ok, out = _decide_memory(root, group, choice)
     except Exception as exc:
         ok, out = False, f"{type(exc).__name__}: {exc}"
-    store.log_event(root, key=f"memory:{rec['_key']}", decision=action, ok=ok, output=out[:500])
+    store.log_event(root, key=f"memory:{rec['_key']}", decision=choice, ok=ok, output=out[:500])
     if not ok:
-        _tell_owner(root, f"Memory {action} failed for {rec['_key']}: {' '.join(out.split())[:300]}", level="error")
+        _tell_owner(root, f"Memory {choice} failed for {rec['_key']}: {' '.join(out.split())[:300]}", level="error")
+
+
+def _decide_memory(root: Path, group: consolidate.Group, choice: str) -> tuple[bool, str]:
+    home = Path(group.leader["_home"])
+    with store.apply_lock(root):
+        if choice == "reject":
+            why = _changed(root, group)
+            if why:
+                return False, f"Not applied, {why}."
+            results = [memory.decide(home, "reject", r["id"]) for r in group.members]
+            return all(ok for ok, _ in results), "\n".join(out for _, out in results)
+        kept = group.choose(int(choice[4:])) if choice.startswith("use_") else group
+        if kept is None:
+            return False, "No such version."
+        why = kept.conflict or _changed(root, group)
+        if why:
+            return False, f"Not applied, {why}."
+        moved, outputs = consolidate.replay_payloads(kept), []
+        for rec in kept.writes:
+            if rec["id"] in moved:
+                ok, out = memory.replay(home, rec["id"], moved[rec["id"]])
+            else:
+                ok, out = memory.decide(home, "approve", rec["id"])
+            outputs.append(out)
+            if not ok:
+                return False, "\n".join(outputs)
+        done = {r["id"] for r in kept.writes}
+        for rec in group.members:  # duplicates, contained changes and the versions not chosen
+            if rec["id"] not in done:
+                memory.decide(home, "reject", rec["id"])
+    return True, "\n".join(outputs)
 
 
 # --------------------------------------------------------------------------- publishing
@@ -905,11 +1222,11 @@ def _approve_in_background(root: Path, rec: dict) -> str:
 
 
 def _decide(root: Path, rec: dict, action: str, result_note: str = "", *, close_review: bool = True,
-            by: str = "owner") -> tuple[bool, str]:
+            by: str = "owner", locked: bool = False) -> tuple[bool, str]:
     """Every approve or reject goes through here, under the cross-gateway apply lock: applies share the
     skills repo's worktrees, pushes and syncs. ``by`` is owner, auto (deterministic retire) or supersede."""
     try:
-        with store.apply_lock(root):
+        with nullcontext() if locked else store.apply_lock(root):
             ok, out = actions.apply_decision(root, rec["_profile"], Path(rec["_home"]), action, rec["id"],
                                              _setting("apply_script") or None)
     except Exception as exc:
@@ -940,8 +1257,10 @@ def _request_revision(root: Path, rec: dict, option: str, stale: bool = False) -
     ``revise: <text>`` and command-supplied text are explicit owner overrides.
     """
     pid = rec["id"]
+    group = None if stale else _group_of(root, rec)
+    members = group.members if group else [rec]
     explanation = store.load_explanation(root, rec["_key"])
-    desc = store.describe(rec, explanation)
+    desc = _describe_group(root, group) if group and group.combined else store.describe(rec, explanation)
     review = store.recorded_review(explanation)
     recommendation, what_to_check, options = store._review_details(review)
     owner_override = ""
@@ -978,18 +1297,23 @@ def _request_revision(root: Path, rec: dict, option: str, stale: bool = False) -
                 f"skill_proposal_explain for the new id with supersedes={pid} and identify the review points "
                 f"addressed. The original is then rejected automatically. Do not stage anything else for it.")
         title = f"Revise skill proposal: {store.skill_names(rec)}"
+        if len(members) > 1:
+            body += (f"\n\nStage ONE proposal that reconciles all of {', '.join(r['id'] for r in members)}; "
+                     f"superseding {pid} rejects the others too.")
     card = actions.revision_card(rec["_key"], rec["_profile"], title, body, board=_setting("board") or "default",
                                  hold=_batch_hold(), budget=max(0, _int("max_batches_per_day")))
     now = int(time.time())
     with store.locked_state(root) as state:
-        ent = state["proposals"].setdefault(rec["_key"], {"first_seen": now, "home": rec["_home"]})
-        ent["revision"] = {"option": owner_pick, "owner_override": owner_override, "card": card, "stale": stale, "at": now}
+        for member in members:
+            ent = state["proposals"].setdefault(member["_key"], {"first_seen": now, "home": member["_home"]})
+            ent["revision"] = {"option": owner_pick, "owner_override": owner_override, "card": card,
+                               "stale": stale, "at": now, "members": [r["id"] for r in members]}
+            if not stale:  # the owner's call: the same content restaged unchanged is closed, not asked again
+                phash = ent.setdefault("payload_hash", store.payload_hash(member))
+                state.setdefault("decided", {})[phash] = {"action": "revise", "key": member["_key"], "at": now}
         if stale:
             state.setdefault("skills", {}).setdefault(_skill_key(rec), {}).setdefault("rounds", []).append(
                 {"at": now, "card": card, "key": rec["_key"]})
-        else:  # the owner's call: the same content restaged unchanged is closed, not asked again
-            phash = ent.setdefault("payload_hash", store.payload_hash(rec))
-            state.setdefault("decided", {})[phash] = {"action": "revise", "key": rec["_key"], "at": now}
     store.log_event(root, key=rec["_key"], decision="revise", option=option, card=card, stale=stale)
     return f"{pid}: sent back for revision ({card}); it stays out of /skill-review until replaced."
 
@@ -1080,22 +1404,25 @@ def _bulk(root: Path, action: str, args: list[str], source: Any) -> str:
     busy = _applying(root)
     with store.locked_state(root) as state:
         superseded = {k for k, ent in state["proposals"].items() if ent.get("superseded_by")}
+    usable = []
     for rec in recs:
         key = rec["_key"]
         if action == "approve" and key in superseded:
             skipped.append(f"{key} (superseded)")
-            continue
-        if key in busy:
+        elif key in busy:
             skipped.append(f"{key} (already applying)")
-            continue
+        else:
+            usable.append(rec)
+    for group in _groups(usable):
+        keys = [r["_key"] for r in group.members]
         try:
-            ok, out = _decide(root, rec, action, close_review=False)
+            ok, out, _ = _run_group(root, group, action, close_review=False)
         except Exception as exc:
             ok, out = False, f"{type(exc).__name__}: {exc}"
         if ok:
-            (applied if action == "approve" else rejected).append(key)
+            (applied if action == "approve" else rejected).extend(keys)
         else:
-            skipped.append(f"{key} ({out or 'decision failed'})")
+            skipped.extend(f"{key} ({out or 'decision failed'})" for key in keys)
     # Batch cards can contain proposals outside the selected profile or failed applies.
     # Complete only batches with no remaining pending references.
     with store.locked_state(root) as state:
@@ -1151,14 +1478,17 @@ def _command(raw_args: str = "", source: Any = None, **_: Any) -> str:
     if arg and arg != "list":
         recs = [r for r in recs if arg in (r["id"], r["_key"])]
     with store.locked_state(root) as state:
-        held = _held_keys(state, root, time.time())
+        ready, _ = _decisions(root, state, _proposals(root), time.time())
         fresh = {k: e.get("fresh") for k, e in state["proposals"].items()}
-    waiting = [r["id"] for r in recs if r["_key"] in held]
-    recs = [r for r in recs if r["_key"] not in held]
+    if arg and arg != "list":
+        ids = {r["id"] for r in recs}
+        ready = [g for g in ready if ids & set(g.ids)]
+    shown = {r["id"] for g in ready for r in g.members}
+    waiting = [r["id"] for r in recs if r["id"] not in shown]
     later = f" Decided, sent back or waiting for an explanation: {', '.join(waiting)}." if waiting else ""
     if failed_now:
         later = "\n" + "\n".join(failed_now) + "\n" + later.strip()
-    if not recs:
+    if not ready:
         return "No skill proposals are waiting for review." + later
     try:
         from hermes_cli.plugin_choices import asker_bound
@@ -1167,24 +1497,28 @@ def _command(raw_args: str = "", source: Any = None, **_: Any) -> str:
         can_ask = False
     reviewer = _reviewer()
     if arg == "list" or not can_ask:
-        blocks = [store.describe(r, store.load_explanation(root, r["_key"]), reviewer, fresh.get(r["_key"]))
-                  for r in recs]
+        blocks = [_describe_group(root, g, reviewer, fresh) for g in ready]
         return "\n\n".join(blocks) + "\n\nDecide with /skill-review (one question per proposal)."
     report = []
-    for n, rec in enumerate(recs, 1):
+    for n, group in enumerate(ready, 1):
+        rec = group.leader
         exp = store.load_explanation(root, rec["_key"])
-        pick = _ctx.ask_choice(f"Proposal {n} of {len(recs)}\n\n{store.card(rec, exp, reviewer, fresh.get(rec['_key']))}",
-                               _choices(exp))
+        if group.combined:
+            question, choices = _describe_group(root, group, reviewer, fresh), _choices(exp)
+            if group.conflict:
+                choices = [{"value": f"use_{i}", "label": f"Use #{i}"} for i in range(1, len(group.distinct) + 1)]
+                choices += [{"value": "reject", "label": "Reject all"}, {"value": "skip", "label": "Skip for now"}]
+        else:
+            question = store.card(rec, exp, reviewer, fresh.get(rec["_key"])) + _outdated_note(exp, group)
+            choices = _choices(exp)
+        pick = _ctx.ask_choice(f"Proposal {n} of {len(ready)}\n\n{question}", choices)
         if pick is None:
             report.append("No answer; stopped. The rest stay pending.")
             break
         if pick == "skip":
-            report.append(f"{rec['id']}: skipped.")
-        elif pick == "approve":
-            report.append(_approve_in_background(root, rec))
-        elif pick == "reject":
-            ok, out = _decide(root, rec, "reject")
-            report.append(f"{rec['id']}: rejected." if ok else f"{rec['id']}: reject failed: {out[:400]}")
+            report.append(f"{', '.join(group.ids)}: skipped.")
+        elif pick in [c["value"] for c in choices]:
+            report.append(_answer_group(root, group, pick))
     return "\n".join(report) + later
 
 
