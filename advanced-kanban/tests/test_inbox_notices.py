@@ -6,7 +6,7 @@ import json
 import sqlite3
 import sys
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -99,3 +99,92 @@ def test_release_still_works_without_advanced_inbox(monkeypatch, tmp_path):
     monkeypatch.setattr(ak, "_check", lambda spec: "CI finished: GREEN")
     ak._process_waits(None)
     assert board.tasks["card-1"].status == "ready"
+
+
+# --- triage notices and the chat caller's subscription
+
+
+def _triage_board(tmp_path, monkeypatch):
+    board = FakeBoard()
+    board.conn.row_factory = sqlite3.Row
+    board.conn.execute("CREATE TABLE tasks (id TEXT, title TEXT, assignee TEXT, status TEXT)")
+    board.conn.execute("CREATE TABLE task_events (id INTEGER PRIMARY KEY, task_id TEXT, kind TEXT, payload TEXT)")
+    board.conn.execute("INSERT INTO tasks VALUES ('t_a', 'Release 0.1.8', 'coding', 'triage')")
+    board.conn.execute("INSERT INTO tasks VALUES ('t_b', 'Parked by hand', 'default', 'triage')")
+    board.conn.execute("INSERT INTO tasks VALUES ('t_c', 'Still working', 'coding', 'running')")
+    board.conn.execute("INSERT INTO task_events VALUES (1, 't_a', 'block_loop_detected', ?)", (json.dumps(
+        {"kind": "needs_input", "reason": "gh pr merge refused on https://github.com/owner/repo/pull/25"}),))
+    board.conn.execute("INSERT INTO task_events VALUES (2, 't_c', 'block_loop_detected', '{}')")
+    monkeypatch.setattr(ak, "_waits_path", lambda: tmp_path / "plugin-data" / "advanced-kanban" / "waits.json")
+    return board
+
+
+def test_block_loop_triage_card_gets_one_notice_per_entry(monkeypatch, tmp_path, inbox):
+    board = _triage_board(tmp_path, monkeypatch)
+    ak._notify_triage(board.conn, "default")
+    ak._notify_triage(board.conn, "default")  # the next tick must not make it unread again
+    [n] = inbox.notices()
+    assert (n["section"], n["level"], n["key"], n["task"]) == ("kanban", "warning", "kanban:triage:t_a", "t_a")
+    assert n["title"] == "Card needs you: Release 0.1.8"
+    assert "coding blocked on the same thing twice" in n["text"]
+    assert "owner/repo#25" in n["text"] and "github.com" not in n["text"]
+    seen_at = n["last_seen"] if "last_seen" in n else None
+
+    # A second trip to triage is a new entry: the same notice is posted again.
+    board.conn.execute("INSERT INTO task_events VALUES (3, 't_a', 'block_loop_detected', ?)",
+                       (json.dumps({"reason": "second loop"}),))
+    ak._notify_triage(board.conn, "default")
+    [n] = inbox.notices()
+    assert "second loop" in n["text"]
+    assert seen_at is None or n["last_seen"] >= seen_at
+
+    # Leaving triage forgets the card, so the file does not grow.
+    board.conn.execute("UPDATE tasks SET status = 'ready' WHERE id = 't_a'")
+    ak._notify_triage(board.conn, "default")
+    assert json.loads(ak._triage_seen_path().read_text()) == {}
+
+
+def test_triage_notice_respects_notices_off(monkeypatch, tmp_path, inbox):
+    board = _triage_board(tmp_path, monkeypatch)
+    inbox.settings["notices"] = "off"
+    ak._notify_triage(board.conn, "default")
+    assert inbox.notices() == [] and not ak._triage_seen_path().exists()
+
+
+def _fake_kanban_tools(monkeypatch, subscribe):
+    tools = ModuleType("tools")
+    tools.__path__ = []
+    kanban_tools = ModuleType("tools.kanban_tools")
+    kanban_tools._maybe_auto_subscribe = subscribe
+    tools.kanban_tools = kanban_tools
+    monkeypatch.setitem(sys.modules, "tools", tools)
+    monkeypatch.setitem(sys.modules, "tools.kanban_tools", kanban_tools)
+
+
+def test_chat_caller_is_subscribed_to_its_continuation_card(monkeypatch, tmp_path):
+    board = FakeBoard()
+    _waits.install_fake_core(monkeypatch, board)
+    monkeypatch.setattr(ak, "_waits_path", lambda: tmp_path / "plugin-data" / "advanced-kanban" / "waits.json")
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+    subscribed = []
+    _fake_kanban_tools(monkeypatch, lambda conn, task_id: subscribed.append(task_id) or True)
+    result = json.loads(ak._wait_then({"wait_for": "review", "repo": "owner/repo", "pr": 25,
+                                      "then": "Merge it", "assignee": "coding"}))
+    assert result["ok"] is True
+    assert subscribed == [result["task_id"]] and board.tasks[result["task_id"]].status == "scheduled"
+
+
+def test_worker_wait_subscribes_nobody_and_a_failing_subscribe_is_harmless(monkeypatch, tmp_path):
+    board = FakeBoard()
+    subscribed = []
+    _fake_kanban_tools(monkeypatch, lambda conn, task_id: subscribed.append(task_id) or True)
+    make_wait(monkeypatch, tmp_path, board)  # a worker waiting on its own card
+    assert subscribed == []
+
+    def boom(conn, task_id):
+        raise RuntimeError("core moved it")
+    _fake_kanban_tools(monkeypatch, boom)
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+    result = json.loads(ak._wait_then({"wait_for": "review", "repo": "owner/repo", "pr": 25,
+                                      "then": "Merge it", "assignee": "coding"}))
+    assert result["ok"] is True
