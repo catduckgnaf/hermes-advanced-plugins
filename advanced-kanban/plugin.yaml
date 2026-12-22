@@ -22,6 +22,9 @@ hooks:
   - transform_llm_output
 provides_hooks:
   - on_kanban_dispatch_tick
+  - pre_llm_call
+  - post_tool_call
+  - transform_llm_output
 config_schema:
   delegation_endings:
     type: boolean
