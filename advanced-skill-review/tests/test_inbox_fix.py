@@ -88,6 +88,39 @@ def test_arguments_are_checked_again(plugin, failed):
     assert not plugin.inbox_fix(key(failed), "rm", args(failed))["ok"]
 
 
+@pytest.mark.parametrize('action', ['retry', 'reject'])
+def test_foreign_failure_is_not_authority(plugin, failed, monkeypatch, action):
+    monkeypatch.setattr(plugin, '_caller_profile', lambda: 'other')
+    monkeypatch.setattr(plugin.actions, 'apply_decision', lambda *a, **k: pytest.fail('foreign action'))
+    out = plugin.inbox_fix(key(failed), action, args(failed))
+    assert not out['ok'] and 'own profile' in out['message']
+
+
+@pytest.mark.parametrize("action", ["retry", "reject"])
+def test_changed_proposal_invalidates_failure_notice(plugin, hermes, failed, monkeypatch, action):
+    root, home = hermes
+    path = home / "pending" / "skills" / f"{failed}.json"
+    original = path.read_text(encoding="utf-8")
+    edited = original.replace("Do the thing.", "Do something else.")
+    assert edited != original
+    path.write_text(edited, encoding="utf-8")
+    rec = plugin.store.find(root, failed, profile="coding")
+    with plugin.store.locked_state(root) as state:
+        recorded = state["proposals"][rec["_key"]]["apply_failure"]["content_hash"]
+    assert recorded == plugin.store.content_hash(json.loads(original))
+    assert recorded != plugin.store.content_hash(rec)
+    monkeypatch.setattr(plugin.actions, "apply_decision", lambda *a, **k: pytest.fail("stale action"))
+    out = plugin.inbox_fix(key(failed), action, args(failed))
+    assert not out["ok"] and "no failed approval for this content" in out["message"]
+    assert path.read_text(encoding="utf-8") == edited
+
+
+def test_reject_needs_a_recorded_failure(plugin, hermes, monkeypatch, notices):
+    pid = stage(monkeypatch, hermes[1], 'demo-pending')
+    out = plugin.inbox_fix(key(pid), 'reject', args(pid))
+    assert not out['ok'] and 'no failed approval' in out['message']
+
+
 def test_retry_needs_a_recorded_failure(plugin, hermes, monkeypatch, notices):
     root, prof = hermes
     pid = stage(monkeypatch, prof, "demo-nofail")

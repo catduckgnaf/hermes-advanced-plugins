@@ -65,7 +65,7 @@ def _post_json(url: str, body: dict[str, Any], timeout: float) -> Any:
 
 def embedder(settings: dict[str, Any]) -> Optional[Embed]:
     """The configured embeddings endpoint (keyless, e.g. llama.cpp ``--embedding``), or None when off or unset."""
-    url = str(settings.get("embedding_url") or "").rstrip("/")
+    url = str(settings.get("owner_embedding_url") or "").rstrip("/")
     if not embedding_enabled(settings) or not url:
         return None
     model = str(settings.get("embedding_model") or "embedding")
@@ -79,7 +79,7 @@ def embedder(settings: dict[str, Any]) -> Optional[Embed]:
 
 def reranker(settings: dict[str, Any]) -> Optional[Rerank]:
     """The configured ``/rerank`` endpoint (query + documents -> ``results[{index, relevance_score}]``), or None."""
-    url = str(settings.get("rerank_url") or "").rstrip("/")
+    url = str(settings.get("owner_rerank_url") or "").rstrip("/")
     if not rerank_enabled(settings) or not url:
         return None
     model = str(settings.get("rerank_model") or "reranker")

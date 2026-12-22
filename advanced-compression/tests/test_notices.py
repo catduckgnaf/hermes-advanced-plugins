@@ -30,14 +30,23 @@ def test_post_goes_inbox_only_with_a_stable_key(ac, tmp_path):
     assert args[args.index("--level") + 1] == "warning" and args[-1] == "text"
 
 
-def test_profile_home_finds_root_inbox_and_missing_inbox_is_silent(ac, tmp_path):
+def test_profile_home_ignores_root_inbox(ac, tmp_path):
     root = tmp_path
     (root / "plugins" / "advanced-inbox").mkdir(parents=True)
     (root / "plugins" / "advanced-inbox" / "inbox_spool.py").write_text("")
     prof = root / "profiles" / "homelab"
     prof.mkdir(parents=True)
-    assert ac.notices.inbox_script(prof) == root / "plugins" / "advanced-inbox" / "inbox_spool.py"
-    assert ac.notices.post(str(tmp_path / "nowhere"), "p", "rejected", "x") is None
+    assert ac.notices.inbox_script(prof) is None
+
+
+def test_minimal_environment(ac, tmp_path, monkeypatch):
+    monkeypatch.setenv('PRIVATE_TOKEN', 'not-for-helper')
+    monkeypatch.setattr(ac.notices, 'inbox_script', lambda home: home / 'helper.py')
+    seen = []
+    monkeypatch.setattr(ac.notices.subprocess, 'run', lambda *a, **kw: seen.append(kw['env']))
+    ac.notices.post(str(tmp_path), 'p', 'rejected', 'x', wait=True)
+    assert seen == [{'HERMES_HOME': str(tmp_path)}]
+
 
 
 def test_describe_names_each_step(ac):

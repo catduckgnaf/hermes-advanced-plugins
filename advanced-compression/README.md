@@ -57,12 +57,14 @@ Keep `auxiliary.compression` as it is: it is the fallback. `--enable` (or `plugi
 
 Settings (all optional): `mode`; `hybrid_max_tokens` (1600); `hybrid_temperature` (0.2); `hybrid_min_sections` (2); `local_shape` (`flat` or `typed`, `full` mode); `local_reminder` (true); `notify` (`inbox` or `off`); `hybrid_detail` (`compact`, `rich`, or `full`: the model reads the whole compacted transcript plus the rules ledger and the latest user message verbatim, instead of a short digest); `hybrid_sections` (`core`, the four reasoning sections, or `extended`: the model also writes Goal, Resolved Questions, Critical Context and Unverified / Working Hypotheses, while rules keep the ledger sections); `hybrid_verify` (false; a second local pass that drops or corrects claims the ledger and the user's messages don't support, which roughly doubles the local time); `rules_fallback` (`last`, the default: when core's main-model retry also comes back with a reply that fails the checks, return the rules summary instead of core's deterministic fallback, which it beat 15/0; `true` does this on the first pass, skipping that retry; `false` never. A network, auth or quota failure is never replaced: core keeps the session unchanged); `required_headings`.
 
+**Upgrade to 0.1.4:** Previous endpoint settings are ignored because an agent could have written them. Review the switches and enter trusted destinations in the profile's plugin settings. Setting `owner_embedding_url` or `owner_rerank_url` authorizes sending excerpts there when enabled. Neither the config tool nor `/advanced-compression set` can set destinations or switches.
+
 Optional KEY RECORDS for `hybrid` (both off by default, both fail open). `embedding: true` asks an
 OpenAI-compatible embeddings endpoint which tool results and notes matter most for where the session stands now,
-and repeats those records whole at the end of the prompt: `embedding_url` (the `/v1` base), `embedding_model`,
+and repeats those records whole at the end of the prompt: `owner_embedding_url` (the `/v1` base), `embedding_model`,
 `embedding_timeout` (30 s), `embedding_top_k` (8). `rerank: true` (needs embedding) lets a `/rerank` endpoint
 (llama.cpp `--reranking`, Jina shape) pick the best `rerank_top_k` (8) from the embedder's shortlist of
-`max(embedding_top_k, 3 x rerank_top_k)`: `rerank_url`, `rerank_model`, `rerank_timeout` (30 s). If the embedder
+`max(embedding_top_k, 3 x rerank_top_k)`: `owner_rerank_url`, `rerank_model`, `rerank_timeout` (30 s). If the embedder
 fails, the summary is written without KEY RECORDS; if the reranker fails, the embedder's order is used. Neither
 ever blocks a compaction, and each failure posts one Inbox notice per profile (repeats update it).
 
@@ -99,7 +101,7 @@ plugins:
         hybrid_max_tokens: 5000
         hybrid_verify: false
         embedding: true
-        embedding_url: http://<your-embedder>/v1
+        owner_embedding_url: http://<your-embedder>/v1
         embedding_model: <embedding model name>
         embedding_top_k: 8
         rerank: false
@@ -145,7 +147,7 @@ What this meant for the defaults: `hybrid` is the fastest local option measured,
 ## What it touches
 
 - **Reads** your profile's `config.yaml` (`compression`, `auxiliary.advanced_compression`, the plugin's settings) when an agent starts, at each compaction check and at each compaction.
-- **Network:** the local model call goes through Hermes' plugin LLM lane (`ctx.llm`, task `advanced_compression`) to whatever provider you configure; credentials stay with Hermes. The fallback is core's own compression call. With `embedding: true` (and `rerank: true`), transcript excerpts are also POSTed directly (plain `urllib`, outside `ctx.llm`) to `embedding_url` (`/embeddings`) and, if set, `rerank_url` (`/rerank`); point those at local, keyless servers. Nothing else.
+- **Network:** the local model call goes through Hermes' plugin LLM lane (`ctx.llm`, task `advanced_compression`) to whatever provider you configure; credentials stay with Hermes. The fallback is core's own compression call. With `embedding: true` (and `rerank: true`), transcript excerpts are also POSTed directly (plain `urllib`, outside `ctx.llm`) to `owner_embedding_url` (`/embeddings`) and, if set, `owner_rerank_url` (`/rerank`); point those at local, keyless servers. Nothing else.
 - **Writes** one line per compaction to `<profile-home>/plugin-data/advanced-compression/summaries.jsonl`: route, mode, seconds, per-route reasons and the summary's length. No summary text, no transcript. Status reads the old `<profile-home>/advanced-compression/summaries.jsonl` only until the new file exists; it does not move or merge the old history.
 - With Advanced Inbox installed, runs its `inbox_spool.py notify` (Inbox route only) for the notices above, on a short-lived thread.
 - **Writes** `plugins.entries.advanced-compression.settings` in the active profile's `config.yaml`, only when you run `/advanced-compression set` or the agent calls `advanced_compression_config` with `action: set`.
