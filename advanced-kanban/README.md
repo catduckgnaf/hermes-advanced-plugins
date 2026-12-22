@@ -29,7 +29,7 @@ Legacy `WAIT:` gate cards in Ready or Blocked continue to be closed when their c
 Rules in a prompt only ask a session to end its turn honestly. This checks the reply. It reads two things per turn: whether `delegate_task` dispatched a background subagent or returned a result, and whether the turn opened a card (`kanban_create` or `kanban_wait_then`).
 
 - **Underway is never Done.** A reply that closes with `**Done:**` while a subagent it just dispatched is still running has that label changed to `**Waiting:**`.
-- **Blocked on an unverified change gets a card.** A reply to a subagent's result that closes with `**Blocked:**` over something it could not verify, and opened no card, gets one ready verify-and-fix card for the owner and the card id appended. The owner is the profile the Blocked sentence names, else `verify_card_assignee`.
+- **Blocked on an unverified change gets a card.** A reply to a subagent's result that closes with `**Blocked:**` over something it could not verify, and opened no card, gets one ready verify-and-fix card for the owner and the card id appended. The owner is the profile the Blocked sentence names, else `verify_card_assignee`. If the card cannot be opened, the reply says so and an error notice goes to the Advanced Inbox.
 
 It acts only on those two closing labels, so a profile that does not use them is never touched. `delegation_endings: false` turns it off.
 

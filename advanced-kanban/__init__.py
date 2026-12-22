@@ -526,10 +526,12 @@ def _inbox_notice(task, board: Optional[str], title: str, text: str, level: str,
     path = _inbox_spool() if route in ("auto", "inbox") else None
     if path is None:
         return
-    task_id = getattr(task, "id", None) or str(task)
+    task_id = getattr(task, "id", None) or str(task or "")
     label = getattr(task, "title", None) or task_id
     args = [sys.executable, "-I", str(path), "notify", "--route", route, "--section", "kanban", "--level", level,
-            "--key", key or f"kanban:wait:{task_id}", "--card", task_id, "--title", f"{title}: {label}"[:120]]
+            "--key", key or f"kanban:wait:{task_id}", "--title", f"{title}: {label}"[:120]]
+    if task_id:  # a notice about no card (a verify card that could not be opened) names none
+        args += ["--card", task_id]
     if board:
         args += ["--board", board]
     try:
@@ -1219,14 +1221,21 @@ def _fix_ending(response_text: Any = "", session_id: Any = "", **_: Any) -> Opti
         return text[:last.start()] + last.group(0).replace("Done", "Waiting") + text[last.end():]
     why = text[last.end():].strip()
     if label == "Blocked" and state["returned"] and not state["carded"] and _UNVERIFIED_RE.search(why):
+        opened, failure = None, "the board returned no card"
         try:
             opened = _open_verify_card(text, state["report"], why)
         except Exception as exc:
+            failure = f"{type(exc).__name__}: {exc}"
             log.warning("could not open a verify card: %s", exc)
-            return None
+        state["carded"] = True  # one card, or one fallback, per turn
         if opened:
-            state["carded"] = True
             return f"{text.rstrip()}\n\nOpened card `{opened[0]}` for `{opened[1]}` to verify and fix this."
+        # No card: say so in the reply, and put it in the Inbox, so the gap is never silent.
+        _inbox_notice(SimpleNamespace(id="", title=" ".join(why.split())[:80]), None, "Unverified delegated change",
+                      f"A subagent's change could not be verified and no verify card could be opened ({failure})."
+                      f"\n\n{_no_pr_urls(text)[:1500]}", "error", key=f"kanban:verify:{session_id}")
+        return (f"{text.rstrip()}\n\nNo verify card could be opened ({failure[:200]}). "
+                "Nobody has been asked to check this yet.")
     return None
 
 

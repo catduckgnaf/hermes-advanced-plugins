@@ -116,12 +116,28 @@ def test_setting_off_touches_nothing(board):
     assert ak._fix_ending(response_text=UNVERIFIED, session_id="s2") is None and board.created == 0
 
 
-def test_a_card_that_cannot_be_opened_leaves_the_reply_alone(board, monkeypatch):
+def test_a_card_that_cannot_be_opened_is_said_in_the_reply_and_the_inbox(board, monkeypatch):
     def boom(*args, **kwargs):
         raise RuntimeError("board locked")
     monkeypatch.setattr(sys.modules["hermes_cli"].kanban_db, "create_task", boom)
+    notices = []
+    monkeypatch.setattr(ak, "_inbox_notice", lambda task, brd, title, text, level, key=None:
+                        notices.append((task.id, title, level, key, text)))
     ak._on_turn_start(session_id="s1", user_message=RETURNED)
-    assert ak._fix_ending(response_text=UNVERIFIED, session_id="s1") is None
+    out = ak._fix_ending(response_text=UNVERIFIED, session_id="s1")
+    assert out == (UNVERIFIED + "\n\nNo verify card could be opened (RuntimeError: board locked). "
+                   "Nobody has been asked to check this yet.")
+    [(card, title, level, key, text)] = notices
+    assert (card, title, level, key) == ("", "Unverified delegated change", "error", "kanban:verify:s1")
+    assert "board locked" in text and "could not check it" in text
+
+
+def test_a_board_that_returns_no_card_takes_the_same_fallback(board, monkeypatch):
+    monkeypatch.setattr(sys.modules["hermes_cli"].kanban_db, "create_task", lambda *a, **k: None)
+    monkeypatch.setattr(ak, "_inbox_notice", lambda *a, **k: None)
+    ak._on_turn_start(session_id="s1", user_message=RETURNED)
+    out = ak._fix_ending(response_text=UNVERIFIED, session_id="s1")
+    assert out.endswith("No verify card could be opened (the board returned no card). Nobody has been asked to check this yet.")
 
 
 @pytest.mark.parametrize("result,status", [(json.dumps({"ok": False, "error": "assignee is required"}), "ok"),
