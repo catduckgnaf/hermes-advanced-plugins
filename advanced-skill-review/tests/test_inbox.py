@@ -19,7 +19,7 @@ def stage_skill(monkeypatch, home, name):
     return data["pending_id"]
 
 
-def stage_memory(monkeypatch, home, content, target="memory"):
+def stage_memory(monkeypatch, home, content, target="memory", **payload):
     """A staged memory write exactly as core records it (memory.write_approval)."""
     try:
         from approval import write_approval as wa  # Hermes 1.0
@@ -28,7 +28,7 @@ def stage_memory(monkeypatch, home, content, target="memory"):
     old = os.environ["HERMES_HOME"]
     monkeypatch.setenv("HERMES_HOME", str(home))
     try:
-        rec = wa.stage_write(wa.MEMORY, {"action": "add", "target": target, "content": content},
+        rec = wa.stage_write(wa.MEMORY, {"action": "add", "target": target, "content": content, **payload},
                              summary=f"add {target}: {content[:40]}", origin="foreground")
     finally:
         monkeypatch.setenv("HERMES_HOME", old)

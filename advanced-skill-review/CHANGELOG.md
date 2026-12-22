@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.3
+
+- **One decision per target.** Pending proposals of one profile that change the same skill, or the same memory entry, are now one item in the Advanced Inbox, `/skill-review`, the daily digest and the review and revision batches. Identical writes count once. Changes that combine without losing anything are approved together; changes that do not are one item that needs resolution (**Use #n** or **Reject all**). Unrelated memory additions stay separate, batches are never split, and other profiles are never mixed in.
+- An approval only applies to what was shown. When another change joins, the Inbox question is replaced and the reviewer is asked again; the older recommendation is labeled as written for different content.
+
 ## 1.6.2
 
 - The Advanced Inbox helper (`inbox_spool.py`) is taken only from the active profile's own plugin directory, with no root-home fallback, and runs with a minimal environment: that profile's `HERMES_HOME`, plus `HERMES_PROFILE` and Advanced Inbox's `ADVANCED_INBOX_DIR` override when set. It used to fall back to the root install and inherit the gateway's whole environment. A profile without its own Advanced Inbox gets its notices in the digest, as when the Inbox is not installed. Same rule as Advanced Compression 0.1.4 and Advanced Kanban 1.2.3.

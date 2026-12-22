@@ -13,6 +13,16 @@ Simple on purpose: one tool, two hooks, one command, and an optional publisher. 
 3. **No model in the routine path.** Discovery, dedupe, the staleness and rebase checks, batching, the digest and recording decisions are plain code. A model runs only where you put it: the optional `review_first` batch (at most once a day), and revisions you ask for (or, with `revise_stale` on, a capped number for proposals that no longer apply).
 4. **Reviewer feedback stays separate.** With `review_first`, the reviewer records the author's proposal separately from a recommendation, what to check, and any options. `/skill-review` and `/skill-review list` show both parts. Send back follows the reviewer recommendation by default; `/skill-review revise <id> <text>` records the owner's override.
 
+## One decision per target
+
+Pending proposals of one profile that change the same skill, or the same memory entry, are one item everywhere: the Advanced Inbox, `/skill-review`, the digest and the review and revision batches.
+
+- Identical writes count once.
+- Changes that combine without losing anything (different lines, additions, a later rewrite that contains the earlier one) are approved together through Hermes' own replay, in the order they were staged.
+- Changes that would overwrite each other are one item that needs resolution: **Use #n** keeps that version and everything that combines with it and rejects the rest, or **Reject all**. `approve all` skips it.
+- A memory entry is matched by the full entry a write is pinned to, or by the exact text it adds. Unrelated additions stay separate. A batch is never split.
+- An approval applies only to what was shown. A new change withdraws the earlier question, and the earlier recommendation is labeled as written for different content.
+
 ## How it works
 
 1. **The agent explains.** When `skill_manage` returns a staged result, a `transform_tool_result` hook adds one `next_step` line asking the author to call `skill_proposal_explain` with why and what changes. If `review_first` is enabled, the configured reviewer records a separate recommendation, what to check, and options on the review batch.

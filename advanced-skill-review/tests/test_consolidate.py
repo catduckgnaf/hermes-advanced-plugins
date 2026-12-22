@@ -1,0 +1,146 @@
+"""One decision per target: duplicates, compatible and conflicting edits, late arrivals and profile scope."""
+from __future__ import annotations
+
+import json
+import os
+
+from test_inbox import inbox, keys, stage_memory  # noqa: F401  (fixture)
+
+SKILL = "---\nname: demo\ndescription: Demo skill.\n---\n# demo\n\nAlpha step.\n\nBravo step.\n"
+
+
+def live_skill(home, text=SKILL):
+    path = home / "skills" / "demo" / "SKILL.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def patch(monkeypatch, home, old, new):
+    from tools.skill_manager_tool import skill_manage
+    before = os.environ["HERMES_HOME"]
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    try:
+        data = json.loads(skill_manage(action="patch", name="demo", old_string=old, new_string=new))
+    finally:
+        monkeypatch.setenv("HERMES_HOME", before)
+    assert data.get("staged") is True, data
+    return data["pending_id"]
+
+
+def pending(home, kind="skills"):
+    return sorted(p.stem for p in (home / "pending" / kind).glob("*.json"))
+
+
+def run(plugin, root):
+    plugin.scan(root)
+    plugin.inbox_pass(root)
+
+
+def memory_file(home, *entries):
+    path = home / "memories" / "MEMORY.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n§\n".join(entries))
+    return path
+
+
+def replace(monkeypatch, home, entry, new):
+    return stage_memory(monkeypatch, home, new, action="replace", old_text=entry, matched_entry=entry)
+
+
+def test_compatible_edits_are_one_decision_and_both_apply(plugin, hermes, monkeypatch, inbox):
+    root, prof = hermes
+    skill = live_skill(prof)
+    patch(monkeypatch, prof, "Alpha step.", "Alpha step, checked.")
+    patch(monkeypatch, prof, "Bravo step.", "Bravo step, logged.")
+    run(plugin, root)
+    [(key, kw)] = inbox["asks"]
+    assert kw["options"] == ["Approve", "Reject", "Send back to improve"] and "2 pending changes" in kw["text"]
+    assert skill.read_text() == SKILL  # nothing is written before the owner answers
+    inbox["answers"][key] = "Approve"
+    plugin.inbox_pass(root)
+    assert "Alpha step, checked." in skill.read_text() and "Bravo step, logged." in skill.read_text()
+    assert pending(prof) == []
+
+
+def test_a_later_arrival_withdraws_the_old_question_and_its_answer(plugin, hermes, monkeypatch, inbox):
+    root, prof = hermes
+    skill = live_skill(prof)
+    first = patch(monkeypatch, prof, "Alpha step.", "Alpha step, checked.")
+    run(plugin, root)
+    old = keys(inbox)[0]
+    second = patch(monkeypatch, prof, "Bravo step.", "Bravo step, logged.")
+    inbox["answers"][old] = "Approve"  # tapped on the question that only showed the first change
+    run(plugin, root)
+    assert inbox["cleared"] == [old] and len(keys(inbox)) == 2 and keys(inbox)[1] != old
+    assert skill.read_text() == SKILL and pending(prof) == sorted([first, second])
+
+
+def test_conflicting_edits_need_resolution_and_keep_one(plugin, hermes, monkeypatch, inbox):
+    root, prof = hermes
+    skill = live_skill(prof)
+    patch(monkeypatch, prof, "Alpha step.", "Alpha one.")
+    patch(monkeypatch, prof, "Alpha step.", "Alpha two.")
+    run(plugin, root)
+    [(key, kw)] = inbox["asks"]
+    assert kw["title"].startswith("Needs resolution:")
+    assert kw["options"] == ["Use #1", "Use #2", "Reject all", "Send back to improve"]
+    out = plugin.ctx.commands["skill-review"]("approve all --yes")
+    assert "Skipped: 2" in out and skill.read_text() == SKILL and len(pending(prof)) == 2
+    inbox["answers"][key] = "Use #2"
+    plugin.inbox_pass(root)
+    assert "Alpha two." in skill.read_text() and "Alpha one." not in skill.read_text() and pending(prof) == []
+
+
+def test_skill_review_lists_one_item_per_skill_per_profile(plugin, hermes, monkeypatch, inbox):
+    root, prof = hermes
+    live_skill(prof), live_skill(root)
+    a = patch(monkeypatch, prof, "Alpha step.", "Alpha step, checked.")
+    b = patch(monkeypatch, prof, "Bravo step.", "Bravo step, logged.")
+    other = patch(monkeypatch, root, "Alpha step.", "Alpha elsewhere.")
+    plugin.ctx.settings["all_profiles"] = True
+    out = plugin.ctx.commands["skill-review"]("list")
+    assert out.count("combined into one decision") == 1 and a in out and b in out and other in out
+    run(plugin, root)
+    assert len(keys(inbox)) == 2
+
+
+def test_duplicate_memory_add_is_written_once(plugin, hermes, monkeypatch, inbox):
+    root, prof = hermes
+    stage_memory(monkeypatch, prof, "Prefers dark mode.")
+    stage_memory(monkeypatch, prof, "Prefers dark mode.")
+    stage_memory(monkeypatch, prof, "Uses Unraid.")  # an unrelated addition stays its own decision
+    plugin.inbox_pass(root)
+    assert len(keys(inbox)) == 2
+    inbox["answers"][keys(inbox)[0]] = "Approve"
+    plugin.inbox_pass(root)
+    assert (prof / "memories" / "MEMORY.md").read_text().count("Prefers dark mode.") == 1
+    assert len(pending(prof, "memory")) == 1
+
+
+def test_later_memory_revision_builds_on_the_earlier_one(plugin, hermes, monkeypatch, inbox):
+    root, prof = hermes
+    path = memory_file(prof, "Likes tea.")
+    replace(monkeypatch, prof, "Likes tea.", "Likes tea. Takes it black.")
+    replace(monkeypatch, prof, "Likes tea.", "Likes tea. Takes it black. No sugar.")
+    plugin.inbox_pass(root)
+    [(key, kw)] = inbox["asks"]
+    assert kw["options"] == ["Approve", "Reject"]
+    inbox["answers"][key] = "Approve"
+    plugin.inbox_pass(root)
+    assert path.read_text().strip() == "Likes tea. Takes it black. No sugar."
+    assert pending(prof, "memory") == []
+
+
+def test_conflicting_memory_rewrites_are_one_item(plugin, hermes, monkeypatch, inbox):
+    root, prof = hermes
+    path = memory_file(prof, "Likes tea.")
+    replace(monkeypatch, prof, "Likes tea.", "Likes coffee.")
+    replace(monkeypatch, prof, "Likes tea.", "Likes juice.")
+    plugin.inbox_pass(root)
+    [(key, kw)] = inbox["asks"]
+    assert kw["options"] == ["Use #1", "Use #2", "Reject all"] and "conflict" in kw["text"]
+    assert path.read_text().strip() == "Likes tea."
+    inbox["answers"][key] = "Use #1"
+    plugin.inbox_pass(root)
+    assert path.read_text().strip() == "Likes coffee." and pending(prof, "memory") == []
