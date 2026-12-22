@@ -80,6 +80,48 @@ def test_a_later_arrival_withdraws_the_old_question_and_its_answer(plugin, herme
     assert skill.read_text() == SKILL and pending(prof) == sorted([first, second])
 
 
+def reject_while_staging(plugin, monkeypatch, inbox, stage):
+    """Answer Reject, with *stage* running after the pass grouped the proposals but before the answer applies."""
+    inbox["answers"][keys(inbox)[0]] = "Reject"
+    read, late = plugin.asker.answer, []
+
+    def answer(*args):
+        if not late:
+            late.append(stage())
+        return read(*args)
+
+    monkeypatch.setattr(plugin.asker, "answer", answer)
+    plugin.inbox_pass(plugin.store.root_home())
+    monkeypatch.setattr(plugin.asker, "answer", read)
+    return late[0]
+
+
+def test_reject_of_a_group_that_just_changed_decides_nothing(plugin, hermes, monkeypatch, inbox):
+    root, prof = hermes
+    live_skill(prof)
+    first = patch(monkeypatch, prof, "Alpha step.", "Alpha step, checked.")
+    run(plugin, root)
+    old = keys(inbox)[0]
+    second = reject_while_staging(plugin, monkeypatch, inbox,
+                                  lambda: patch(monkeypatch, prof, "Bravo step.", "Bravo step, logged."))
+    assert pending(prof) == sorted([first, second])
+    run(plugin, root)
+    assert old in inbox["cleared"] and keys(inbox)[-1] != old
+
+
+def test_memory_reject_of_a_group_that_just_changed_decides_nothing(plugin, hermes, monkeypatch, inbox):
+    root, prof = hermes
+    memory_file(prof, "Likes tea.")
+    replace(monkeypatch, prof, "Likes tea.", "Likes coffee.")
+    plugin.inbox_pass(root)
+    old = keys(inbox)[0]
+    reject_while_staging(plugin, monkeypatch, inbox,
+                         lambda: replace(monkeypatch, prof, "Likes tea.", "Likes juice."))
+    assert len(pending(prof, "memory")) == 2
+    plugin.inbox_pass(root)
+    assert old in inbox["cleared"] and keys(inbox)[-1] != old
+
+
 def test_conflicting_edits_need_resolution_and_keep_one(plugin, hermes, monkeypatch, inbox):
     root, prof = hermes
     skill = live_skill(prof)

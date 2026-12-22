@@ -488,12 +488,11 @@ def _options(group: consolidate.Group, revisable: bool) -> list[str]:
 def _run_group(root: Path, group: consolidate.Group, action: str, *, by: str = "owner",
                close_review: bool = True, shown: Optional[consolidate.Group] = None) -> tuple[bool, str, list[str]]:
     """Approve or reject a whole decision through the official replay, one record at a time under the apply
-    lock. Returns ``(ok, message, unapplied ids)``. Nothing is applied if the content changed."""
+    lock. Returns ``(ok, message, unapplied ids)``. Nothing is decided if the content changed."""
     with store.apply_lock(root):
-        if action == "approve":
-            why = group.conflict or _changed(root, shown or group)
-            if why:
-                return False, f"Not applied, {why}.", []
+        why = (action == "approve" and group.conflict) or _changed(root, shown or group)
+        if why:
+            return False, f"Not applied, {why}.", []
         todo = group.writes if action == "approve" else group.members
         for i, rec in enumerate(todo):
             ok, out = _decide(root, rec, action, by=by, close_review=close_review, locked=True)
@@ -572,8 +571,11 @@ def _answer_group(root: Path, group: consolidate.Group, choice: str) -> str:
         return f"{', '.join(kept.ids)}: approved; {', '.join(r['id'] for r in losers) or 'nothing'} rejected."
     if choice == "approve":
         return _approve_group(root, group)
-    ok, out, _ = _run_group(root, group, "reject")
     ids = ", ".join(group.ids)
+    why = _changed(root, group)
+    if why:
+        return f"{ids}: not applied, {why}."
+    ok, out, _ = _run_group(root, group, "reject")
     return f"{ids}: rejected." if ok else f"{ids}: reject failed: {out[:400]}"
 
 
@@ -1065,6 +1067,9 @@ def _decide_memory(root: Path, group: consolidate.Group, choice: str) -> tuple[b
     home = Path(group.leader["_home"])
     with store.apply_lock(root):
         if choice == "reject":
+            why = _changed(root, group)
+            if why:
+                return False, f"Not applied, {why}."
             results = [memory.decide(home, "reject", r["id"]) for r in group.members]
             return all(ok for ok, _ in results), "\n".join(out for _, out in results)
         kept = group.choose(int(choice[4:])) if choice.startswith("use_") else group
