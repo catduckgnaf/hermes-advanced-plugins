@@ -5,7 +5,8 @@ create one scheduled continuation card and are subscribed to it. Wait records li
 atomically replaced under a file lock. The gateway checks existing conditions and posts
 the outcome plus continuation instructions before unblocking the card. The same gateway pass moves a
 card whose runs keep ending unfinished on one model to the next untried model route (model escalation),
-and posts one Inbox notice when a block loop puts a card in triage.
+and posts one Inbox notice when a block loop puts a card in triage. Outside the board it checks how a
+session ends a turn after delegate_task (delegation endings).
 """
 from __future__ import annotations
 
@@ -517,24 +518,33 @@ def _notices_setting() -> str:
 
 
 def _inbox_notice(task, board: Optional[str], title: str, text: str, level: str,
-                  key: Optional[str] = None) -> None:
+                  key: Optional[str] = None, always: bool = False) -> bool:
     """A wait outcome as a notice in the Advanced Inbox (Kanban section), when the owner uses the
     Inbox (``notices: auto``) or always (``inbox``); ``off`` posts nothing. Never Telegram: Kanban waits
-    were never announced there. One notice per card: a later release updates it. Never raises."""
+    were never announced there. One notice per card: a later release updates it. Never raises.
+    ``always`` stores the notice in the Inbox under ``auto`` too, whether or not a Desktop window reads it:
+    under ``auto`` alone the helper hands an unread Inbox's notice back for Telegram, which this plugin
+    never sends. Returns whether the helper stored it."""
     route = _notices_setting()
     path = _inbox_spool() if route in ("auto", "inbox") else None
     if path is None:
-        return
-    task_id = getattr(task, "id", None) or str(task)
+        return False
+    if always:
+        route = "inbox"
+    task_id = getattr(task, "id", None) or str(task or "")
     label = getattr(task, "title", None) or task_id
     args = [sys.executable, "-I", str(path), "notify", "--route", route, "--section", "kanban", "--level", level,
-            "--key", key or f"kanban:wait:{task_id}", "--card", task_id, "--title", f"{title}: {label}"[:120]]
+            "--key", key or f"kanban:wait:{task_id}", "--title", f"{title}: {label}"[:120]]
+    if task_id:  # a notice about no card (a verify card that could not be opened) names none
+        args += ["--card", task_id]
     if board:
         args += ["--board", board]
     try:
-        subprocess.run(args + ["--", text[:2000]], capture_output=True, text=True, timeout=30, env=_inbox_env())
+        run = subprocess.run(args + ["--", text[:2000]], capture_output=True, text=True, timeout=30, env=_inbox_env())
+        return getattr(run, "returncode", 1) == 0
     except Exception as exc:
         log.debug("inbox notice for %s failed: %s", task_id, exc)
+        return False
 
 
 def _park_over_budget(kb, conn, task_id: str, outcome: str, record: dict) -> None:
@@ -1075,6 +1085,177 @@ def _on_tick(board: Optional[str] = None, dry_run: bool = False, **_: Any) -> No
     threading.Thread(target=run, name=f"advanced-kanban-{slug}", daemon=True).start()
 
 
+# --------------------------------------------------------------------------- delegation endings
+#
+# Two endings a session must not give after delegate_task (2026-12-21: a session answered "Done: the work
+# is underway" while its subagent was still running, then "Blocked: needs verification by the owner" with
+# no card, so the owner was never told). Rules in a prompt only ask; this checks the reply itself.
+
+# Neither check reads the reply's wording for a status. Whether a subagent is still running is a fact the
+# plugin holds, so the Waiting line is added on that fact alone. The Blocked check is positional: the last
+# paragraph has to begin with the bold label.
+_WAITING_LINE_RE = re.compile(r"^[ \t]*(?:\*\*Waiting:\*\*|Waiting:)", re.M)
+_BLOCKED_LABEL = "**Blocked:**"
+_UNVERIFIED_RE = re.compile(r"verif|confirm|double.?check|owner|review", re.I)
+_ASYNC_RESULT_MARK = "[ASYNC DELEGATION BATCH COMPLETE"
+_CARD_TOOLS = ("kanban_create", "kanban_wait_then")
+_TURNS_KEPT = 200
+_turns: "dict[str, dict]" = {}
+_turns_lock = threading.Lock()
+
+
+def _endings_on() -> bool:
+    ctx = _S["ctx"]
+    try:
+        value = ctx.get_config("delegation_endings", True) if ctx is not None else True
+    except Exception:
+        value = True
+    return str(value).strip().lower() not in ("false", "0", "off", "no")
+
+
+def _turn_state(session_id: Any, fresh: bool = False) -> dict:
+    """What happened in *session_id*'s current turn. ``fresh`` starts a new turn."""
+    key = str(session_id or "")
+    with _turns_lock:
+        if fresh or key not in _turns:
+            _turns.pop(key, None)
+            _turns[key] = {"dispatched": [], "returned": False, "report": "", "carded": False}
+            while len(_turns) > _TURNS_KEPT:
+                _turns.pop(next(iter(_turns)))
+        return _turns[key]
+
+
+def _on_turn_start(session_id: Any = "", user_message: Any = "", **_: Any) -> None:
+    state = _turn_state(session_id, fresh=True)
+    text = str(user_message or "")
+    if _ASYNC_RESULT_MARK in text:  # a background batch came back: this turn answers for it
+        state["returned"], state["report"] = True, text[:6000]
+
+
+def _opened_card(result: Any, status: Any) -> bool:
+    """Whether a card tool's result says a card now exists. A refused or failed call opened nothing."""
+    if status not in (None, "", "ok"):
+        return False
+    try:
+        data = result if isinstance(result, dict) else json.loads(result or "{}")
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(data, dict) or data.get("ok") is False or data.get("error") or data.get("success") is False:
+        return False
+    return bool(data.get("task_id") or data.get("id") or data.get("task"))
+
+
+def _on_tool_done(tool_name: Any = "", result: Any = None, session_id: Any = "", status: Any = None,
+                  **_: Any) -> None:
+    name = str(tool_name or "")
+    if name in _CARD_TOOLS:
+        if _opened_card(result, status):
+            _turn_state(session_id)["carded"] = True
+        return
+    if name != "delegate_task":
+        return
+    try:
+        data = result if isinstance(result, dict) else json.loads(result or "{}")
+    except (TypeError, ValueError):
+        return
+    if not isinstance(data, dict):
+        return
+    state = _turn_state(session_id)
+    if data.get("status") == "dispatched" and data.get("mode") == "background":
+        state["dispatched"] += [str(g)[:200] for g in (data.get("goals") or ["a subagent"])]
+    elif "results" in data:  # a foreground batch: its results are already in this turn
+        state["returned"], state["report"] = True, json.dumps(data.get("results"), ensure_ascii=False)[:6000]
+
+
+def _profile_names() -> list[str]:
+    try:
+        return sorted(p.name for p in (_root_home() / "profiles").iterdir() if p.is_dir())
+    except OSError:
+        return []
+
+
+def _named_profile(text: str) -> Optional[str]:
+    """The profile a sentence names ("the Home Assistant owner" names ``homeassistant``), longest first."""
+    flat = re.sub(r"[^a-z0-9]", "", text.lower())
+    own = (os.environ.get("HERMES_PROFILE") or "").lower()
+    for name in sorted(_profile_names(), key=len, reverse=True):
+        slim = re.sub(r"[^a-z0-9]", "", name.lower())
+        if len(slim) >= 4 and slim != own and slim in flat:
+            return name
+    return None
+
+
+def _open_verify_card(reply: str, report: str, why: str) -> Optional[tuple[str, str]]:
+    """One ready card for the owner of the system a subagent changed, with what was reported. The owner
+    is the profile the session named, else ``verify_card_assignee`` (default ``default``)."""
+    ctx = _S["ctx"]
+    try:
+        fallback = str(ctx.get_config("verify_card_assignee", "default") or "default") if ctx is not None else "default"
+    except Exception:
+        fallback = "default"
+    assignee = _named_profile(why) or fallback
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    conn = kbc.connect(board=None)
+    try:
+        body = ("A delegated subagent reported a change that the session which asked for it could not verify. "
+                "Check the live state yourself, fix what is wrong, and say what you found.\n\n"
+                f"What the session told the user:\n{reply[:3000]}\n\nThe subagent's report:\n{report[:5000]}")
+        card = kb.create_task(conn, title=("Verify delegated change: " + " ".join(why.split()))[:200],
+                              body=_no_pr_urls(body), assignee=assignee,
+                              created_by=os.environ.get("HERMES_PROFILE") or "default", workspace_kind="scratch")
+        if not card:
+            return None
+        _subscribe_caller(conn, card)
+        return card, assignee
+    finally:
+        conn.close()
+
+
+def _fix_ending(response_text: Any = "", session_id: Any = "", **_: Any) -> Optional[str]:
+    """``transform_llm_output``: the replacement reply, or None to leave it alone."""
+    text = str(response_text or "")
+    if not text or not _endings_on():
+        return None
+    with _turns_lock:
+        state = _turns.get(str(session_id or ""))
+    if not state:
+        return None
+    if state["dispatched"] and not state["returned"]:
+        # A subagent this turn dispatched is still running, so the turn is waiting, whatever the reply says.
+        # Nothing in the reply is edited or interpreted: one true line is added, unless it already has one.
+        if _WAITING_LINE_RE.search(text):
+            return None
+        n = len(state["dispatched"])
+        return (f"{text.rstrip()}\n\n**Waiting:** {n} delegated task{'' if n == 1 else 's'} still running. "
+                "This is not done until the result arrives here.")
+    last_paragraph = text.rstrip().rsplit("\n\n", 1)[-1].lstrip()
+    if not last_paragraph.startswith(_BLOCKED_LABEL):
+        return None
+    why = last_paragraph[len(_BLOCKED_LABEL):].strip()
+    if state["returned"] and not state["carded"] and _UNVERIFIED_RE.search(why):
+        opened, failure = None, "the board returned no card"
+        try:
+            opened = _open_verify_card(text, state["report"], why)
+        except Exception as exc:
+            failure = f"{type(exc).__name__}: {exc}"
+            log.warning("could not open a verify card: %s", exc)
+        state["carded"] = True  # one card, or one fallback, per turn
+        if opened:
+            return f"{text.rstrip()}\n\nOpened card `{opened[0]}` for `{opened[1]}` to verify and fix this."
+        # No card. The reply always says so, and the Inbox keeps it whether or not a window is open, so the
+        # gap is never silent. With no Inbox (not installed, or notices off) the reply is the notice.
+        stored = _inbox_notice(SimpleNamespace(id="", title=" ".join(why.split())[:80]), None,
+                               "Unverified delegated change",
+                               f"A subagent's change could not be verified and no verify card could be opened ({failure})."
+                               f"\n\n{_no_pr_urls(text)[:1500]}", "error", key=f"kanban:verify:{session_id}",
+                               always=True)
+        return (f"{text.rstrip()}\n\nNo verify card could be opened ({failure[:200]}). "
+                + ("It is in the Advanced Inbox as an error; nobody has been assigned to check it yet."
+                   if stored else "Nobody has been asked to check this yet."))
+    return None
+
+
 def _visibility_gate() -> Any:
     """Core's own kanban gate, so the tool shows exactly where core's lifecycle tools do: dispatcher-spawned
     workers and profiles with the ``kanban`` toolset, never delegated children. None when core moved it."""
@@ -1094,3 +1275,9 @@ def register(ctx: Any) -> None:
     ctx.register_tool(name="kanban_wait_then", toolset=TOOLSET, schema=SCHEMA, handler=_wait_then,
                       check_fn=_visibility_gate())
     ctx.register_hook("on_kanban_dispatch_tick", _on_tick)
+    for hook, fn in (("pre_llm_call", _on_turn_start), ("post_tool_call", _on_tool_done),
+                     ("transform_llm_output", _fix_ending)):
+        try:  # delegation endings; a core without one of these hooks keeps the rest of the plugin
+            ctx.register_hook(hook, fn)
+        except Exception as exc:
+            log.debug("hook %s not registered: %s", hook, exc)

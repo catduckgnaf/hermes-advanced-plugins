@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.4
+
+- **Delegation endings.** Two endings a session must not give after `delegate_task`, checked on the reply itself instead of asked for in a prompt:
+  - *Underway is never Done.* When a turn dispatched a background subagent that has not come back, one line is added under the reply: `**Waiting:** 1 delegated task still running. This is not done until the result arrives here.` It is added on that fact alone. The reply's wording is not read and nothing in it is edited; a reply that already has a line starting `Waiting:` gets nothing.
+  - *Blocked on an unverified change gets a card.* When a turn that received a subagent's result has a last paragraph that begins with `**Blocked:**`, over something unverified (verify, confirm, check, owner, review) and opened no card, the plugin creates one ready verify-and-fix card and appends its id to the reply. The owner is the profile the Blocked sentence names ("the Home Assistant owner" names `homeassistant`), else `verify_card_assignee` (default `default`). The card carries the reply and the subagent's report, and the calling chat is subscribed to it. If the card cannot be opened, the reply says so ("No verify card could be opened ... Nobody has been asked to check this yet.") and an error notice is stored in the Advanced Inbox whether or not a Desktop window is reading it (`notices: off` or no Inbox installed leaves the reply as the only notice), so the gap is never silent.
+- Settings `delegation_endings` (default on) and `verify_card_assignee`. Three more hooks: `pre_llm_call` and `post_tool_call` (observe only: whether the turn dispatched or received a delegation, and whether it opened a card) and `transform_llm_output` (the two edits above, nothing else). Turn state is kept in memory only.
+
 ## 1.2.3
 
 - The Advanced Inbox helper (`inbox_spool.py`) now runs with a minimal environment: the active profile's `HERMES_HOME`, plus `HERMES_PROFILE` and Advanced Inbox's `ADVANCED_INBOX_DIR` override when set. It used to inherit the gateway's whole environment, tokens and keys included, though it needs none of them. Same rule as Advanced Compression 0.1.4.

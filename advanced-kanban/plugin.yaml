@@ -1,7 +1,7 @@
 name: advanced-kanban
 label: Advanced Kanban
 kind: standalone
-version: 1.2.3
+version: 1.2.4
 author: Catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-kanban
 image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/main/advanced-kanban/assets/catalog-banner.png
@@ -17,9 +17,25 @@ provides_tools:
   - kanban_wait_then
 hooks:
   - on_kanban_dispatch_tick
+  - pre_llm_call
+  - post_tool_call
+  - transform_llm_output
 provides_hooks:
   - on_kanban_dispatch_tick
+  - pre_llm_call
+  - post_tool_call
+  - transform_llm_output
 config_schema:
+  delegation_endings:
+    type: boolean
+    label: Check endings after delegate_task
+    description: While a background subagent a turn just dispatched is still running, a Waiting line is added under the reply. A reply to a subagent's result whose last paragraph begins with **Blocked:** over something unverified, with no card opened, gets a verify-and-fix card and the card id appended. Off leaves replies untouched.
+    default: true
+  verify_card_assignee:
+    type: string
+    label: Owner of verify cards when none is named
+    description: Profile that gets the verify-and-fix card when the reply names no profile.
+    default: default
   max_releases:
     type: integer
     label: Wait releases per card per day
