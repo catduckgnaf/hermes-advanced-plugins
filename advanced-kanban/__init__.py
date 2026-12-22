@@ -1091,7 +1091,9 @@ def _on_tick(board: Optional[str] = None, dry_run: bool = False, **_: Any) -> No
 # is underway" while its subagent was still running, then "Blocked: needs verification by the owner" with
 # no card, so the owner was never told). Rules in a prompt only ask; this checks the reply itself.
 
-_CLOSER_RE = re.compile(r"\*\*(Done|Blocked):\*\*|^(Done|Blocked):", re.M)
+# A closing label opens a line or follows the end of a sentence ("... shutoff. **Done:** the work is
+# underway."). The same words inside a sentence ("the label **Done:** would overstate it") are prose.
+_CLOSER_RE = re.compile(r"(?:^[ \t]*|(?<=[.!?] ))(?:\*\*(Done|Blocked):\*\*|(Done|Blocked):)", re.M)
 _UNVERIFIED_RE = re.compile(r"verif|confirm|double.?check|owner|review", re.I)
 _ASYNC_RESULT_MARK = "[ASYNC DELEGATION BATCH COMPLETE"
 _CARD_TOOLS = ("kanban_create", "kanban_wait_then")

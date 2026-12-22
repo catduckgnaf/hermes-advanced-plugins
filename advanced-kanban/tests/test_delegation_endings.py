@@ -174,3 +174,19 @@ def test_the_fallback_notice_is_stored_even_when_no_desktop_window_reads_the_inb
     assert calls == ["inbox", "auto"]  # ordinary notices keep the owner's routing
     monkeypatch.setitem(ak._S, "ctx", SimpleNamespace(get_config=lambda key, default=None: "off" if key == "notices" else default))
     assert ak._inbox_notice("card-1", None, "x", "t", "error", always=True) is False and len(calls) == 2
+
+
+def test_a_label_mentioned_in_prose_is_not_a_closing_label(board):
+    ak._on_turn_start(session_id="s1", user_message="go")
+    ak._on_tool_done(tool_name="delegate_task", result=DISPATCHED, session_id="s1")
+    for reply in ("The subagent is running. The label **Done:** would overstate progress, so I am not using it.",
+                  "I will write Done: only when the result is in."):
+        assert ak._fix_ending(response_text=reply, session_id="s1") is None
+    ak._on_turn_start(session_id="s2", user_message=RETURNED)
+    reply = "I am not calling this **Blocked:** even though the owner should verify it; see the card I mentioned."
+    assert ak._fix_ending(response_text=reply, session_id="s2") is None and board.created == 0
+    # the real closing positions still count: after a sentence, and at the start of a line
+    ak._on_turn_start(session_id="s3", user_message="go")
+    ak._on_tool_done(tool_name="delegate_task", result=DISPATCHED, session_id="s3")
+    assert ak._fix_ending(response_text="Handed off. **Done:** underway.", session_id="s3") == "Handed off. **Waiting:** underway."
+    assert ak._fix_ending(response_text="Handed off.\n  **Done:** underway.", session_id="s3") == "Handed off.\n  **Waiting:** underway."
