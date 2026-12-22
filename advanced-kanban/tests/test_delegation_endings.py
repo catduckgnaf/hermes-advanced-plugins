@@ -98,7 +98,7 @@ def test_no_named_profile_falls_back_to_the_setting(board):
 
 def test_blocked_is_left_alone_when_a_card_exists_or_nothing_is_unverified(board):
     ak._on_turn_start(session_id="s1", user_message=RETURNED)
-    ak._on_tool_done(tool_name="kanban_create", result="{}", session_id="s1")
+    ak._on_tool_done(tool_name="kanban_create", result=json.dumps({"task_id": "t_1"}), session_id="s1", status="ok")
     assert ak._fix_ending(response_text=UNVERIFIED, session_id="s1") is None
     ak._on_turn_start(session_id="s2", user_message=RETURNED)
     assert ak._fix_ending(response_text="**Blocked:** which printer did you mean?", session_id="s2") is None
@@ -122,3 +122,22 @@ def test_a_card_that_cannot_be_opened_leaves_the_reply_alone(board, monkeypatch)
     monkeypatch.setattr(sys.modules["hermes_cli"].kanban_db, "create_task", boom)
     ak._on_turn_start(session_id="s1", user_message=RETURNED)
     assert ak._fix_ending(response_text=UNVERIFIED, session_id="s1") is None
+
+
+@pytest.mark.parametrize("result,status", [(json.dumps({"ok": False, "error": "assignee is required"}), "ok"),
+                                           (json.dumps({"task_id": "t_1"}), "error"), ("not json", "ok"), ("{}", "ok")])
+def test_a_card_tool_that_opened_nothing_does_not_count_as_a_card(board, result, status):
+    ak._on_turn_start(session_id="s1", user_message=RETURNED)
+    ak._on_tool_done(tool_name="kanban_wait_then", result=result, session_id="s1", status=status)
+    out = ak._fix_ending(response_text=UNVERIFIED, session_id="s1")
+    assert out and "Opened card" in out and board.created == 1
+
+
+def test_only_a_label_in_the_last_paragraph_is_a_closing_label(board):
+    ak._on_turn_start(session_id="s1", user_message="go")
+    ak._on_tool_done(tool_name="delegate_task", result=DISPATCHED, session_id="s1")
+    reply = "**Done:** the dispatch started.\n\nHere is what the subagent will check next, in detail."
+    assert ak._fix_ending(response_text=reply, session_id="s1") is None
+    ak._on_turn_start(session_id="s2", user_message=RETURNED)
+    reply = "**Blocked:** it needs verification by the owner.\n\nSeparately, here are the temperatures I read."
+    assert ak._fix_ending(response_text=reply, session_id="s2") is None and board.created == 0

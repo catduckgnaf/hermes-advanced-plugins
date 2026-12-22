@@ -1119,10 +1119,25 @@ def _on_turn_start(session_id: Any = "", user_message: Any = "", **_: Any) -> No
         state["returned"], state["report"] = True, text[:6000]
 
 
-def _on_tool_done(tool_name: Any = "", result: Any = None, session_id: Any = "", **_: Any) -> None:
+def _opened_card(result: Any, status: Any) -> bool:
+    """Whether a card tool's result says a card now exists. A refused or failed call opened nothing."""
+    if status not in (None, "", "ok"):
+        return False
+    try:
+        data = result if isinstance(result, dict) else json.loads(result or "{}")
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(data, dict) or data.get("ok") is False or data.get("error") or data.get("success") is False:
+        return False
+    return bool(data.get("task_id") or data.get("id") or data.get("task"))
+
+
+def _on_tool_done(tool_name: Any = "", result: Any = None, session_id: Any = "", status: Any = None,
+                  **_: Any) -> None:
     name = str(tool_name or "")
     if name in _CARD_TOOLS:
-        _turn_state(session_id)["carded"] = True
+        if _opened_card(result, status):
+            _turn_state(session_id)["carded"] = True
         return
     if name != "delegate_task":
         return
@@ -1195,6 +1210,9 @@ def _fix_ending(response_text: Any = "", session_id: Any = "", **_: Any) -> Opti
     if not state or not closers:
         return None
     last = closers[-1]
+    # A closing label sits in the reply's last paragraph. One followed by more paragraphs closes nothing.
+    if "\n\n" in text[last.end():].strip():
+        return None
     label = last.group(1) or last.group(2)
     if label == "Done" and state["dispatched"] and not state["returned"]:
         # The subagent is still running. Its result is not in yet, so nothing is Done.
