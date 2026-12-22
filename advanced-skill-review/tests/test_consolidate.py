@@ -122,6 +122,38 @@ def test_duplicate_memory_add_is_written_once(plugin, hermes, monkeypatch, inbox
     assert len(pending(prof, "memory")) == 1
 
 
+def test_identical_skill_writes_apply_once_even_when_decided_twice(plugin, hermes, monkeypatch, inbox):
+    root, prof = hermes
+    skill = live_skill(prof)
+    patch(monkeypatch, prof, "Alpha step.", "Alpha step, checked.")
+    patch(monkeypatch, prof, "Alpha step.", "Alpha step, checked.")
+    run(plugin, root)
+    [(key, _)] = inbox["asks"]
+    inbox["answers"][key] = "Approve"
+    plugin.inbox_pass(root)
+    applied = skill.read_text()
+    plugin.ctx.commands["skill-review"]("approve all --yes")  # the same decision again, from another surface
+    plugin.inbox_pass(root)
+    assert applied.count("Alpha step, checked.") == 1 and skill.read_text() == applied
+    assert pending(prof) == []
+
+
+def test_questions_already_open_for_two_copies_become_one(plugin, hermes, monkeypatch, inbox):
+    root, prof = hermes
+    ids = [stage_memory(monkeypatch, prof, "Prefers dark mode.") for _ in range(2)]
+    old = {f"coding:{i}": {"inbox_key": f"memory-review:coding:{i}", "asked": 1, "home": str(prof)} for i in ids}
+    with plugin.store.locked_state(root) as state:  # one question each, as 1.6.2 asked them
+        state["memory"] = old
+    plugin.inbox_pass(root)
+    [withdrawn] = inbox["cleared"]
+    [kept] = [e["inbox_key"] for e in old.values() if e["inbox_key"] != withdrawn]
+    inbox["answers"][withdrawn] = "Reject"  # a tap on the withdrawn question changes nothing
+    inbox["answers"][kept] = "Approve"
+    plugin.inbox_pass(root)
+    assert (prof / "memories" / "MEMORY.md").read_text().count("Prefers dark mode.") == 1
+    assert pending(prof, "memory") == [] and inbox["asks"] == []
+
+
 def test_later_memory_revision_builds_on_the_earlier_one(plugin, hermes, monkeypatch, inbox):
     root, prof = hermes
     path = memory_file(prof, "Likes tea.")
