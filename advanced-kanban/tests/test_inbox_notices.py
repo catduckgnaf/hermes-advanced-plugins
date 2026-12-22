@@ -188,3 +188,17 @@ def test_worker_wait_subscribes_nobody_and_a_failing_subscribe_is_harmless(monke
     result = json.loads(ak._wait_then({"wait_for": "review", "repo": "owner/repo", "pr": 25,
                                       "then": "Merge it", "assignee": "coding"}))
     assert result["ok"] is True
+
+
+def test_inbox_helper_gets_a_minimal_environment(monkeypatch, tmp_path):
+    monkeypatch.setenv("PRIVATE_TOKEN", "not-for-helper")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_PROFILE", "coding")
+    monkeypatch.delenv("ADVANCED_INBOX_DIR", raising=False)
+    monkeypatch.setattr(ak, "_profile_home", lambda: tmp_path)
+    monkeypatch.setattr(ak, "_inbox_spool", lambda: tmp_path / "inbox_spool.py")
+    monkeypatch.setitem(ak._S, "ctx", SimpleNamespace(get_config=lambda key, default=None: "inbox"))
+    seen = []
+    monkeypatch.setattr(ak.subprocess, "run", lambda *a, **kw: seen.append(kw["env"]))
+    ak._inbox_notice("card-1", "default", "Card needs you", "text", "warning")
+    assert seen == [{"HERMES_HOME": str(tmp_path), "HERMES_PROFILE": "coding"}]

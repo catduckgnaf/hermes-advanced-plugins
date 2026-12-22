@@ -483,15 +483,28 @@ def _no_pr_urls(text: str) -> str:
 
 # --------------------------------------------------------------------------- Advanced Inbox notices
 
-def _inbox_spool() -> Optional[Path]:
-    """Advanced Inbox's stdlib ``inbox_spool.py`` from this profile's plugin directory, or None."""
+def _profile_home() -> Path:
     try:
         from hermes_constants import get_hermes_home
-        home = Path(get_hermes_home())
+        return Path(get_hermes_home())
     except Exception:
-        home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
-    path = home / "plugins" / "advanced-inbox" / "inbox_spool.py"
+        return Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+
+
+def _inbox_spool() -> Optional[Path]:
+    """Advanced Inbox's stdlib ``inbox_spool.py`` from this profile's plugin directory, or None."""
+    path = _profile_home() / "plugins" / "advanced-inbox" / "inbox_spool.py"
     return path if path.is_file() else None
+
+
+def _inbox_env() -> dict:
+    """The whole environment the Inbox helper gets: the active profile's home, plus the profile name
+    and Advanced Inbox's own data-directory override when set. The gateway's tokens and keys stay here."""
+    env = {"HERMES_HOME": str(_profile_home())}
+    for name in ("HERMES_PROFILE", "ADVANCED_INBOX_DIR"):
+        if os.environ.get(name):
+            env[name] = os.environ[name]
+    return env
 
 
 def _notices_setting() -> str:
@@ -519,7 +532,7 @@ def _inbox_notice(task, board: Optional[str], title: str, text: str, level: str,
     if board:
         args += ["--board", board]
     try:
-        subprocess.run(args + ["--", text[:2000]], capture_output=True, text=True, timeout=30)
+        subprocess.run(args + ["--", text[:2000]], capture_output=True, text=True, timeout=30, env=_inbox_env())
     except Exception as exc:
         log.debug("inbox notice for %s failed: %s", task_id, exc)
 
