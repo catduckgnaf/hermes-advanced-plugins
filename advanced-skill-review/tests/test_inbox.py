@@ -128,6 +128,15 @@ def test_memory_proposal_is_described_and_approved_like_slash_memory(plugin, her
     assert len(inbox["asks"]) == 1 and inbox["cleared"] == []
 
 
+def test_repeated_pending_memory_entry_has_one_inbox_decision(plugin, hermes, monkeypatch, inbox):
+    root, prof = hermes
+    first = stage_memory(monkeypatch, prof, "Prefers dark mode.")
+    duplicate = stage_memory(monkeypatch, prof, "Prefers dark mode.")
+    assert first != duplicate
+    plugin.inbox_pass(root)
+    assert keys(inbox) == [f"memory-review:coding:{first}"]
+
+
 def test_memory_reject_and_decided_elsewhere(plugin, hermes, monkeypatch, inbox):
     root, prof = hermes
     rejected = stage_memory(monkeypatch, prof, "Prefers tabs.", target="user")
