@@ -1091,12 +1091,11 @@ def _on_tick(board: Optional[str] = None, dry_run: bool = False, **_: Any) -> No
 # is underway" while its subagent was still running, then "Blocked: needs verification by the owner" with
 # no card, so the owner was never told). Rules in a prompt only ask; this checks the reply itself.
 
-# A closing label is one that starts a line: that is structure, not wording, so prose that merely mentions
-# a label is never edited and never opens a card. A "Done:" later in a line, after a sentence, may be a
-# closer ("... shutoff. **Done:** the work is underway.") or prose; that one is left as written and a true
-# Waiting line is added under the reply instead.
-_CLOSER_RE = re.compile(r"^[ \t]*(?:\*\*(Done|Blocked):\*\*|(Done|Blocked):)", re.M)
-_INLINE_DONE_RE = re.compile(r"(?<=[.!?] )(?:\*\*Done:\*\*|Done:)")
+# Neither check reads the reply's wording for a status. Whether a subagent is still running is a fact the
+# plugin holds, so the Waiting line is added on that fact alone. The Blocked check is positional: the last
+# paragraph has to begin with the bold label.
+_WAITING_LINE_RE = re.compile(r"^[ \t]*(?:\*\*Waiting:\*\*|Waiting:)", re.M)
+_BLOCKED_LABEL = "**Blocked:**"
 _UNVERIFIED_RE = re.compile(r"verif|confirm|double.?check|owner|review", re.I)
 _ASYNC_RESULT_MARK = "[ASYNC DELEGATION BATCH COMPLETE"
 _CARD_TOOLS = ("kanban_create", "kanban_wait_then")
@@ -1222,24 +1221,19 @@ def _fix_ending(response_text: Any = "", session_id: Any = "", **_: Any) -> Opti
         state = _turns.get(str(session_id or ""))
     if not state:
         return None
-    # A closing label starts a line of the reply's last paragraph. One followed by more paragraphs closes nothing.
-    closers = [m for m in _CLOSER_RE.finditer(text) if "\n\n" not in text[m.end():].strip()]
-    last = closers[-1] if closers else None
-    label = (last.group(1) or last.group(2)) if last else None
     if state["dispatched"] and not state["returned"]:
-        # The subagent is still running. Its result is not in yet, so nothing is Done.
-        if label == "Done":
-            return text[:last.start()] + last.group(0).replace("Done", "Waiting") + text[last.end():]
-        last_paragraph = text.rstrip().rsplit("\n\n", 1)[-1]
-        if label is None and _INLINE_DONE_RE.search(last_paragraph):
-            n = len(state["dispatched"])
-            return (f"{text.rstrip()}\n\n**Waiting:** {n} delegated task{'' if n == 1 else 's'} still running. "
-                    "This is not done until the result arrives here.")
+        # A subagent this turn dispatched is still running, so the turn is waiting, whatever the reply says.
+        # Nothing in the reply is edited or interpreted: one true line is added, unless it already has one.
+        if _WAITING_LINE_RE.search(text):
+            return None
+        n = len(state["dispatched"])
+        return (f"{text.rstrip()}\n\n**Waiting:** {n} delegated task{'' if n == 1 else 's'} still running. "
+                "This is not done until the result arrives here.")
+    last_paragraph = text.rstrip().rsplit("\n\n", 1)[-1].lstrip()
+    if not last_paragraph.startswith(_BLOCKED_LABEL):
         return None
-    if last is None:
-        return None
-    why = text[last.end():].strip()
-    if label == "Blocked" and state["returned"] and not state["carded"] and _UNVERIFIED_RE.search(why):
+    why = last_paragraph[len(_BLOCKED_LABEL):].strip()
+    if state["returned"] and not state["carded"] and _UNVERIFIED_RE.search(why):
         opened, failure = None, "the board returned no card"
         try:
             opened = _open_verify_card(text, state["report"], why)

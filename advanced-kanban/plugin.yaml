@@ -29,7 +29,7 @@ config_schema:
   delegation_endings:
     type: boolean
     label: Check endings after delegate_task
-    description: A reply that ends Done while a background subagent it just dispatched is still running is changed to Waiting. A reply that ends Blocked on an unverified subagent change, with no card opened, gets a verify-and-fix card and the card id appended. Off leaves replies untouched.
+    description: While a background subagent a turn just dispatched is still running, a Waiting line is added under the reply. A reply to a subagent's result whose last paragraph begins with **Blocked:** over something unverified, with no card opened, gets a verify-and-fix card and the card id appended. Off leaves replies untouched.
     default: true
   verify_card_assignee:
     type: string
