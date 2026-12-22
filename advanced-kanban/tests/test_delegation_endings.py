@@ -54,10 +54,15 @@ def board(monkeypatch):
 def test_done_while_the_subagent_still_runs_becomes_waiting(board):
     ak._on_turn_start(session_id="s1", user_message="turn the lights off")
     ak._on_tool_done(tool_name="delegate_task", result=DISPATCHED, session_id="s1")
+    # the reply from the incident: "Done" sits after a sentence, so it is left as written and a true line is added
     out = ak._fix_ending(response_text=UNDERWAY, session_id="s1")
-    assert out == UNDERWAY.replace("**Done:**", "**Waiting:**") and board.created == 0
+    assert out == UNDERWAY + "\n\n**Waiting:** 1 delegated task still running. This is not done until the result arrives here."
+    assert board.created == 0
+    # a label that starts a line is a closing label: that one is changed in place
     plain = "Handed off.\nDone: the work is underway."
     assert ak._fix_ending(response_text=plain, session_id="s1") == "Handed off.\nWaiting: the work is underway."
+    bold = "Handed off to coding.\n\n**Done:** the work is underway."
+    assert ak._fix_ending(response_text=bold, session_id="s1") == "Handed off to coding.\n\n**Waiting:** the work is underway."
 
 
 def test_done_is_left_alone_without_a_running_subagent(board):
@@ -112,6 +117,7 @@ def test_setting_off_touches_nothing(board):
     ak._on_turn_start(session_id="s1", user_message="go")
     ak._on_tool_done(tool_name="delegate_task", result=DISPATCHED, session_id="s1")
     assert ak._fix_ending(response_text=UNDERWAY, session_id="s1") is None
+    assert ak._fix_ending(response_text="Sent.\n**Done:** underway.", session_id="s1") is None
     ak._on_turn_start(session_id="s2", user_message=RETURNED)
     assert ak._fix_ending(response_text=UNVERIFIED, session_id="s2") is None and board.created == 0
 
@@ -182,11 +188,15 @@ def test_a_label_mentioned_in_prose_is_not_a_closing_label(board):
     for reply in ("The subagent is running. The label **Done:** would overstate progress, so I am not using it.",
                   "I will write Done: only when the result is in."):
         assert ak._fix_ending(response_text=reply, session_id="s1") is None
+    # after sentence punctuation the words are never edited: the reply is kept and one true line is added
+    prose = "No. **Done:** is only a label, not my status."
+    out = ak._fix_ending(response_text=prose, session_id="s1")
+    assert out.startswith(prose + "\n\n**Waiting:** 1 delegated task still running.")
     ak._on_turn_start(session_id="s2", user_message=RETURNED)
-    reply = "I am not calling this **Blocked:** even though the owner should verify it; see the card I mentioned."
-    assert ak._fix_ending(response_text=reply, session_id="s2") is None and board.created == 0
-    # the real closing positions still count: after a sentence, and at the start of a line
+    for reply in ("I am not calling this **Blocked:** even though the owner should verify it; see the card I mentioned.",
+                  "No. **Blocked:** is only a label, and the owner can verify it later."):
+        assert ak._fix_ending(response_text=reply, session_id="s2") is None
+    assert board.created == 0
     ak._on_turn_start(session_id="s3", user_message="go")
     ak._on_tool_done(tool_name="delegate_task", result=DISPATCHED, session_id="s3")
-    assert ak._fix_ending(response_text="Handed off. **Done:** underway.", session_id="s3") == "Handed off. **Waiting:** underway."
     assert ak._fix_ending(response_text="Handed off.\n  **Done:** underway.", session_id="s3") == "Handed off.\n  **Waiting:** underway."

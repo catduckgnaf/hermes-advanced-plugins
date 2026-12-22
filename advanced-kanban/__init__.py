@@ -1091,9 +1091,12 @@ def _on_tick(board: Optional[str] = None, dry_run: bool = False, **_: Any) -> No
 # is underway" while its subagent was still running, then "Blocked: needs verification by the owner" with
 # no card, so the owner was never told). Rules in a prompt only ask; this checks the reply itself.
 
-# A closing label opens a line or follows the end of a sentence ("... shutoff. **Done:** the work is
-# underway."). The same words inside a sentence ("the label **Done:** would overstate it") are prose.
-_CLOSER_RE = re.compile(r"(?:^[ \t]*|(?<=[.!?] ))(?:\*\*(Done|Blocked):\*\*|(Done|Blocked):)", re.M)
+# A closing label is one that starts a line: that is structure, not wording, so prose that merely mentions
+# a label is never edited and never opens a card. A "Done:" later in a line, after a sentence, may be a
+# closer ("... shutoff. **Done:** the work is underway.") or prose; that one is left as written and a true
+# Waiting line is added under the reply instead.
+_CLOSER_RE = re.compile(r"^[ \t]*(?:\*\*(Done|Blocked):\*\*|(Done|Blocked):)", re.M)
+_INLINE_DONE_RE = re.compile(r"(?<=[.!?] )(?:\*\*Done:\*\*|Done:)")
 _UNVERIFIED_RE = re.compile(r"verif|confirm|double.?check|owner|review", re.I)
 _ASYNC_RESULT_MARK = "[ASYNC DELEGATION BATCH COMPLETE"
 _CARD_TOOLS = ("kanban_create", "kanban_wait_then")
@@ -1217,17 +1220,24 @@ def _fix_ending(response_text: Any = "", session_id: Any = "", **_: Any) -> Opti
         return None
     with _turns_lock:
         state = _turns.get(str(session_id or ""))
-    closers = list(_CLOSER_RE.finditer(text))
-    if not state or not closers:
+    if not state:
         return None
-    last = closers[-1]
-    # A closing label sits in the reply's last paragraph. One followed by more paragraphs closes nothing.
-    if "\n\n" in text[last.end():].strip():
-        return None
-    label = last.group(1) or last.group(2)
-    if label == "Done" and state["dispatched"] and not state["returned"]:
+    # A closing label starts a line of the reply's last paragraph. One followed by more paragraphs closes nothing.
+    closers = [m for m in _CLOSER_RE.finditer(text) if "\n\n" not in text[m.end():].strip()]
+    last = closers[-1] if closers else None
+    label = (last.group(1) or last.group(2)) if last else None
+    if state["dispatched"] and not state["returned"]:
         # The subagent is still running. Its result is not in yet, so nothing is Done.
-        return text[:last.start()] + last.group(0).replace("Done", "Waiting") + text[last.end():]
+        if label == "Done":
+            return text[:last.start()] + last.group(0).replace("Done", "Waiting") + text[last.end():]
+        last_paragraph = text.rstrip().rsplit("\n\n", 1)[-1]
+        if label is None and _INLINE_DONE_RE.search(last_paragraph):
+            n = len(state["dispatched"])
+            return (f"{text.rstrip()}\n\n**Waiting:** {n} delegated task{'' if n == 1 else 's'} still running. "
+                    "This is not done until the result arrives here.")
+        return None
+    if last is None:
+        return None
     why = text[last.end():].strip()
     if label == "Blocked" and state["returned"] and not state["carded"] and _UNVERIFIED_RE.search(why):
         opened, failure = None, "the board returned no card"
