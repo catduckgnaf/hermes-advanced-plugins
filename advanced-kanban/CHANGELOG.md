@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fix: a chat caller is now subscribed to the continuation card `kanban_wait_then` creates for it, through the same core helper `kanban_create` uses. The card used to be created with no subscriber, so the chat that asked for it never heard that it finished, blocked or went to triage.
+- A card that a block loop sends to triage gets one "Card needs you" notice in the Advanced Inbox (Kanban section, key `kanban:triage:<card>`), once per triage entry, with the worker's block reason. Core runs nothing in triage and tells only a subscribed chat. Follows the `notices` setting; the entries already noticed are kept in `<root>/plugin-data/advanced-kanban/triage-notices.json`.
+
 ## 1.2.1
 
 - Model escalation: after `escalation_threshold` (default 2) runs in a row on one model route that ended without finishing (crashed, timed out, gave up, worker lost, iteration budget exhausted, or blocked `capability`/`transient`), the gateway pass sets the card's model override to the next model in the escalation chain it has not tried, through core's `set_model_override`, and comments once. `needs_input`, dependency and approval-gate blocks end the streak. A used-up chain gets one comment and one Inbox notice, then nothing more.

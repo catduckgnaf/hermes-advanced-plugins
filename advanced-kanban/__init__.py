@@ -1,10 +1,11 @@
 """Wait on an existing Kanban card and release it in place when the condition resolves.
 
 Worker callers schedule their current card and create no additional cards. Chat callers
-create one scheduled continuation card. Wait records live in root plugin data and are
+create one scheduled continuation card and are subscribed to it. Wait records live in root plugin data and are
 atomically replaced under a file lock. The gateway checks existing conditions and posts
 the outcome plus continuation instructions before unblocking the card. The same gateway pass moves a
-card whose runs keep ending unfinished on one model to the next untried model route (model escalation).
+card whose runs keep ending unfinished on one model to the next untried model route (model escalation),
+and posts one Inbox notice when a block loop puts a card in triage.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Optional
 
 try:  # POSIX; elsewhere waits.json is still replaced atomically, just without the cross-process lock
@@ -329,6 +331,18 @@ def _budget_refusal(conn, task_id: str, now: int) -> Optional[str]:
             "worker. Finish in this session, complete the card with what is done, or block it needs_input.")
 
 
+def _subscribe_caller(conn, task_id: str) -> None:
+    """Subscribe the calling chat to the continuation card it just created, through the same core
+    helper ``kanban_create`` uses, so that chat hears when the card is done, blocked or in triage.
+    ``kb.create_task`` alone subscribes nobody: such a card finished or stalled in silence. A CLI or
+    cron caller has no chat and stays unsubscribed. Never raises."""
+    try:
+        from tools.kanban_tools import _maybe_auto_subscribe
+        _maybe_auto_subscribe(conn, task_id)
+    except Exception as exc:
+        log.debug("could not subscribe the caller to %s: %s", task_id, exc)
+
+
 def _wait_then(args: Any, **_: Any) -> str:
     try:
         args = args if isinstance(args, dict) else json.loads(args or "{}")
@@ -390,6 +404,8 @@ def _wait_then(args: Any, **_: Any) -> str:
                 elif not orig:
                     kb.archive_task(conn, waiting_id)
                 raise
+            if not orig:
+                _subscribe_caller(conn, waiting_id)
         finally:
             conn.close()
         return json.dumps({"ok": True, "task_id": waiting_id, "waiting_for": desc,
@@ -910,6 +926,61 @@ def _process_waits(board: Optional[str]) -> None:
         conn.close()
 
 
+# --------------------------------------------------------------------------- triage notices
+
+_triage_lock = threading.Lock()
+
+
+def _triage_seen_path() -> Path:
+    return _waits_path().with_name("triage-notices.json")
+
+
+def _notify_triage(conn, board: Optional[str]) -> None:
+    """One Inbox notice per triage entry for a card a block loop sent to triage. Core runs nothing in
+    triage and tells only a subscribed chat, so a card nobody subscribed to sat there unseen. The
+    newest ``block_loop_detected`` event is the entry: it is noticed once, a later one again."""
+    if _notices_setting() == "off" or _inbox_spool() is None:
+        return
+    rows = conn.execute(
+        "SELECT t.id, t.title, t.assignee, e.id AS event_id, e.payload FROM tasks t JOIN task_events e "
+        "ON e.id = (SELECT MAX(id) FROM task_events WHERE task_id = t.id AND kind = 'block_loop_detected') "
+        "WHERE t.status = 'triage'").fetchall()
+    scope = f"{_database_file(conn) or board or 'default'}|"
+    path = _triage_seen_path()
+    with _triage_lock:
+        try:
+            seen = json.loads(path.read_text(encoding="utf-8"))
+            seen = seen if isinstance(seen, dict) else {}
+        except (OSError, ValueError):
+            seen = {}
+        current = {scope + row["id"]: int(row["event_id"]) for row in rows}
+        # Forget this board's cards that left triage; other boards' entries are theirs to prune.
+        kept = {k: v for k, v in seen.items() if not k.startswith(scope) or k in current}
+        for row in rows:
+            key = scope + row["id"]
+            if kept.get(key) == current[key]:
+                continue
+            who = row["assignee"] or "The worker"
+            reason = _no_pr_urls(str(_payload(row["payload"]).get("reason") or "").strip())[:1200]
+            _inbox_notice(SimpleNamespace(id=row["id"], title=row["title"]), board, "Card needs you",
+                          f"{who} blocked on the same thing twice, so this card is in triage. Nothing runs it "
+                          "until someone answers on the card or moves it out of triage."
+                          + (f"\n\n{reason}" if reason else ""),
+                          "warning", key=f"kanban:triage:{row['id']}")
+            kept[key] = current[key]
+        if kept != seen:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(prefix="triage.", suffix=".tmp", dir=path.parent)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as tmp:
+                    json.dump(kept, tmp, indent=2, sort_keys=True)
+                    tmp.write("\n")
+                os.replace(tmp_name, path)
+            finally:
+                if os.path.exists(tmp_name):
+                    os.unlink(tmp_name)
+
+
 def _process_board(board: Optional[str]) -> None:
     _process_waits(board)
     from hermes_cli import kanban_db as kb
@@ -924,6 +995,10 @@ def _process_board(board: Optional[str]) -> None:
             _escalate_models(kb, conn, board)
         except Exception as exc:
             log.warning("model escalation pass failed: %s", exc)
+        try:
+            _notify_triage(conn, board)
+        except Exception as exc:
+            log.warning("triage notice pass failed: %s", exc)
         rows = conn.execute(
             "SELECT id, body FROM tasks WHERE status IN ('ready', 'blocked') AND (assignee IS NULL OR assignee = '') "
             "AND title LIKE ?", (TITLE_PREFIX + "%",)).fetchall()
