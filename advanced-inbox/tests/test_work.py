@@ -286,7 +286,8 @@ def test_a_chat_action_gets_its_command_from_the_plugin_at_click_time(env):
 @pytest.mark.parametrize("answer", [
     None, {"ok": False, "message": "Nothing to review."}, {"ok": True}, {"ok": True, "command": "rm -rf x"},
     {"ok": True, "command": "/a b\nmore"}, {"ok": True, "command": "/a\n"}, {"ok": True, "command": ["/a"]},
-    {"ok": True, "command": "/a", "profile": "../x"}, RuntimeError("boom")])
+    {"ok": True, "command": "/a", "profile": "../x"}, {"ok": True, "command": "/a", "profile": 123},
+    {"ok": True, "command": "/a", "profile": 0}, {"ok": True, "command": "/a", "profile": True}, RuntimeError("boom")])
 def test_a_chat_action_without_a_usable_command_opens_nothing(env, answer):
     post(actions=CHAT)
     out = hub(Seam(answer)).chat_action(KEY, "review", 1)
