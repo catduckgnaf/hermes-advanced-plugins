@@ -1,7 +1,7 @@
 name: advanced-kanban
 label: Advanced Kanban
 kind: standalone
-version: 1.2.4
+version: 1.2.5
 author: Catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-kanban
 image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/main/advanced-kanban/assets/catalog-banner.png
@@ -33,9 +33,14 @@ config_schema:
     default: true
   verify_card_assignee:
     type: string
-    label: Owner of verify cards when none is named
-    description: Profile that gets the verify-and-fix card when the reply names no profile.
+    label: Owner of verify cards
+    description: Profile that gets the verify-and-fix card.
     default: default
+  verify_card_profiles:
+    type: list
+    label: Other profiles that may get verify cards
+    description: Profiles a reply may send its verify card to by naming them, for example ["homeassistant"]. Empty sends every card to the owner above.
+    default: []
   max_releases:
     type: integer
     label: Wait releases per card per day
@@ -67,6 +72,11 @@ config_schema:
     label: Escalation chain
     description: 'Routes to try in order, as [{"provider": "...", "model": "..."}]. Empty uses chains.kanban_escalation in the root model-fleet-policy.yaml, else the card profile''s fallback_providers. Fallback env HERMES_ADVANCED_KANBAN_ESCALATION_CHAIN (JSON or provider:model,provider:model).'
     default: []
+  escalate_pinned_models:
+    type: boolean
+    label: Also switch models someone chose
+    description: Off leaves a card alone when a person or another tool set its model. On lets escalation replace that model too.
+    default: false
   escalation_exclude_profiles:
     type: list
     label: Profiles never escalated

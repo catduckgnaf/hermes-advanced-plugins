@@ -29,7 +29,7 @@ Legacy `WAIT:` gate cards in Ready or Blocked continue to be closed when their c
 Rules in a prompt only ask a session to end its turn honestly. This checks the reply. It reads two things per turn: whether `delegate_task` dispatched a background subagent or returned a result, and whether the turn opened a card (`kanban_create` or `kanban_wait_then`).
 
 - **Underway is never Done.** While a subagent the turn just dispatched is still running, one line is added under the reply: `**Waiting:** 1 delegated task still running. This is not done until the result arrives here.` The plugin holds that fact itself, so it does not read the reply's wording and edits nothing in it. A reply that already has a line starting `Waiting:` is left alone.
-- **Blocked on an unverified change gets a card.** A reply to a subagent's result whose last paragraph begins with `**Blocked:**` over something it could not verify, and opened no card, gets one ready verify-and-fix card for the owner and the card id appended. The owner is the profile the Blocked sentence names, else `verify_card_assignee`. If the card cannot be opened, the reply says so and an error notice goes to the Advanced Inbox.
+- **Blocked on an unverified change gets a card.** A reply to a subagent's result whose last paragraph begins with `**Blocked:**` over something it could not verify, and opened no card, gets one ready verify-and-fix card for the owner and the card id appended. It goes to `verify_card_assignee`, or to the profile the Blocked sentence names when you listed that profile in `verify_card_profiles`. A chat whose platform does not have Kanban turned on, and a delegated subagent, opens no card and keeps its reply unchanged. If an allowed card cannot be opened, the reply says so and an error notice goes to the Advanced Inbox.
 
 The Blocked check is positional: only a last paragraph that begins with the bold label counts, and such a paragraph is taken as the status whatever it goes on to say. A label anywhere else, or written without the bold, opens nothing. `delegation_endings: false` turns it off.
 
@@ -57,7 +57,7 @@ A card that keeps coming back unfinished on the same model gets a different mode
 - **Ignored (neither counted nor breaking):** `spawn_failed`, `rate_limited` (see backoff above) and `reclaimed`.
 - **Ends the streak:** `completed`, any `needs_input` or `dependency` block, and any block whose reason mentions an approval gate, single-query approval, "not to retry through another route" or a denied command. A different model cannot answer a question or get past a gate.
 
-At `escalation_threshold` counted runs (default 2) the plugin calls core's `set_model_override` with the first route in the chain whose model the card has not tried (its profile's default model, any earlier override, and the current one count as tried) and comments once with why. Core applies the override at the next spawn, so a run that is live keeps its model. When the chain is used up it posts one "model escalation exhausted" comment (and an Inbox notice) and changes nothing; it posts again only after someone changes the route. A card blocked `needs_input` or assigned to an excluded profile is never touched.
+At `escalation_threshold` counted runs (default 2) the plugin calls core's `set_model_override` with the first route in the chain whose model the card has not tried (its profile's default model, any earlier override, and the current one count as tried) and comments once with why. Core applies the override at the next spawn, so a run that is live keeps its model. When the chain is used up it posts one "model escalation exhausted" comment (and an Inbox notice) and changes nothing; it posts again only after someone changes the route. A card blocked `needs_input` or assigned to an excluded profile is never touched, and neither is a card whose model someone chose (when the card was made or later) unless `escalate_pinned_models` is on.
 
 The chain is `escalation_chain` if set, else `chains.kanban_escalation` in the root home's `model-fleet-policy.yaml`, else the card profile's `fallback_providers`.
 
@@ -73,10 +73,12 @@ Set these under `plugins.entries.advanced-kanban.settings` in each profile (the 
 | `rate_limit_streak` | `3` | Consecutive rate-limited runs before backoff; `0` disables backoff. |
 | `notices` | `auto` | Advanced Inbox route: `auto`, `inbox` or `off`. |
 | `delegation_endings` | `true` | Check how a turn ends after `delegate_task` (see Delegation endings). |
-| `verify_card_assignee` | `default` | Profile that gets a verify card when the reply names none. |
+| `verify_card_assignee` | `default` | Profile that gets verify cards. |
+| `verify_card_profiles` | `[]` | Other profiles a reply may send its verify card to by naming them, for example `["homeassistant"]`. |
 | `model_escalation` | `true` | Switch a card's model after repeated unfinished runs. |
 | `escalation_threshold` | `2` | Counted runs in a row on one route before switching; `0` disables escalation. |
 | `escalation_chain` | `[]` | Routes to try, `[{"provider": "cpa-main", "model": "luna-latest"}, ...]`; empty uses the fleet policy chain, then the profile's `fallback_providers`. |
+| `escalate_pinned_models` | `false` | Also replace a model that a person or another tool set on the card. |
 | `escalation_exclude_profiles` | `[]` | Assignee profiles whose cards are never escalated, for example `["3dprinting"]`. |
 
 Each setting has an environment fallback used when the setting is unset: `HERMES_ADVANCED_KANBAN_MAX_RELEASES`, `HERMES_ADVANCED_KANBAN_RATE_LIMIT_STREAK` (both deprecated), `HERMES_ADVANCED_KANBAN_MODEL_ESCALATION` (`0` turns it off), `HERMES_ADVANCED_KANBAN_ESCALATION_THRESHOLD`, `HERMES_ADVANCED_KANBAN_ESCALATION_CHAIN` (JSON, or `provider:model,provider:model`) and `HERMES_ADVANCED_KANBAN_ESCALATION_EXCLUDE` (comma list).

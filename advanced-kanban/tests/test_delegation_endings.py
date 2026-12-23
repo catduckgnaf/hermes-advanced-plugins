@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -34,7 +35,7 @@ UNVERIFIED = ("The worker reports the lights are off, but I could not check it.\
 def board(monkeypatch):
     board = FakeBoard()
     _waits.install_fake_core(monkeypatch, board)
-    settings = {}
+    settings = {"verify_card_profiles": ["homeassistant"]}
     monkeypatch.setitem(ak._S, "ctx", SimpleNamespace(get_config=lambda key, default=None: settings.get(key, default)))
     monkeypatch.setattr(ak, "_turns", {})
     monkeypatch.setattr(ak, "_profile_names", lambda: ["3dprinting", "coding", "homeassistant", "homelab"])
@@ -48,6 +49,20 @@ def board(monkeypatch):
     monkeypatch.setitem(sys.modules, "tools", tools)
     monkeypatch.setitem(sys.modules, "tools.kanban_tools", kanban_tools)
     board.settings, board.subscribed = settings, subscribed
+    board.toolsets, selected = {"kanban"}, []
+
+    @contextmanager
+    def scoped(toolsets):
+        selected.append(set(toolsets))
+        try:
+            yield
+        finally:
+            selected.pop()
+    context = ModuleType("tools.kanban_toolset_context")
+    context.scoped_kanban_toolset_selection = scoped
+    monkeypatch.setitem(sys.modules, "tools.kanban_toolset_context", context)
+    kanban_tools._check_kanban_mode = lambda: bool(selected) and "kanban" in selected[-1]
+    monkeypatch.setattr(ak, "_platform_toolsets", lambda platform: board.toolsets)
     return board
 
 
@@ -94,6 +109,24 @@ def test_blocked_on_an_unverified_change_opens_a_card_for_the_named_owner(board)
     assert board.subscribed == [card.id]
     # the same turn asked again (the hook is idempotent per turn in core, but never two cards here)
     assert ak._fix_ending(response_text=UNVERIFIED, session_id="s1") is None and board.created == 1
+
+
+def test_a_chat_without_kanban_opens_no_card_and_keeps_its_reply(board, monkeypatch):
+    notices = []
+    monkeypatch.setattr(ak, "_inbox_notice", lambda *a, **k: notices.append(a) or True)
+    board.toolsets = {"terminal"}
+    ak._on_turn_start(session_id="s1", user_message=RETURNED)
+    assert ak._fix_ending(response_text=UNVERIFIED, session_id="s1", platform="telegram") is None
+    monkeypatch.setattr(ak, "_visibility_gate", lambda: None)  # a core without the gate: also no
+    board.toolsets = {"kanban"}
+    assert ak._fix_ending(response_text=UNVERIFIED, session_id="s1", platform="cli") is None
+    assert board.created == 0 and notices == []
+
+
+def test_a_named_profile_the_owner_did_not_list_gets_no_card(board):
+    board.settings.pop("verify_card_profiles")
+    ak._on_turn_start(session_id="s1", user_message=RETURNED)
+    assert ak._fix_ending(response_text=UNVERIFIED, session_id="s1").endswith("for `default` to verify and fix this.")
 
 
 def test_no_named_profile_falls_back_to_the_setting(board):
