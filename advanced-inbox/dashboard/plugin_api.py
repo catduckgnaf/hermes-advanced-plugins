@@ -66,6 +66,38 @@ class Bulk(BaseModel):
     wait_released: bool = False
 
 
+class Work(BaseModel):
+    """What the page may say about a notice it wants worked on: which one, by whom and the owner's own words. The
+    prompt is built here from the stored notice; a prompt or notice text in a request is ignored."""
+    key: str = Field(min_length=1, max_length=120)
+    count: int
+    profile: Optional[str] = Field(default=None, max_length=64)
+    instructions: str = Field(default="", max_length=2000)
+
+
+class RunStart(Work):
+    retry: bool = False
+
+
+class RunReport(BaseModel):
+    run: str = Field(min_length=1, max_length=64)
+    state: Optional[str] = Field(default=None, max_length=16)
+    detail: Optional[str] = Field(default=None, max_length=1000)
+    session_id: Optional[str] = Field(default=None, max_length=160)
+    admission_id: Optional[str] = Field(default=None, max_length=160)
+    sending: bool = False
+
+
+class RunCancel(BaseModel):
+    run: str = Field(min_length=1, max_length=64)
+
+
+class ChatAction(BaseModel):
+    key: str = Field(min_length=1, max_length=120)
+    count: int
+    action: str = Field(min_length=1, max_length=32)  # the notice's chat action id; the command is never sent
+
+
 # Plain ``def`` routes: FastAPI runs them in its thread pool, since answering may run ``hermes kanban``.
 
 @router.get("/settings")
@@ -96,3 +128,31 @@ def act(body: Act) -> dict:
 @router.post("/bulk")
 def bulk(body: Bulk) -> dict:
     return _hub(body.wait_released).bulk(body.action, section=body.section)
+
+
+@router.post("/work-prompt")
+def work_prompt(body: Work) -> dict:
+    """The draft for Open in new chat. Records and sends nothing."""
+    return _hub().work_prompt(body.key, body.count, body.profile, body.instructions)
+
+
+@router.post("/run-start")
+def run_start(body: RunStart) -> dict:
+    """Open one background run for a notice and count; the page then starts it through the gateway."""
+    return _hub().run_start(body.key, body.count, body.profile, body.instructions, retry=body.retry)
+
+
+@router.post("/run-report")
+def run_report(body: RunReport) -> dict:
+    return _hub().run_report(body.run, body.state, body.detail, body.session_id, body.admission_id, body.sending)
+
+
+@router.post("/run-cancel")
+def run_cancel(body: RunCancel) -> dict:
+    return _hub().run_cancel(body.run)
+
+
+@router.post("/chat-action")
+def chat_action(body: ChatAction) -> dict:
+    """The profile and slash command a chat action opens, asked from its source plugin now."""
+    return _hub().chat_action(body.key, body.action, count=body.count)

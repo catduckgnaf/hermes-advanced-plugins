@@ -44,7 +44,7 @@ def add_notify_arguments(n: argparse.ArgumentParser) -> None:
     n.add_argument("--card", dest="task", help="Kanban card the notice is about")
     n.add_argument("--board")
     n.add_argument("--profile", help="Profile the news is about (default HERMES_PROFILE)")
-    n.add_argument("--actions", help='Fix actions as JSON: [{"id": "retry", "label": "Retry", "args": {...}}] '
+    n.add_argument("--actions", help='Actions as JSON: [{"id": "retry", "label": "Retry", "args": {...}}], "kind": "chat" to open a chat '
                    "(skill-review, cron and kanban notices only; run by that plugin, never a command)")
     n.add_argument("text", nargs="?", default="")
 
