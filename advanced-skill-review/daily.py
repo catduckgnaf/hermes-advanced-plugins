@@ -89,6 +89,7 @@ class Waiting:
     late: int = 0         # proposals staged after the snapshot
     moved: int = 0        # decisions of the snapshot such a proposal joined
     new_failed: int = 0   # approvals that failed after the snapshot
+    retrying: int = 0     # failed approvals of the item being applied again right now
 
     @property
     def total(self) -> int:
@@ -137,6 +138,9 @@ def current(root: Path, state: dict, now: float) -> Waiting:
             out.failed.append(rec)
         else:
             out.new_failed += 1
+    out.retrying = sum(1 for e in state["proposals"].values()
+                       if d.get("day") and e.get("retrying") == d["day"] and not e.get("resolved")
+                       and not e.get("apply_failure") and now - (e.get("applying") or 0) < _sr().APPLYING_TTL)
     return out
 
 
@@ -291,13 +295,14 @@ def _open(root: Path, now: float) -> None:
 
 
 def settle(root: Path, now: float) -> None:
-    """Update the open notice once its decisions are made, or after a review left some."""
+    """Update the open notice once its decisions are made, or after a review left some. A retry that is still being
+    applied may fail again, so the last ones are not called decided before it finished."""
     with store.locked_state(root) as state:
         d = state.get("daily") or {}
         if not d.get("open") or d.get("profile") != _sr()._caller_profile():
             return
         w = current(root, state, now)
-        if (w.total and not d.get("dirty")) or not _claim(d):
+        if (w.retrying if not w.total else not d.get("dirty")) or not _claim(d):
             return
         notice = _notice(root, state, w, d.get("news") or [], again=True)
     posted = _post(root, notice)
@@ -387,6 +392,9 @@ def _summary(w: Waiting, d: dict, left: str) -> str:
     if w.busy:
         lines.append(f"{_count(len(w.busy), 'decision')} could not be asked yet: another change to the same skill is "
                      f"being applied or explained.")
+    if w.retrying:
+        lines.append(f"{_count(w.retrying, 'retried approval')} still being applied. One that fails again stays in "
+                     f"this review; the Inbox item closes when none is left.")
     if w.late:
         lines.append(f"{_count(w.late, 'proposal')} staged or explained after this review opened: next "
                      f"daily review.")

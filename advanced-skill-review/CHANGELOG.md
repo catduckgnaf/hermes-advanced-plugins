@@ -3,7 +3,7 @@
 ## 1.7.0
 
 - **One Inbox item a day.** New setting `inbox_mode`. `each`, the default, is unchanged: one Advanced Inbox question per proposal. With `daily` nothing is asked during the day. At `digest_hour` the `digest_profile` posts one notice that lists every waiting skill and memory decision, failed approvals and publish problems. The next day updates the same notice.
-- **Review all** on that notice opens a new chat with `/skill-review daily`: one choice card per decision (Approve, Reject, Send back for skills, Skip for now, or Use #n for conflicts), then Retry or Reject for failed approvals. Stop at any point and reopen it to continue. Proposals staged later wait for the next day. Needs Advanced Inbox 0.2.0.
+- **Review all** on that notice opens a new chat with `/skill-review daily`: one choice card per decision (Approve, Reject, Send back for skills, Skip for now, or Use #n for conflicts), then Retry or Reject for failed approvals. A retry that fails again stays in the open item. Stop at any point and reopen it to continue. Proposals staged later wait for the next day. Needs Advanced Inbox 0.2.0.
 - In `daily` mode, failure and publish notices are held for the item and stay queued until the Inbox has it. Questions already open are withdrawn, after any answer you gave is applied.
 - An approval is refused when the pending proposal was edited after it was shown, in every mode.
 - `plugin.yaml` declares a `config_schema`, so every setting shows in Settings ▸ Plugins.

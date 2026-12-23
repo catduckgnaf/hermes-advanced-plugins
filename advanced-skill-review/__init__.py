@@ -1215,12 +1215,16 @@ def _notice(root: Path, text: str, *, level: str = "info", key: str = "", action
 def _approve_failed(root: Path, rec: dict, out: str, direct: bool = False) -> None:
     """Record a failed background approval. The owner's decision stands: it is never sent back or re-asked;
     the next digest lists it once and `/skill-review retry <id>` applies it again. ``direct``: a retry of a
-    failure that already has its own Inbox notice, which is updated in every ``inbox_mode``."""
+    failure that already has its own Inbox notice, which is updated in every ``inbox_mode``. A retry of one the
+    daily item lists stays in that item, whose notice is then updated."""
     held = not direct and str(_setting("notices")).strip().lower() != "telegram" and daily.on(root)
     with store.locked_state(root) as state:
         ent = state["proposals"].setdefault(rec["_key"], {"first_seen": int(time.time()), "home": rec["_home"]})
         ent["apply_failure"] = {"reason": out[:1000], "at": int(time.time()), "content_hash": store.content_hash(rec),
                                 **({"held": True} if held else {})}
+        if ent.get("retrying"):
+            ent["apply_failure"]["item"] = ent["retrying"]
+            state.setdefault("daily", {})["dirty"] = True
     store.log_event(root, key=rec["_key"], notice="approve failed", detail=out[:300])
     fix_args = {"id": rec["id"], "profile": rec["_profile"]}
     _notice(root, f"Approve failed: {store.skill_names(rec)} ({rec['_profile']}, {rec['id']}). "
@@ -1258,6 +1262,11 @@ def _approve_in_background(root: Path, rec: dict) -> str:
         failure = ent.pop("apply_failure", None)
         retried = failure is not None
         direct = retried and not failure.get("held")  # that failure has its own notice in the Inbox
+        item = (failure or {}).get("item")  # the daily item that lists it stays open until this is applied
+        if item:
+            ent["retrying"] = item
+        else:
+            ent.pop("retrying", None)
         _record_decision(state, rec, "approve", "owner", now)
 
     def run() -> None:
@@ -1276,10 +1285,13 @@ def _approve_in_background(root: Path, rec: dict) -> str:
                 log.warning("could not record failed approve of %s: %s", rec["_key"], exc)
             finally:
                 with store.locked_state(root) as state:
-                    (state["proposals"].get(rec["_key"]) or {}).pop("applying", None)
+                    ent = state["proposals"].get(rec["_key"]) or {}
+                    ent.pop("applying", None)
+                    ent.pop("retrying", None)
 
     _spawn_apply(run)
-    return f"{rec['id']}: approved. Applying in the background; a failure is listed in the next digest."
+    where = "stays in this daily review" if item else "is listed in the next digest"
+    return f"{rec['id']}: approved. Applying in the background; a failure {where}."
 
 
 def _decide(root: Path, rec: dict, action: str, result_note: str = "", *, close_review: bool = True,

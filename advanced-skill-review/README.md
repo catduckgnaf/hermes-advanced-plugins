@@ -47,7 +47,7 @@ With `inbox_mode: daily` the [Advanced Inbox](../advanced-inbox/) (0.2.0 or late
 - **During the day nothing appears.** Failed approvals and publish notices are held. If the Inbox cannot be written, they stay queued.
 - **At `digest_hour`** one notice lists the waiting skill and memory decisions, failed approvals, and publish problems since the last one. The next day updates the same notice. With nothing waiting and nothing failed there is no notice; news of published changes waits for the next one.
 - **Review all** opens a new chat in the `digest_profile` and runs `/skill-review daily`. It asks skills first, then memory, then failed approvals (Retry or Reject). Each answer is applied as you give it, with the same checks as `/skill-review`.
-- **Stop whenever you like.** What you did not decide stays pending, the notice says how many are left, and Review all continues. When all are decided the notice turns to success.
+- **Stop whenever you like.** What you did not decide stays pending, the notice says how many are left, and Review all continues. When all are decided the notice turns to success. A retry that fails again stays in the same review, so the notice waits for retries still being applied.
 - **Later proposals wait for the next day**, and the summary counts them. If one changes the same skill or memory entry as a waiting decision, that decision moves to the next day with it.
 - **Switching to `daily`** withdraws the questions already open. An answer you already gave is applied first.
 
