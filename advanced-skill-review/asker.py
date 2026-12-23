@@ -139,6 +139,12 @@ def answer(root: Path, key: str) -> Optional[str]:
     return out.splitlines()[0].strip() if code == 0 and out else None
 
 
+def known(root: Path, key: str) -> bool:
+    """Whether this gateway's Advanced Clarify has the question. Profiles with separate inboxes each hold their
+    own, so only the one that asked can read its answer or withdraw it."""
+    return _run(root, ["answer", "--key", key])[0] in (0, 1)
+
+
 def clear(root: Path, key: str) -> None:
     _run(root, ["clear", "--key", key])
 

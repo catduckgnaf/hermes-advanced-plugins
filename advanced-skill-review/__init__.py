@@ -14,6 +14,8 @@ With ``skills.write_approval: true`` Hermes stages each ``skill_manage`` write u
 * adds ``/skill-review``: Approve, Reject or Skip per proposal, applied through the owner's apply script or
   core's ``/skills`` replay. The owner's approve or reject is final: that proposal, and any later proposal
   with the same content, is never asked about, revised or re-reviewed again;
+* with ``inbox_mode: daily``, posts one Advanced Inbox item a day whose button opens ``/skill-review daily``
+  (``daily.py``) instead of one question per proposal;
 * publishes an approved change to a profile's managed skill copy to the skills repo as a PR, waits for the
   repo's automerge, then syncs so every profile holding the skill takes it (``publish.py``).
 
@@ -34,7 +36,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
-from . import actions, asker, consolidate, freshness, memory, publish, store
+from . import actions, asker, consolidate, daily, freshness, memory, publish, store
 
 log = logging.getLogger("advanced-skill-review")
 
@@ -65,6 +67,9 @@ DEFAULTS = {# Digest card: auto = only while the Advanced Inbox is not carrying 
             # question there (never a Telegram message; the digest stays the Telegram prompt). auto = while a
             # Desktop window reads the Inbox; on; off.
             "inbox": "auto",
+            # each = one Inbox question per proposal, notices as they happen; daily = one Inbox item at
+            # digest_hour for everything, with failures and publish news held for it (see daily.py).
+            "inbox_mode": "each",
             # Where failure and publish notices go: auto (the Inbox while it is read, else the digest), inbox,
             # telegram (the digest, as before 1.5.5) or both.
             "notices": "auto"}
@@ -428,9 +433,11 @@ def _changed(root: Path, group: consolidate.Group) -> str:
         recs = store.pending(root, profile=group.profile)
     else:
         recs = memory.pending(root, profile=group.profile)
-    present = {r["id"] for r in recs}
+    present = {r["id"]: store.payload_hash(r) for r in recs}
     if any(r["id"] not in present for r in group.distinct):
         return "a proposal in it is no longer pending"
+    if any(present[r["id"]] != store.payload_hash(r) for r in group.distinct):
+        return "a proposal in it was edited after it was shown"
     now, known, keys = time.time(), {store.payload_hash(r) for r in group.distinct}, group.targets()
     with store.locked_state(root) as state:
         for r in recs:
@@ -919,12 +926,13 @@ def _on_tick(dry_run: bool = False, **_: Any) -> None:
 # --------------------------------------------------------------------------- the Advanced Inbox
 
 INBOX_OPTIONS = ("Approve", "Reject")
+INBOX_OFF = ("off", "false", "0", "no")
 CLARIFY_OPTIONS, CLARIFY_TEXT = 6, 2000  # Advanced Clarify drops buttons and text past these
 
 
 def _inbox_on(root: Path) -> bool:
     mode = str(_setting("inbox")).strip().lower()
-    if mode in ("off", "false", "0", "no"):
+    if mode in INBOX_OFF:
         return False
     return True if mode in ("on", "true", "1", "yes") else asker.inbox_active(root)
 
@@ -933,10 +941,19 @@ def inbox_pass(root: Optional[Path] = None, now: Optional[float] = None) -> None
     """Pending skill and memory proposals as inbox-only questions in the Advanced Inbox (Hermes
     Desktop), answered there with Approve, Reject or (skills) Send back to improve, or a typed Revise. The
     answer is applied on the next pass exactly as /skill-review or /memory would. Never a Telegram message:
-    the daily digest stays the one Telegram prompt. A proposal decided any other way loses its question."""
+    the daily digest stays the one Telegram prompt. A proposal decided any other way loses its question.
+
+    With ``inbox_mode: daily`` nothing is asked here. Questions still open from before are withdrawn, an answer
+    already given is applied first, and the one daily item is posted or updated (``daily.run``)."""
     root = root or store.root_home()
     now = now or time.time()
-    on = _inbox_on(root)
+    once_a_day = daily.on(root)
+    _inbox_questions(root, now, once_a_day)
+    daily.run(root, now)
+
+
+def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
+    on = not once_a_day and _inbox_on(root)
     profile, everyone = _caller_profile(), bool(_setting("all_profiles"))
     asks, reads, clears = [], [], []
     with store.locked_state(root, wait=False) as state:
@@ -956,9 +973,13 @@ def inbox_pass(root: Optional[Path] = None, now: Optional[float] = None) -> None
                 if other.get("inbox_key") and (member is not rec or other["inbox_key"] != want):
                     clears.append(other.pop("inbox_key"))
                     other.pop("inbox_done", None)
+                    other.pop("inbox_withdrawn", None)
             ent = entries.get(rec["_key"])
             if ent is None:
                 continue
+            if ent.get("inbox_withdrawn") and on:  # back to one question per proposal: ask it again
+                for name in ("inbox_withdrawn", "inbox_key", "inbox_done"):
+                    ent.pop(name, None)
             if ent.get("inbox_key"):
                 if not ent.get("inbox_done"):
                     reads.append(("skill", group, ent["inbox_key"]))
@@ -978,6 +999,9 @@ def inbox_pass(root: Optional[Path] = None, now: Optional[float] = None) -> None
                         clears.append(other["inbox_key"])
                     del mem[member["_key"]]
             ent = mem.get(rec["_key"])
+            if ent and ent.get("inbox_withdrawn") and on:
+                del mem[rec["_key"]]
+                ent = None
             if ent and not ent.get("done"):
                 reads.append(("memory", group, want))
             elif ent is None and on:
@@ -1009,6 +1033,29 @@ def inbox_pass(root: Optional[Path] = None, now: Optional[float] = None) -> None
         picked = asker.answer(root, key)
         if picked:
             (_inbox_skill_answer if kind == "skill" else _inbox_memory_answer)(root, group, key, picked)
+        elif once_a_day and asker.known(root, key):  # another gateway's question is that gateway's to withdraw
+            _withdraw_question(root, kind, group.leader["_key"], key)
+
+
+def _withdraw_question(root: Path, kind: str, rec_key: str, key: str) -> None:
+    """Take an unanswered question out of the Inbox for ``inbox_mode: daily``. It is read once more on the next
+    pass before it is forgotten, so an answer given while it was being withdrawn still counts."""
+    with store.locked_state(root) as state:
+        ent = (state["proposals"] if kind == "skill" else state.setdefault("memory", {})).get(rec_key) or {}
+        if ent.get("inbox_key") != key:
+            return
+        first = not ent.get("inbox_withdrawn")
+        if first:
+            ent["inbox_withdrawn"] = True
+        elif kind == "skill":
+            del ent["inbox_key"], ent["inbox_withdrawn"]
+        else:
+            del state["memory"][rec_key]
+    if first:
+        try:
+            asker.clear(root, key)
+        except Exception as exc:
+            log.warning("could not clear %s: %s", key, exc)
 
 
 def _choice(picked: str) -> Optional[str]:
@@ -1027,7 +1074,7 @@ def _inbox_skill_answer(root: Path, group: consolidate.Group, key: str, picked: 
     store.log_event(root, key=rec["_key"], inbox_answer=picked[:200])
     choice = _choice(picked)
     if picked == SEND_BACK:
-        _request_revision(root, rec, "Bring it up to date with the live skill and improve it, or retire it.")
+        _request_revision(root, rec, SEND_BACK_BRIEF)
     elif picked.startswith("revise:"):
         _request_revision(root, rec, picked[len("revise:"):].strip() or SEND_BACK)
     elif choice:
@@ -1040,8 +1087,9 @@ def _inbox_memory_answer(root: Path, group: consolidate.Group, key: str, picked:
     rec = group.leader
     if picked.startswith("revise:"):
         # A memory write is approved or rejected as staged; ask again rather than lose the proposal.
-        _tell_owner(root, f"Memory proposals cannot be revised, only approved or rejected: {rec['_key']}. "
-                    f"Asked again in the Inbox.", level="info")
+        again = "It waits for the daily review." if daily.on(root) else "Asked again in the Inbox."
+        _tell_owner(root, f"Memory proposals cannot be revised, only approved or rejected: {rec['_key']}. {again}",
+                    level="info")
         asker.clear(root, key)
         with store.locked_state(root) as state:
             state.setdefault("memory", {}).pop(rec["_key"], None)
@@ -1146,10 +1194,17 @@ def _tell_owner(root: Path, text: str, level: str = "warning") -> None:
             state.setdefault("notices", []).append(text[:300])
 
 
-def _notice(root: Path, text: str, *, level: str = "info", key: str = "", actions: Optional[list] = None) -> bool:
+def _notice(root: Path, text: str, *, level: str = "info", key: str = "", actions: Optional[list] = None,
+            direct: bool = False) -> bool:
     """Post ``text`` to the Advanced Inbox under ``notices``. True when the digest should still carry
-    it (routed to Telegram, or Advanced Clarify is not installed). Never raises."""
+    it (routed to Telegram, or Advanced Clarify is not installed). With ``inbox_mode: daily`` it is held for the
+    daily item instead, unless ``direct``: the outcome of a notice that is already in the Inbox. Never raises."""
     try:
+        route = str(_setting("notices")).strip().lower()
+        if not direct and route != "telegram" and daily.on(root):
+            if not (level == "error" and key):  # a failed approval is on record itself; the item lists it from there
+                daily.hold(root, text, level)
+            return route == "both" or (route != "inbox" and not asker.inbox_active(root))
         return bool(asker.notify(root, text.split("\n", 1)[0][:120], text[:2000], level=level, key=key,
                                  route=str(_setting("notices")), actions=actions))
     except Exception as exc:
@@ -1157,18 +1212,26 @@ def _notice(root: Path, text: str, *, level: str = "info", key: str = "", action
         return True
 
 
-def _approve_failed(root: Path, rec: dict, out: str) -> None:
+def _approve_failed(root: Path, rec: dict, out: str, direct: bool = False) -> None:
     """Record a failed background approval. The owner's decision stands: it is never sent back or re-asked;
-    the next digest lists it once and `/skill-review retry <id>` applies it again."""
+    the next digest lists it once and `/skill-review retry <id>` applies it again. ``direct``: a retry of a
+    failure that already has its own Inbox notice, which is updated in every ``inbox_mode``. A retry of one the
+    daily item lists stays in that item, whose notice is then updated."""
+    held = not direct and str(_setting("notices")).strip().lower() != "telegram" and daily.on(root)
     with store.locked_state(root) as state:
         ent = state["proposals"].setdefault(rec["_key"], {"first_seen": int(time.time()), "home": rec["_home"]})
-        ent["apply_failure"] = {"reason": out[:1000], "at": int(time.time()), "content_hash": store.content_hash(rec)}
+        ent["apply_failure"] = {"reason": out[:1000], "at": int(time.time()), "content_hash": store.content_hash(rec),
+                                **({"held": True} if held else {})}
+        if ent.get("retrying"):
+            ent["apply_failure"]["item"] = ent["retrying"]
+            state.setdefault("daily", {})["dirty"] = True
     store.log_event(root, key=rec["_key"], notice="approve failed", detail=out[:300])
     fix_args = {"id": rec["id"], "profile": rec["_profile"]}
     _notice(root, f"Approve failed: {store.skill_names(rec)} ({rec['_profile']}, {rec['id']}). "
             f"{' '.join(out.split())[:300]} Retry with /skill-review retry {rec['id']}.", level="error",
-            key=_failed_key(rec), actions=[{"id": "retry", "label": "Retry", "args": fix_args},
-                                           {"id": "reject", "label": "Reject proposal", "args": fix_args}])
+            key=_failed_key(rec), direct=direct,
+            actions=[{"id": "retry", "label": "Retry", "args": fix_args},
+                     {"id": "reject", "label": "Reject proposal", "args": fix_args}])
 
 
 def _failed_key(rec: dict) -> str:
@@ -1196,7 +1259,14 @@ def _approve_in_background(root: Path, rec: dict) -> str:
         if now - (ent.get("applying") or 0) < APPLYING_TTL:  # another request already claimed it
             return f"{rec['id']}: already applying in the background."
         ent["applying"] = now
-        retried = ent.pop("apply_failure", None) is not None
+        failure = ent.pop("apply_failure", None)
+        retried = failure is not None
+        direct = retried and not failure.get("held")  # that failure has its own notice in the Inbox
+        item = (failure or {}).get("item")  # the daily item that lists it stays open until this is applied
+        if item:
+            ent["retrying"] = item
+        else:
+            ent.pop("retrying", None)
         _record_decision(state, rec, "approve", "owner", now)
 
     def run() -> None:
@@ -1207,18 +1277,21 @@ def _approve_in_background(root: Path, rec: dict) -> str:
                 ok, out = False, f"{type(exc).__name__}: {exc}"
             try:
                 if not ok:
-                    _approve_failed(root, rec, out)
+                    _approve_failed(root, rec, out, direct=direct)
                 elif retried:  # the failure notice in the Inbox resolves under its own key
                     _notice(root, f"Approved on retry: {store.skill_names(rec)} ({rec['_profile']}, {rec['id']}).",
-                            level="success", key=_failed_key(rec))
+                            level="success", key=_failed_key(rec), direct=direct)
             except Exception as exc:
                 log.warning("could not record failed approve of %s: %s", rec["_key"], exc)
             finally:
                 with store.locked_state(root) as state:
-                    (state["proposals"].get(rec["_key"]) or {}).pop("applying", None)
+                    ent = state["proposals"].get(rec["_key"]) or {}
+                    ent.pop("applying", None)
+                    ent.pop("retrying", None)
 
     _spawn_apply(run)
-    return f"{rec['id']}: approved. Applying in the background; a failure is listed in the next digest."
+    where = "stays in this daily review" if item else "is listed in the next digest"
+    return f"{rec['id']}: approved. Applying in the background; a failure {where}."
 
 
 def _decide(root: Path, rec: dict, action: str, result_note: str = "", *, close_review: bool = True,
@@ -1249,6 +1322,7 @@ def _decide(root: Path, rec: dict, action: str, result_note: str = "", *, close_
 
 
 SEND_BACK = "Send back to improve"
+SEND_BACK_BRIEF = "Bring it up to date with the live skill and improve it, or retire it."
 
 
 def _request_revision(root: Path, rec: dict, option: str, stale: bool = False) -> str:
@@ -1352,6 +1426,22 @@ def _choices(exp: Optional[dict] = None) -> list[dict]:
             {"value": "skip", "label": "Skip for now"}]
 
 
+def _group_choices(group: consolidate.Group) -> list[dict]:
+    if not group.conflict:
+        return _choices()
+    return ([{"value": f"use_{i}", "label": f"Use #{i}"} for i in range(1, len(group.distinct) + 1)]
+            + [{"value": "reject", "label": "Reject all"}, {"value": "skip", "label": "Skip for now"}])
+
+
+def _question(root: Path, group: consolidate.Group, fresh: dict) -> tuple[str, list[dict]]:
+    """The choice card for one skill decision: what to show and the choices, Skip last."""
+    rec = group.leader
+    if group.combined:
+        return _describe_group(root, group, _reviewer(), fresh), _group_choices(group)
+    exp = store.load_explanation(root, rec["_key"])
+    return store.card(rec, exp, _reviewer(), fresh.get(rec["_key"])) + _outdated_note(exp, group), _group_choices(group)
+
+
 def _is_local(source: Any) -> bool:
     """The owner's own surfaces: no source (Hermes 0.23 CLI/TUI) or the gateway's ``local`` platform, which
     Hermes 1.0 stamps on plugin commands from the CLI, TUI and Desktop. Messaging chats carry their platform."""
@@ -1449,7 +1539,7 @@ def _bulk(root: Path, action: str, args: list[str], source: Any) -> str:
     return "\n".join((line("Applied", applied), line("Skipped", skipped), line("Rejected", rejected)))
 
 
-USAGE = ("[list|<id>|revise <id> <what to change>|retry <id>|approve all [profile] [--yes]|"
+USAGE = ("[daily|list|<id>|revise <id> <what to change>|retry <id>|approve all [profile] [--yes]|"
          "reject all [profile] [--yes]]")
 
 
@@ -1464,6 +1554,8 @@ def _command(raw_args: str = "", source: Any = None, **_: Any) -> str:
     if parts and parts[0] == "evaluate":
         return ("/skill-review evaluate was removed in 1.5.2: the scan checks every proposal against the live skill "
                 "itself, without a model. /skill-review lists what is waiting.")
+    if arg == "daily":
+        return daily.review(root)
     recs = _proposals(root)
     if parts and parts[0] == "retry":
         return _retry(root, recs, parts[1:])
@@ -1501,16 +1593,7 @@ def _command(raw_args: str = "", source: Any = None, **_: Any) -> str:
         return "\n\n".join(blocks) + "\n\nDecide with /skill-review (one question per proposal)."
     report = []
     for n, group in enumerate(ready, 1):
-        rec = group.leader
-        exp = store.load_explanation(root, rec["_key"])
-        if group.combined:
-            question, choices = _describe_group(root, group, reviewer, fresh), _choices(exp)
-            if group.conflict:
-                choices = [{"value": f"use_{i}", "label": f"Use #{i}"} for i in range(1, len(group.distinct) + 1)]
-                choices += [{"value": "reject", "label": "Reject all"}, {"value": "skip", "label": "Skip for now"}]
-        else:
-            question = store.card(rec, exp, reviewer, fresh.get(rec["_key"])) + _outdated_note(exp, group)
-            choices = _choices(exp)
+        question, choices = _question(root, group, fresh)
         pick = _ctx.ask_choice(f"Proposal {n} of {len(ready)}\n\n{question}", choices)
         if pick is None:
             report.append("No answer; stopped. The rest stay pending.")
@@ -1524,7 +1607,9 @@ def _command(raw_args: str = "", source: Any = None, **_: Any) -> str:
 
 # --------------------------------------------------------------------------- Advanced Inbox fix seam
 
-INBOX_FIX = 1  # Advanced Inbox runs a failure notice's fix actions through ``inbox_fix`` (one click, one notice)
+# Advanced Inbox runs a failure notice's fix actions through ``inbox_fix`` (one click, one notice), and asks
+# ``inbox_chat`` what the daily item's Review all opens.
+INBOX_FIX = 1
 
 
 def inbox_ready() -> bool:
@@ -1540,12 +1625,24 @@ def inbox_bind(ctx: Any) -> None:
         _ctx = ctx
 
 
+def inbox_chat(notice_key: str, action_id: str, args: dict) -> dict:
+    """The slash command and profile for the daily item's button. It only opens the review; every decision is made
+    by the owner in that chat. Never raises."""
+    try:
+        return daily.chat(notice_key, action_id)
+    except Exception as exc:
+        log.warning("inbox chat %s on %s failed: %s", action_id, notice_key, exc)
+        return {"ok": False, "message": f"{type(exc).__name__}: {exc}"}
+
+
 def inbox_fix(notice_key: str, action_id: str, args: dict) -> dict:
     """Run one fix action from an Advanced Inbox notice: ``retry`` (``/skill-review retry <id>``) or ``reject``
     a failed approval. ``args`` are the ones this plugin attached to the notice; they are checked again here
     against the notice key and the proposal's recorded failure. Returns ``{ok, message, done}``; a retry is
     not done yet (it applies in the background and posts its outcome under the same key). Never raises."""
     try:
+        if notice_key == daily.KEY:  # an Advanced Inbox without chat actions shows the button as a fix
+            return {"ok": False, "message": f"Update Advanced Inbox to 0.2.0, or run {daily.COMMAND} in a chat."}
         pid, profile = str((args or {}).get("id") or ""), str((args or {}).get("profile") or "")
         if not pid or not profile or notice_key != f"skill-review:failed:{profile}:{pid}":
             return {"ok": False, "message": "This notice does not match a failed approval."}

@@ -1,0 +1,380 @@
+"""``inbox_mode: daily``: one Inbox item a day, held notices, and ``/skill-review daily``. Fictional samples only."""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from test_bulk_actions import run_review  # noqa: E402
+from test_consolidate import live_skill, patch, pending  # noqa: E402
+from test_inbox import inbox, keys, stage_memory, stage_skill  # noqa: E402,F401  (fixture)
+
+KEY = "skill-review:daily"
+CHAT = [{"id": "review", "label": "Review all", "kind": "chat", "args": {}}]
+
+
+def at(plugin, day, hour, minute=5):
+    return plugin._local(0).replace(year=2026, month=12, day=day, hour=hour, minute=minute).timestamp()
+
+
+@pytest.fixture
+def daily(plugin, hermes, monkeypatch, inbox):
+    plugin.ctx.profile_name = "default"
+    plugin.ctx.settings.update(inbox_mode="daily", all_profiles=True, inbox="on", notices="inbox",
+                               telegram_message=False, kanban_card=False)
+    monkeypatch.setattr(plugin.asker, "known", lambda root, key: True)
+    return inbox
+
+
+def tick(plugin, root, day, hour, minute=5):
+    now = at(plugin, day, hour, minute)
+    plugin.scan(root, now=now)
+    plugin.inbox_pass(root, now=now)
+
+
+def items(box):
+    return [(title, text, kw) for title, text, kw in box["notices"] if kw.get("key") == KEY]
+
+
+def saved(root):
+    return json.loads((root / "plugin-data/advanced-skill-review/state.json").read_text())
+
+
+def fail_approval(plugin, monkeypatch, root, home, name):
+    pid = stage_skill(monkeypatch, home, name)
+    with monkeypatch.context() as m:
+        m.setattr(plugin.actions, "apply_decision", lambda *a, **k: (False, "Failed: the folder is locked"))
+        plugin._approve_in_background(root, plugin.store.find(root, pid, all_profiles=True))
+    return pid
+
+
+def test_nothing_before_the_hour_then_one_item_for_every_profile(plugin, hermes, monkeypatch, daily):
+    root, prof = hermes
+    stage_skill(monkeypatch, prof, "tea-timer")
+    stage_skill(monkeypatch, root, "plant-care")
+    stage_memory(monkeypatch, prof, "Prefers green tea.")
+    tick(plugin, root, 9, 7, 59)
+    assert daily["asks"] == [] and daily["notices"] == []
+    for minute in (0, 1, 30):
+        tick(plugin, root, 9, 8, minute)
+    tick(plugin, root, 9, 22)
+    [(title, text, kw)] = items(daily)
+    assert len(daily["notices"]) == 1 and daily["asks"] == []
+    assert title == "Skill review: 3 to decide" and "2 skill decisions and 1 memory decision" in text
+    assert "tea-timer (coding)" in text and "plant-care (default)" in text and "Prefers green tea." in text
+    assert kw["route"] == "inbox" and kw["actions"] == CHAT and kw["level"] == "info"
+
+
+def test_only_the_digest_profile_posts(plugin, hermes, monkeypatch, daily):
+    root, prof = hermes
+    stage_skill(monkeypatch, prof, "tea-timer")
+    tick(plugin, root, 9, 7)
+    plugin.ctx.profile_name = "coding"
+    plugin.ctx.settings["inbox_mode"] = "each"  # another profile's gateway follows the item that covers it
+    tick(plugin, root, 9, 9)
+    assert daily["asks"] == [] and daily["notices"] == []
+    plugin._tell_owner(root, "Reject failed: tea-timer")
+    assert daily["notices"] == [] and saved(root)["daily"]["held"][0]["text"] == "Reject failed: tea-timer"
+
+
+def test_a_second_gateway_does_not_post_while_one_is_posting(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    stage_skill(monkeypatch, root, "tea-timer")
+    post = plugin.asker.notify
+
+    def racing(r, title, text="", **kw):
+        plugin.daily.run(root, at(plugin, 9, 8))  # the other gateway ticks in the middle of the write
+        return post(r, title, text, **kw)
+    monkeypatch.setattr(plugin.asker, "notify", racing)
+    tick(plugin, root, 9, 8)
+    assert len(items(daily)) == 1
+
+
+def test_the_next_day_updates_the_same_notice(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    stage_skill(monkeypatch, root, "plant-care")
+    tick(plugin, root, 9, 12)
+    assert len(items(daily)) == 1
+    tick(plugin, root, 10, 8)
+    assert [t for t, _, _ in items(daily)] == ["Skill review: 1 to decide", "Skill review: 2 to decide"]
+
+
+def test_nothing_waiting_and_nothing_failed_posts_nothing(plugin, hermes, daily):
+    root, _ = hermes
+    plugin._notice(root, "Published: plant-care", level="success")
+    tick(plugin, root, 9, 8)
+    assert daily["notices"] == [] and len(saved(root)["daily"]["held"]) == 1
+
+
+def test_open_questions_are_withdrawn_and_given_answers_applied(plugin, hermes, monkeypatch, daily):
+    root, prof = hermes
+    plugin.ctx.settings["inbox_mode"] = "each"
+    yes, open_ = stage_skill(monkeypatch, prof, "tea-timer"), stage_skill(monkeypatch, prof, "plant-care")
+    no, wait = stage_memory(monkeypatch, prof, "Prefers tea."), stage_memory(monkeypatch, prof, "Likes ferns.")
+    tick(plugin, root, 9, 6)
+    assert len(daily["asks"]) == 4
+    plugin.ctx.settings["inbox_mode"] = "daily"
+    daily["answers"].update({f"skill-review:coding:{yes}:inbox": "Approve", f"memory-review:coding:{no}": "Reject"})
+    tick(plugin, root, 9, 7)
+    assert pending(prof) == [open_] and pending(prof, "memory") == [wait]
+    assert sorted(daily["cleared"]) == sorted([f"skill-review:coding:{open_}:inbox", f"memory-review:coding:{wait}"])
+    tick(plugin, root, 9, 7, 10)
+    tick(plugin, root, 9, 7, 20)
+    assert len(daily["asks"]) == 4 and len(daily["cleared"]) == 2
+    assert "inbox_key" not in saved(root)["proposals"][f"coding:{open_}"] and saved(root)["memory"] == {}
+
+
+def test_an_answer_given_during_the_withdrawal_still_counts(plugin, hermes, monkeypatch, daily):
+    root, prof = hermes
+    plugin.ctx.settings["inbox_mode"] = "each"
+    pid = stage_skill(monkeypatch, prof, "tea-timer")
+    tick(plugin, root, 9, 6)
+    plugin.ctx.settings["inbox_mode"] = "daily"
+    monkeypatch.setattr(plugin.asker, "clear", lambda r, key: daily["answers"].setdefault(key, "Reject"))
+    tick(plugin, root, 9, 7)
+    assert pending(prof) == [pid]
+    tick(plugin, root, 9, 7, 10)
+    assert pending(prof) == []
+
+
+def test_switching_back_to_each_asks_again_and_releases_held_notices(plugin, hermes, monkeypatch, daily):
+    root, prof = hermes
+    plugin.ctx.settings["inbox_mode"] = "each"
+    stage_skill(monkeypatch, prof, "tea-timer")
+    stage_memory(monkeypatch, prof, "Likes ferns.")
+    tick(plugin, root, 9, 6)
+    plugin.ctx.settings["inbox_mode"] = "daily"
+    tick(plugin, root, 9, 7)
+    plugin._tell_owner(root, "Publish problem: plant-care")
+    plugin.ctx.settings["inbox_mode"] = "each"
+    tick(plugin, root, 9, 7, 10)
+    assert len(daily["asks"]) == 4 and [t for t, _, _ in daily["notices"]] == ["Publish problem: plant-care"]
+
+
+def test_failures_and_publish_news_are_held_for_the_item(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    fail_approval(plugin, monkeypatch, root, root, "tea-timer")
+    monkeypatch.setattr(plugin.publish, "enabled", lambda *a: True)
+    monkeypatch.setattr(plugin.publish, "has_work", lambda state: True)
+    monkeypatch.setattr(plugin.publish, "run", lambda *a, **k: ["Skill plant-care was NOT published: conflict",
+                                                                "Published: herb-list"])
+    plugin._publish_now(root)
+    monkeypatch.setattr(plugin.publish, "enabled", lambda *a: False)
+    assert daily["notices"] == []
+    monkeypatch.setattr(plugin.asker, "notify", lambda *a, **k: "telegram")  # the Inbox cannot be written
+    tick(plugin, root, 9, 8)
+    assert len(saved(root)["daily"]["held"]) == 2 and "day" not in saved(root)["daily"]
+    monkeypatch.setattr(plugin.asker, "notify",
+                        lambda r, title, text="", **kw: daily["notices"].append((title, text, kw)) or "")
+    tick(plugin, root, 9, 8, 10)
+    [(title, text, kw)] = items(daily)
+    assert "1 failed approval" in text and "the folder is locked" in text and kw["level"] == "warning"
+    assert "plant-care was NOT published" in text and "Published: herb-list" in text
+    assert saved(root)["daily"]["held"] == []
+
+
+def test_a_problem_alone_is_an_item_without_a_button(plugin, hermes, daily):
+    root, _ = hermes
+    plugin._tell_owner(root, "Publish problem: plant-care")
+    tick(plugin, root, 9, 8)
+    [(title, text, kw)] = items(daily)
+    assert title == "Skill review: 1 problem" and "plant-care" in text and kw["actions"] is None
+
+
+def test_review_walks_skills_memory_then_failures_and_resolves(plugin, hermes, monkeypatch, daily):
+    root, prof = hermes
+    failed = fail_approval(plugin, monkeypatch, root, root, "herb-list")
+    skill = stage_skill(monkeypatch, prof, "tea-timer")
+    note = stage_memory(monkeypatch, prof, "Likes ferns.")
+    tick(plugin, root, 9, 8)
+    out, asked = run_review(plugin, monkeypatch, ["Approve", "Approve", "Retry"], "daily")
+    assert [labels for _, labels in asked] == [
+        ["Approve", "Reject", "Send back to improve", "Skip for now"], ["Approve", "Reject", "Skip for now"],
+        ["Retry", "Reject", "Skip for now"]]
+    assert "tea-timer" in asked[0][0] and "Likes ferns." in asked[1][0] and "the folder is locked" in asked[2][0]
+    assert not any("recommend" in q.lower() for q, _ in asked)
+    assert pending(prof) == [] and pending(root) == [] and pending(prof, "memory") == []
+    assert "Likes ferns." in (prof / "memories" / "MEMORY.md").read_text()
+    assert skill in out and note in out and failed in out and "Every decision of this review is made." in out
+    title, _, kw = items(daily)[-1]
+    assert title == "Skill review: all decided" and kw["level"] == "success" and kw["actions"] is None
+    count = len(items(daily))
+    tick(plugin, root, 9, 12)
+    assert len(items(daily)) == count
+
+
+def applies(plugin, monkeypatch, ok, out="Failed: the folder is still locked"):
+    monkeypatch.setattr(plugin.actions, "apply_decision", lambda *a, **k: (ok, "Approved" if ok else out))
+
+
+def test_a_retry_that_fails_again_stays_in_the_open_review(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    fail_approval(plugin, monkeypatch, root, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    with monkeypatch.context() as m:
+        applies(plugin, m, False)
+        out, asked = run_review(plugin, m, ["Retry"], "daily")
+    assert len(asked) == 1 and "1 decision still waiting" in out and "failed since" not in out
+    tick(plugin, root, 9, 9)
+    title, text, kw = items(daily)[-1]
+    assert title == "Skill review: 1 left to decide" and "still locked" in text and kw["actions"] == CHAT
+    out, asked = run_review(plugin, monkeypatch, ["Retry"], "daily")
+    assert "still locked" in asked[0][0] and "Every decision of this review is made." in out
+    assert items(daily)[-1][2]["level"] == "success" and pending(root) == []
+
+
+@pytest.mark.parametrize("ok", [False, True])
+def test_the_item_waits_for_a_retry_that_is_still_being_applied(plugin, hermes, monkeypatch, daily, ok):
+    root, _ = hermes
+    fail_approval(plugin, monkeypatch, root, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    started = []
+    monkeypatch.setattr(plugin, "_spawn_apply", started.append)
+    out, _ = run_review(plugin, monkeypatch, ["Retry"], "daily")
+    tick(plugin, root, 9, 8, 10)
+    assert "1 retried approval still being applied" in out and len(items(daily)) == 1
+    with monkeypatch.context() as m:
+        if not ok:
+            applies(plugin, m, False)
+        started[0]()
+    tick(plugin, root, 9, 8, 20)
+    assert [t for t, _, _ in items(daily)[1:]] == ["Skill review: all decided" if ok else "Skill review: 1 left to decide"]
+    assert "retrying" not in str(saved(root)["proposals"])
+
+
+def test_a_retry_that_fails_after_the_count_was_posted_updates_it(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    fail_approval(plugin, monkeypatch, root, root, "tea-timer")
+    stage_skill(monkeypatch, root, "plant-care")
+    tick(plugin, root, 9, 8)
+    started = []
+    monkeypatch.setattr(plugin, "_spawn_apply", started.append)
+    run_review(plugin, monkeypatch, ["Skip", "Retry"], "daily")
+    assert items(daily)[-1][0] == "Skill review: 1 left to decide"
+    applies(plugin, monkeypatch, False)
+    started[0]()
+    tick(plugin, root, 9, 8, 10)
+    assert items(daily)[-1][0] == "Skill review: 2 left to decide"
+
+
+def test_stopping_keeps_the_rest_and_reopening_continues(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    first, second, third = [stage_skill(monkeypatch, root, n) for n in ("tea-timer", "plant-care", "herb-list")]
+    tick(plugin, root, 9, 8)
+    out, asked = run_review(plugin, monkeypatch, ["Reject", "Skip"], "daily")  # the third gets no answer
+    assert len(asked) == 3 and pending(root) == sorted([second, third])
+    assert "No answer; stopped." in out and "2 decisions still waiting" in out
+    title, _, kw = items(daily)[-1]
+    assert title == "Skill review: 2 left to decide" and kw["actions"] == CHAT
+    out, asked = run_review(plugin, monkeypatch, ["Reject", "Reject"], "daily")
+    assert len(asked) == 2 and "plant-care" in asked[0][0] and pending(root) == []
+    assert items(daily)[-1][2]["level"] == "success"
+
+
+def test_late_arrivals_wait_for_the_next_day(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    late = stage_skill(monkeypatch, root, "plant-care")
+    out, asked = run_review(plugin, monkeypatch, ["Reject", "Reject"], "daily")
+    assert len(asked) == 1 and pending(root) == [late] and "1 proposal staged" in out
+    assert items(daily)[-1][2]["level"] == "success"
+    tick(plugin, root, 10, 8)
+    assert items(daily)[-1][0] == "Skill review: 1 to decide"
+
+
+def test_a_late_change_to_the_same_skill_moves_the_decision(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    live_skill(root)
+    patch(monkeypatch, root, "Alpha step.", "Alpha step, checked.")
+    tick(plugin, root, 9, 8)
+    patch(monkeypatch, root, "Bravo step.", "Bravo step, logged.")
+    out, asked = run_review(plugin, monkeypatch, ["Approve"], "daily")
+    assert asked == [] and "1 decision moved" in out and len(pending(root)) == 2
+
+
+def test_conflicts_offer_use_n(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    skill = live_skill(root)
+    patch(monkeypatch, root, "Alpha step.", "Alpha step one.")
+    patch(monkeypatch, root, "Alpha step.", "Alpha step two.")
+    tick(plugin, root, 9, 8)
+    assert "conflict" in items(daily)[0][1]
+    _, asked = run_review(plugin, monkeypatch, ["Use #2"], "daily")
+    assert asked[0][1] == ["Use #1", "Use #2", "Reject all", "Send back to improve", "Skip for now"]
+    assert "Alpha step two." in skill.read_text() and pending(root) == []
+
+
+def test_content_edited_while_the_card_is_open_is_not_applied(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    path = root / "pending" / "skills" / f"{pid}.json"
+
+    def pick(question, choices):
+        path.write_text(path.read_text().replace("Do the thing.", "Do something else."))
+        return "approve"
+    monkeypatch.setattr(plugin.ctx, "ask_choice", pick)
+    from hermes_cli.plugin_choices import bind_asker
+    with bind_asker(lambda q, labels: None):
+        out = plugin.ctx.commands["skill-review"]("daily")
+    assert "edited after it was shown" in out and pending(root) == [pid]
+
+
+def test_send_back_opens_a_revision(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    out, _ = run_review(plugin, monkeypatch, ["Send back"], "daily")
+    assert "sent back for revision" in out and saved(root)["proposals"][f"default:{pid}"]["revision"]["card"]
+    assert items(daily)[-1][2]["level"] == "success"
+
+
+def test_the_button_opens_the_review_in_the_digest_profile(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    assert plugin.inbox_chat(KEY, "review", {}) == {"ok": True, "command": "/skill-review daily", "profile": "default"}
+    assert not plugin.inbox_chat("skill-review:other", "review", {})["ok"]
+    assert not plugin.inbox_chat(KEY, "approve", {})["ok"]
+    assert "0.2.0" in plugin.inbox_fix(KEY, "review", {})["message"]
+
+
+def test_only_the_owner_reviews_from_a_chat(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    stranger = type("Source", (), {"platform": "telegram", "user_id": "42"})()
+    assert "Only the owner" in plugin.ctx.commands["skill-review"]("daily", source=stranger)
+    assert pending(root) == [pid]
+
+
+def test_each_is_the_default_and_unchanged(plugin, hermes, monkeypatch, inbox):
+    root, prof = hermes
+    assert plugin.DEFAULTS["inbox_mode"] == "each"
+    plugin.ctx.settings["digest_profile"] = "coding"
+    pid = stage_skill(monkeypatch, prof, "tea-timer")
+    tick(plugin, root, 9, 9)
+    assert keys(inbox) == [f"skill-review:coding:{pid}:inbox"] and items(inbox) == []
+    plugin._tell_owner(root, "Publish problem: plant-care")
+    assert inbox["notices"][-1][0] == "Publish problem: plant-care"
+    assert "No daily review" in plugin.ctx.commands["skill-review"]("daily")
+
+
+def test_schema_covers_every_setting(plugin):
+    from hermes_cli.plugins_manifest import validate_config_schema
+    from hermes_yaml import safe_load
+    manifest = safe_load((Path(__file__).resolve().parents[1] / "plugin.yaml").read_text(encoding="utf-8"))
+    schema = manifest["config_schema"]
+    published = {"publish", "publish_github", "publish_sync_command", "publish_branch_prefix", "publish_notify",
+                 "publish_pr_wait_hours"}
+    assert set(schema) == set(plugin.DEFAULTS) | published
+    assert {k: schema[k]["default"] for k in plugin.DEFAULTS} == plugin.DEFAULTS
+    assert validate_config_schema("advanced-skill-review", schema, {k: s["default"] for k, s in schema.items()}) == []
+    assert validate_config_schema("advanced-skill-review", schema, {"inbox": True, "kanban_card": False}) == []
