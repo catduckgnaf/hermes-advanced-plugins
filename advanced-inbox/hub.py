@@ -488,8 +488,11 @@ class Hub:
         if not isinstance(res, dict) or not res.get("ok"):
             said = res.get("message") if isinstance(res, dict) else ""
             return {"ok": False, "message": runbook.clean_detail(said) or f"{plugin} has nothing to open."}
-        command, profile = res.get("command"), res.get("profile") or row["profile"] or core.active_profile()
-        if not isinstance(command, str) or not core.COMMAND_RE.match(command) or not core.PROFILE_RE.match(str(profile)):
+        command, profile = res.get("command"), res.get("profile")
+        if profile is None or profile == "":
+            profile = row["profile"] or core.active_profile()
+        if not (isinstance(command, str) and core.COMMAND_RE.match(command)
+                and isinstance(profile, str) and core.PROFILE_RE.match(profile)):
             log.warning("chat action %s on %s: %s gave no usable command", action_id, row["key"], plugin)
             return {"ok": False, "message": f"{plugin} did not give a slash command to run."}
         return {"ok": True, "profile": profile, "command": command}
