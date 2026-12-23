@@ -10,8 +10,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_bulk_actions import run_review  # noqa: E402
-from test_consolidate import live_skill, patch, pending  # noqa: E402
-from test_inbox import inbox, keys, stage_memory, stage_skill  # noqa: E402,F401  (fixture)
+from test_consolidate import live_skill, memory_file, patch, pending, replace  # noqa: E402
+from test_inbox import SKILL, inbox, keys, stage_memory, stage_skill  # noqa: E402,F401  (fixture)
 
 KEY = "skill-review:daily"
 CHAT = [{"id": "review", "label": "Review all", "kind": "chat", "args": {}}]
@@ -299,6 +299,128 @@ def test_a_late_change_to_the_same_skill_moves_the_decision(plugin, hermes, monk
     assert asked == [] and "1 decision moved" in out and len(pending(root)) == 2
 
 
+def closed(box, title, *said, level="info"):
+    """The item's last notice has nothing left to decide, and says why."""
+    got, text, kw = items(box)[-1]
+    assert (got, kw["level"], kw["actions"]) == (title, level, None)
+    assert all(part in text for part in said) and ("Every decision" in text) == (level == "success")
+
+
+def test_a_moved_decision_is_not_called_decided(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    live_skill(root)
+    first = patch(monkeypatch, root, "Alpha step.", "Alpha step, checked.")
+    tick(plugin, root, 9, 8)
+    second = patch(monkeypatch, root, "Bravo step.", "Bravo step, logged.")
+    tick(plugin, root, 9, 9)
+    closed(daily, "Skill review: 1 moved to the next review", "You approved or rejected nothing",
+           "1 decision moved to the next daily review")
+    out, asked = run_review(plugin, monkeypatch, ["Approve"], "daily")
+    assert asked == [] and "You approved or rejected nothing" in out and out.count("moved") == 1
+    assert "Every decision" not in out and "Nothing is left" not in out
+    assert pending(root) == sorted([first, second])
+    tick(plugin, root, 10, 8)
+    title, text, kw = items(daily)[-1]
+    assert title == "Skill review: 1 to decide" and "2 changes together" in text and kw["actions"] == CHAT
+
+
+def test_a_moved_memory_decision_is_not_called_decided(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    memory_file(root, "Likes ferns.")
+    replace(monkeypatch, root, "Likes ferns.", "Likes tall ferns.")
+    tick(plugin, root, 9, 8)
+    replace(monkeypatch, root, "Likes ferns.", "Likes small ferns.")
+    tick(plugin, root, 9, 9)
+    closed(daily, "Skill review: 1 moved to the next review", "You approved or rejected nothing")
+    assert len(pending(root, "memory")) == 2
+
+
+@pytest.mark.parametrize("pick", ["Approve", "Reject"])
+def test_decided_and_moved_are_both_counted(plugin, hermes, monkeypatch, daily, pick):
+    root, _ = hermes
+    live_skill(root)
+    stage_skill(monkeypatch, root, "tea-timer")
+    patch(monkeypatch, root, "Alpha step.", "Alpha step, checked.")
+    tick(plugin, root, 9, 8)
+    patch(monkeypatch, root, "Bravo step.", "Bravo step, logged.")
+    tick(plugin, root, 9, 9)
+    assert len(items(daily)) == 1  # one is still left: the notice and its button stay
+    out, asked = run_review(plugin, monkeypatch, [pick], "daily")
+    assert len(asked) == 1 and "1 decided; 1 decision moved" in out and "Every decision" not in out
+    closed(daily, "Skill review: 1 decided, 1 moved to the next review", "1 decided; 1 decision moved")
+    assert len(pending(root)) == 2
+
+
+def test_a_retired_decision_is_not_called_decided(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    live = root / "skills" / "tea-timer" / "SKILL.md"
+    live.parent.mkdir(parents=True)
+    live.write_text(SKILL.format(n="tea-timer"))
+    tick(plugin, root, 9, 9)
+    assert pending(root) == []
+    closed(daily, "Skill review: 1 closed automatically", "already applied")
+
+
+def test_a_withdrawn_decision_is_not_called_decided(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid, note = stage_skill(monkeypatch, root, "tea-timer"), stage_memory(monkeypatch, root, "Likes ferns.")
+    tick(plugin, root, 9, 8)
+    (root / "pending" / "skills" / f"{pid}.json").unlink()
+    (root / "pending" / "memory" / f"{note}.json").unlink()
+    tick(plugin, root, 9, 9)
+    closed(daily, "Skill review: 2 closed elsewhere", "2 approved, rejected or withdrawn outside this review")
+
+
+def test_changes_decided_together_count_once(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    live_skill(root)
+    patch(monkeypatch, root, "Alpha step.", "Alpha step, checked.")
+    patch(monkeypatch, root, "Bravo step.", "Bravo step, logged.")
+    pid = stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    (root / "pending" / "skills" / f"{pid}.json").unlink()
+    run_review(plugin, monkeypatch, ["Approve"], "daily")
+    closed(daily, "Skill review: 1 decided, 1 closed elsewhere")
+
+
+@pytest.mark.parametrize("kind", ["skill", "memory"])
+def test_a_gateway_that_looks_while_an_answer_is_applied(plugin, hermes, monkeypatch, daily, kind):
+    root, _ = hermes
+    stage = {"skill": stage_skill, "memory": stage_memory}[kind]
+    stage(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    module, name = (plugin.actions, "apply_decision") if kind == "skill" else (plugin.memory, "decide")
+    apply = getattr(module, name)
+
+    def slow(*args, **kw):
+        done = apply(*args, **kw)
+        tick(plugin, root, 9, 9)  # the record is gone, the decision is not written yet
+        return done
+    monkeypatch.setattr(module, name, slow)
+    run_review(plugin, monkeypatch, ["Reject"], "daily")
+    assert len(items(daily)) == 2
+    closed(daily, "Skill review: all decided", level="success")
+
+
+def test_a_failed_approval_closed_elsewhere_is_not_called_decided(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = fail_approval(plugin, monkeypatch, root, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    (root / "pending" / "skills" / f"{pid}.json").unlink()
+    tick(plugin, root, 9, 9)
+    closed(daily, "Skill review: 1 closed elsewhere")
+
+
+def test_a_review_of_problems_alone_has_no_decisions(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    plugin._tell_owner(root, "Publish problem: plant-care")
+    tick(plugin, root, 9, 8)
+    out, _ = run_review(plugin, monkeypatch, [], "daily")
+    assert "Nothing is left to decide in this review." in out and "plant-care" in out
+
+
 def test_conflicts_offer_use_n(plugin, hermes, monkeypatch, daily):
     root, _ = hermes
     skill = live_skill(root)
@@ -333,7 +455,8 @@ def test_send_back_opens_a_revision(plugin, hermes, monkeypatch, daily):
     tick(plugin, root, 9, 8)
     out, _ = run_review(plugin, monkeypatch, ["Send back"], "daily")
     assert "sent back for revision" in out and saved(root)["proposals"][f"default:{pid}"]["revision"]["card"]
-    assert items(daily)[-1][2]["level"] == "success"
+    closed(daily, "Skill review: 1 sent back", "1 sent back for revision")
+    assert "Every decision" not in out
 
 
 def test_the_button_opens_the_review_in_the_digest_profile(plugin, hermes, monkeypatch, daily):
@@ -378,3 +501,19 @@ def test_schema_covers_every_setting(plugin):
     assert {k: schema[k]["default"] for k in plugin.DEFAULTS} == plugin.DEFAULTS
     assert validate_config_schema("advanced-skill-review", schema, {k: s["default"] for k, s in schema.items()}) == []
     assert validate_config_schema("advanced-skill-review", schema, {"inbox": True, "kanban_card": False}) == []
+
+
+@pytest.mark.parametrize("value, allowed", [
+    (111, {"111"}), ("111", {"111"}), ("111, 222", {"111", "222"}), (["111", 222], {"111", "222"}),
+    ([], set()), ("", set()), ("*", set()), (["111", "*"], set())])
+def test_every_form_of_owner_ids_is_valid_and_exact(plugin, value, allowed):
+    from hermes_cli.plugins_manifest import validate_config_schema
+    from hermes_yaml import safe_load
+    manifest = safe_load((Path(__file__).resolve().parents[1] / "plugin.yaml").read_text(encoding="utf-8"))
+    assert validate_config_schema("advanced-skill-review", manifest["config_schema"], {"owner_ids": value}) == []
+    plugin.ctx.settings["owner_ids"] = value
+    chat = type("Source", (), {"platform": "telegram"})
+    for user in ("111", "222", "11", "333", None):
+        source = chat()
+        source.user_id = user
+        assert plugin._owner_may_review(source) == (user in allowed)
