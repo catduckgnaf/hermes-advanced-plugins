@@ -34,6 +34,13 @@ WAIT_KEY_PREFIX = "kanban:wait:"   # Advanced Kanban's wait notice key, one per 
 FIX_PLUGINS = {"skill-review": "advanced-skill-review", "cron": "advanced-cron", "kanban": "advanced-kanban"}
 MAX_ACTIONS = 4
 ACTION_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+# ``fix`` (the default) runs in the plugin; ``chat`` opens a new chat and submits the slash command the plugin's
+# ``inbox_chat`` seam gives at click time. The command is never stored on the notice.
+ACTION_KINDS = ("fix", "chat")
+COMMAND_RE = re.compile(r"^/[A-Za-z0-9][A-Za-z0-9_-]{0,63}(?: [^\x00-\x1f\x7f]{1,400})?\Z")
+PROFILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
+MAX_TEXT = 2000
+MAX_JSON = 16000   # a JSON object or list cut short could not be shown formatted, so it may be longer
 ARG_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,31}$")
 
 SCHEMA = """
@@ -48,9 +55,9 @@ LATER_COLUMNS = {"actions": "TEXT", "note": "TEXT"}
 
 
 def clean_actions(raw: Any, section: str) -> Optional[str]:
-    """Fix actions for one notice, as stored JSON text (None without any). Each is ``{id, label, args}``: an id
-    the source plugin knows, a button label, and flat arguments (short strings, numbers, booleans). Never a
-    command: the plugin behind the section decides what an id does and checks the arguments again. Raises
+    """Actions for one notice, as stored JSON text (None without any). Each is ``{id, label, args}``: an id
+    the source plugin knows, a button label, and flat arguments (short strings, numbers, booleans), plus
+    ``kind: "chat"`` for one that opens a chat (see ``ACTION_KINDS``). Never a command: the plugin behind the section decides what an id does and checks the arguments again. Raises
     ValueError for anything else, or for actions on a section no plugin stands behind."""
     if raw in (None, "", []):
         return None
@@ -82,7 +89,10 @@ def clean_actions(raw: Any, section: str) -> Optional[str]:
             if not ARG_KEY_RE.match(str(k)) or isinstance(v, (dict, list)) or v is None \
                     or (isinstance(v, str) and len(v) > 200):
                 raise ValueError("fix action args are short names with a string, number or boolean value")
-        out.append({"id": a["id"], "label": label, "args": args})
+        kind = a.get("kind") or "fix"
+        if kind not in ACTION_KINDS:
+            raise ValueError(f"an action kind is one of {', '.join(ACTION_KINDS)}")
+        out.append({"id": a["id"], "label": label, "args": args, **({"kind": kind} if kind != "fix" else {})})
     return json.dumps(out, separators=(",", ":"))
 
 
@@ -111,6 +121,22 @@ def profile_home() -> Path:
         return Path(get_hermes_home()).expanduser()
     except Exception:
         return Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes").expanduser()
+
+
+def active_profile() -> str:
+    """The active profile's name (``default`` for the root home)."""
+    home = profile_home()
+    return home.name if home.parent.name == "profiles" else "default"
+
+
+def is_json(text: Any) -> bool:
+    """Whether a text is one whole JSON object or list."""
+    if not isinstance(text, str) or text.lstrip()[:1] not in ("{", "["):
+        return False
+    try:
+        return isinstance(json.loads(text), (dict, list))
+    except (ValueError, RecursionError):
+        return False
 
 
 def plugin_settings() -> dict:
@@ -160,7 +186,9 @@ def clean(ev: dict) -> dict:
     if not KEY_RE.match(key):
         raise ValueError("a notice key is letters, digits and ._:/@- (max 120)")
     out: dict[str, Any] = {"key": key, "ts": float(ev.get("ts") or time.time())}
-    for field, limit in (("title", 120), ("text", 2000), ("profile", 64), ("source", 16), ("task", 64),
+    raw = str(ev.get("text") or "").strip()
+    text_limit = MAX_JSON if MAX_TEXT < len(raw) <= MAX_JSON and is_json(raw) else MAX_TEXT
+    for field, limit in (("title", 120), ("text", text_limit), ("profile", 64), ("source", 16), ("task", 64),
                          ("board", 64)):
         out[field] = str(ev.get(field) or "").strip()[:limit] or None
     if not out["text"] and not out["title"]:

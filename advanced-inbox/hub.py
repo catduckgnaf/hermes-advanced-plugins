@@ -3,7 +3,9 @@
 Everything the page does goes through here: ``items`` (what to show, by section, with counts), ``act`` (one
 item: answer, snooze, revise, clear, read, unread, or run one of a notice's fix actions) and ``bulk`` (mark a
 section read, clear its read notices). A fix runs in the plugin behind the notice's section, through its
-``inbox_fix`` seam, never here and never as a command.
+``inbox_fix`` seam, never here and never as a command. A chat action asks the same plugin for its slash command
+(``inbox_chat``) at click time. Work on it builds a prompt from the stored notice (``work.py``) and keeps one
+background run per notice and count (``runs.py``); the page starts it through the gateway's session API.
 Questions are answered only through Advanced Clarify's seam (``inbox_questions`` / ``inbox_answer`` /
 ``inbox_mark``), which is the same code as a Telegram tap; without Clarify the Inbox shows notices only.
 """
@@ -17,7 +19,8 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from . import core
+from . import core, ledger, work
+from . import runs as runbook
 
 log = logging.getLogger("advanced-inbox")
 CLARIFY = "advanced-clarify"
@@ -96,8 +99,7 @@ class _PluginSettings:
 
     def __init__(self, name: str):
         self.name = name
-        home = core.profile_home()
-        self.profile_name = home.name if home.parent.name == "profiles" else "default"
+        self.profile_name = core.active_profile()
 
     def get_config(self, key: str, default: Any = None) -> Any:
         try:
@@ -117,7 +119,7 @@ def _alias(prefix: str, directory: Path) -> str:
 
 
 def find_fixer(name: str) -> Optional[Any]:
-    """The plugin ``name`` with an Inbox fix seam (``INBOX_FIX`` and ``inbox_fix``), under the same rule as
+    """The plugin ``name`` with an Inbox seam (``INBOX_FIX`` with ``inbox_fix``, ``inbox_chat`` or both), under the same rule as
     Clarify: only when it is enabled in the active profile and installed in its ``plugins/``. The live module
     when this process registered it, else a copy loaded from the package and bound to its settings with
     ``inbox_bind``. None when it is not installed, not enabled or has no seam."""
@@ -153,7 +155,8 @@ def find_fixer(name: str) -> Optional[Any]:
                 sys.modules.pop(alias, None)
                 log.warning("could not load %s for an Inbox fix: %s", name, exc)
                 return None
-    return mod if getattr(mod, "INBOX_FIX", None) and callable(getattr(mod, "inbox_fix", None)) else None
+    seam = any(callable(getattr(mod, name, None)) for name in ("inbox_fix", "inbox_chat"))
+    return mod if getattr(mod, "INBOX_FIX", None) and seam else None
 
 
 def _clarify_dirs() -> list[Path]:
@@ -290,8 +293,10 @@ class Hub:
 
     def __init__(self, store_path: Optional[Path] = None, clarify: Optional[Callable[[], Any]] = None,
                  broadcast: Optional[Callable[[], None]] = None, show_wait_released: Optional[bool] = None,
-                 fixer: Optional[Callable[[str], Any]] = None):
+                 fixer: Optional[Callable[[str], Any]] = None, read_admission: Optional[Callable] = None):
         self.store_path = store_path
+        self.runs = runbook.Runs(Path(store_path) / "runs.db" if store_path else None)
+        self.read_admission = read_admission  # Hermes' own store (``ledger``) unless a test passes one
         self.clarify = (clarify or find_clarify)()
         self.fixer = fixer or find_fixer  # plugin name -> its seam module, looked up only when a fix runs
         self.broadcast = broadcast or _broadcast
@@ -308,13 +313,16 @@ class Hub:
 
     def _notice(self, row: dict) -> dict:
         return {"key": row["key"], "type": "notice", "section": row["section"], "level": row["level"],
-                "state": "notice", "count": row["count"], "title": row["title"] or row["text"] or row["key"],
+                "state": "notice", "count": row["count"],
+                "title": row["title"] or (f"{core.SECTIONS.get(row['section'], 'Inbox')} notice"
+                                          if core.is_json(row["text"]) else row["text"]) or row["key"],
                 "text": row["text"] if row["text"] != row["title"] else "", "profile": row["profile"] or "",
                 "source": row["source"] or "", "task": row["task"] or "", "board": row["board"] or "",
                 "first_seen": row["first_seen"], "last_seen": row["last_seen"], "needs_you": False,
                 "read": row["read_at"] is not None, "cleared": row["cleared_at"] is not None,
-                # The page gets an action's id and label only; its arguments stay in the store.
-                "actions": [{"id": a.get("id"), "label": a.get("label")} for a in core.load_actions(row.get("actions"))
+                # The page gets an action's id, label and kind only; its arguments stay in the store.
+                "actions": [{"id": a.get("id"), "label": a.get("label"),
+                             **({"kind": "chat"} if a.get("kind") == "chat" else {})} for a in core.load_actions(row.get("actions"))
                             if isinstance(a, dict)],
                 "note": row.get("note") or ""}
 
@@ -349,10 +357,12 @@ class Hub:
         so the sidebar count and pop-ups mean the same thing whatever the page shows."""
         level = level if level in core.LEVELS else None
         everything = view == "all"
+        runs = self._current_runs()
         with core.Store(self.store_path) as st:
             if seen:
                 st.touch()
-            notices = [self._notice(r) for r in self._shown(st.notices(cleared=everything))]
+            notices = [{**self._notice(r), **self._run_of(r, runs)}
+                       for r in self._shown(st.notices(cleared=everything))]
             waiting_notices = notices if not everything else [self._notice(r) for r in self._shown(st.notices())]
             hidden = 0 if self.show_wait_released else sum(core.is_wait_released(r) for r in st.notices())
         q = self._questions(everything)
@@ -384,7 +394,9 @@ class Hub:
                 "unread": sum(c["unread"] for c in sections.values()),
                 "needs_you": sum(c["needs_you"] for c in sections.values()),
                 "tasks": sorted({i["task"] for i in waiting_q if i.get("task") and i.get("needs_you")}),
-                "hidden_wait_released": hidden,
+                "hidden_wait_released": hidden, "active_profile": core.active_profile(),
+                # Every unfinished run, whatever the list shows, so the page can follow it (also after a reload).
+                "active_runs": [runbook.public(r) for r in runs if r["state"] in runbook.ACTIVE],
                 "clarify": self.clarify is not None, "spooled": q.get("spooled", 0),
                 "delivering": q.get("delivering", False), "telegram": q.get("telegram", True)}
 
@@ -425,6 +437,8 @@ class Hub:
                       if isinstance(a, dict) and a.get("id") == action_id), None)
         if row["cleared_at"] is not None or found is None:
             return {"ok": False, "message": "That fix is no longer offered."}
+        if found.get("kind") == "chat":
+            return {"ok": False, "message": "That action opens a chat; use its button in Hermes Desktop."}
         plugin = core.FIX_PLUGINS.get(row["section"])
         mod = self.fixer(plugin) if plugin else None
         if mod is None:
@@ -447,6 +461,137 @@ class Hub:
             st.fixed(row["key"], f"{found['label']} failed: {message}", "error", keep_actions=True)
         self.broadcast()
         return {"ok": ok, "message": message, "item": self._notice(st.get(row["key"]))}
+
+    def chat_action(self, key: str, action_id: str, count: Optional[int] = None) -> dict:
+        """What a ``chat`` action opens: ``{ok, profile, command}``. The command comes from the plugin behind the
+        notice's section, asked now through ``inbox_chat(key, action_id, args)``; anything stored on the notice or sent
+        by the client is only an id and arguments for it. The profile is the plugin's answer, else the notice's, else
+        the active one. The notice does not change. Never raises."""
+        with core.Store(self.store_path) as st:
+            row, why = self._workable(st, key, count)
+        if row is None:
+            return {"ok": False, "message": why}
+        found = next((a for a in core.load_actions(row.get("actions"))
+                      if isinstance(a, dict) and a.get("id") == action_id and a.get("kind") == "chat"), None)
+        if found is None:
+            return {"ok": False, "message": "That action is no longer offered."}
+        plugin = core.FIX_PLUGINS.get(row["section"])
+        mod = self.fixer(plugin) if plugin else None
+        if not callable(getattr(mod, "inbox_chat", None)):
+            return {"ok": False, "message": f"{plugin or 'The plugin'} is not enabled in this profile, or its version "
+                                            "has no chat for this."}
+        try:
+            res = mod.inbox_chat(row["key"], action_id, dict(found.get("args") or {}))
+        except Exception as exc:
+            log.warning("chat action %s on %s failed: %s", action_id, row["key"], exc)
+            return {"ok": False, "message": runbook.clean_detail(f"{type(exc).__name__}: {exc}")}
+        if not isinstance(res, dict) or not res.get("ok"):
+            said = res.get("message") if isinstance(res, dict) else ""
+            return {"ok": False, "message": runbook.clean_detail(said) or f"{plugin} has nothing to open."}
+        command, profile = res.get("command"), res.get("profile") or row["profile"] or core.active_profile()
+        if not isinstance(command, str) or not core.COMMAND_RE.match(command) or not core.PROFILE_RE.match(str(profile)):
+            log.warning("chat action %s on %s: %s gave no usable command", action_id, row["key"], plugin)
+            return {"ok": False, "message": f"{plugin} did not give a slash command to run."}
+        return {"ok": True, "profile": profile, "command": command}
+
+    # ------------------------------------------------------------------ Work on it
+
+    @staticmethod
+    def _workable(st: "core.Store", key: Any, count: Any) -> tuple[Optional[dict], str]:
+        """The stored notice the page is looking at, or why it cannot be acted on."""
+        row = st.get(str(key or ""))
+        if row is None:
+            return None, "That notice is no longer here."
+        if row["cleared_at"] is not None:
+            return None, "That notice was already cleared."
+        if count is not None and count != row["count"]:
+            return None, "That notice was posted again since. Look at it again first."
+        return row, ""
+
+    def _current_runs(self) -> list[dict]:
+        """The last run per notice and count. A run that went quiet (the app was closed while it worked) is settled
+        from Hermes' own record first, so it is not closed as silent when it really finished."""
+        for run in self.runs.quiet():
+            end = ledger.verified_end(run, read=self.read_admission)
+            if end:
+                self.runs.report(run["id"], *end, receipt=True)
+        return self.runs.current()
+
+    @staticmethod
+    def _run_of(row: dict, runs: list[dict]) -> dict:
+        """``run``: this count's run. ``earlier_run``: one still working on an earlier count of the same notice."""
+        mine = [r for r in runs if r["notice"] == row["key"] and r["since"] == row["first_seen"]]
+        now = next((r for r in mine if r["count"] == row["count"]), None)
+        before = [r for r in mine if r["count"] != row["count"] and r["state"] in runbook.ACTIVE]
+        return {"run": runbook.public(now), "earlier_run": runbook.public(before[-1]) if before else None}
+
+    def work_prompt(self, key: str, count: int, profile: str, instructions: str = "") -> dict:
+        """The prompt for Open in new chat, as a draft the owner edits and sends. Nothing is recorded or sent."""
+        if not core.PROFILE_RE.match(str(profile or "")):
+            return {"ok": False, "message": "Choose a profile."}
+        with core.Store(self.store_path) as st:
+            row, why = self._workable(st, key, count)
+        if row is None:
+            return {"ok": False, "message": why}
+        return {"ok": True, "profile": profile, "prompt": work.build_prompt(row, instructions)}
+
+    def run_start(self, key: str, count: int, profile: Optional[str] = None, instructions: str = "",
+                  retry: bool = False) -> dict:
+        """Open this notice's background run. ``started`` is true only for a new run: that caller sends the returned
+        plan. An active run, or one already finished for this count, answers with that run and nothing to send. A
+        failed or cancelled run starts again only with ``retry``; without a profile it repeats the last attempt."""
+        if (profile or not retry) and not core.PROFILE_RE.match(str(profile or "")):
+            return {"ok": False, "message": "Choose a profile."}
+        with core.Store(self.store_path) as st:
+            row, why = self._workable(st, key, count)
+        if row is None:
+            return {"ok": False, "message": why}
+        self._current_runs()
+        said = str(instructions or "").strip()[:work.MAX_INSTRUCTIONS]
+        how, run = self.runs.start(row["key"], row["count"], row["first_seen"], profile or None,
+                                   said, retry=retry is True)
+        if how == "error" or not run:
+            return {"ok": False, "message": "The run record could not be written, so nothing was started."}
+        if how != "started":
+            note = {"active": "Already working on this notice.",
+                    "done": "A run already finished for this notice. Open its result, or open a new chat.",
+                    "retry": "That run did not finish. Use Retry to start it again."}[how]
+            return {"ok": how != "retry", "started": False, "run": runbook.public(run), "message": note}
+        self.broadcast()
+        message = f"Working on it in the background as {run['profile']}."
+        if profile and (run["profile"], run["instructions"]) != (profile, said):
+            message += " The gateway may still hold the last request, so it was repeated unchanged."
+        return {"ok": True, "started": True, "run": runbook.public(run), "message": message,
+                "plan": {"title": work.session_title(row), "prompt": work.build_prompt(row, run["instructions"])}}
+
+    def run_report(self, run_id: str, state: Optional[str] = None, detail: Optional[str] = None,
+                   session_id: Optional[str] = None, admission_id: Optional[str] = None, sending: bool = False) -> dict:
+        """The page says how a run is going. An admitted run ends only when Hermes' own store shows its admission
+        ended, and then as the store says, whatever the page reported; until then the run stays open. The notice
+        itself never changes: a finished run is not a fixed problem."""
+        before = self.runs.get(run_id)
+        if not before:
+            return {"ok": False, "message": "Unknown run."}
+        end = None
+        if state in runbook.TERMINAL and before["state"] in runbook.ACTIVE:
+            end = ledger.verified_end(before, session_id, admission_id, read=self.read_admission)
+        if end:
+            state, detail = end
+        row = self.runs.report(run_id, state, detail, session_id, admission_id, sending=sending, receipt=end is not None)
+        if not row:
+            return {"ok": False, "message": "The run record could not be written."}
+        if (row["state"], row["detail"]) != (before["state"], before["detail"]):
+            self.broadcast()  # not on every poll: only when what a window shows changed
+        return {"ok": True, "run": runbook.public(row)}
+
+    def run_cancel(self, run_id: str) -> dict:
+        """Cancel a run. One that never reached the gateway is cancelled here; one that did stays as it is until the
+        gateway says how it ended, and the page asks the gateway to interrupt it."""
+        row = self.runs.cancel(run_id)
+        if not row:
+            return {"ok": False, "message": "Unknown run."}
+        self.broadcast()
+        return {"ok": True, "run": runbook.public(row)}
 
     def bulk(self, action: str, section: Optional[str] = None) -> dict:
         """``read``: mark everything waiting in ``section`` (or everywhere) read, questions included.
