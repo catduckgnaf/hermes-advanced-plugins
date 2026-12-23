@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0
+
+- **Work on it.** Every notice that is not cleared can be handed to an agent. A small form takes optional instructions and a profile (the notice's own by default). **Run in background** starts a detached session in that profile: no chat opens, and the notice shows Working, Finished, Failed or Cancelled, with Cancel, Retry and Open result. **Open in new chat** puts the same request in a new chat as a draft to edit and send. This starts agent runs, which use the profile's model.
+- One run per notice and repeat count: a double click, a second window or a reload never starts a second one, and a repeat of the notice allows a new run. Finished means the run ended, not that the problem is fixed, so the notice is never cleared for you. A gateway without durable admission is refused before anything is recorded, and the form offers the new chat instead.
+- The backend builds the request from the stored notice. The page sends only the notice's key and count, the profile and your instructions. Notice text goes in quoted, as untrusted data.
+- **Chat actions** for source plugins: an action with `kind: "chat"` opens a new chat and submits a slash command that the plugin's new `inbox_chat` seam gives at click time. The command is never stored on the notice or taken from the page.
+- A notice whose text is one JSON object or list is shown as labeled lines, with **Show raw text**. Such a text is kept whole up to 16,000 characters; other text is still cut at 2,000.
+- New file `runs.db` beside `inbox.db`, and new routes `POST /work-prompt`, `/run-start`, `/run-report`, `/run-cancel` and `/chat-action`.
+
 ## 0.1.7
 
 - Switching profiles no longer reuses another installation’s fix or Clarify helper. Fallback imports, including their submodules, are scoped to the profile and resolved installation path. Fix handlers receive the active profile name.
