@@ -5,7 +5,8 @@ notice under a fixed key. ``/skill-review daily`` walks that snapshot with choic
 for the next one. Failure and publish notices are held in the shared state until an item carrying them was written.
 
 The snapshot lives in ``state["daily"]``: ``date`` (last day handled), ``day``/``profile``/``skills``/``memory``/
-``news`` (the current item), ``open`` (its notice still asks for something), ``dirty`` (its count changed),
+``news`` (the current item), ``groups`` (its decisions, each as the keys it covers, by kind), ``answered`` (memory
+keys the owner decided), ``open`` (its notice still asks for something), ``dirty`` (its count changed),
 ``held`` (notices for the next item), ``posting`` (one writer at a time) and ``on_at``/``covers_all`` (the mode, for
 the other profiles' gateways). Deciding goes through the same functions as ``/skill-review``; no model is involved.
 """
@@ -90,6 +91,10 @@ class Waiting:
     moved: int = 0        # decisions of the snapshot such a proposal joined
     new_failed: int = 0   # approvals that failed after the snapshot
     retrying: int = 0     # failed approvals of the item being applied again right now
+    decided: int = 0      # decisions of the snapshot the owner approved or rejected
+    sent_back: int = 0    # ... that went back to their author for a revision
+    retired: int = 0      # ... the scan closed: already applied, or the same as another proposal
+    elsewhere: int = 0    # ... that left without this plugin: /skills, /memory or a removed record
 
     @property
     def total(self) -> int:
@@ -109,28 +114,73 @@ def _all(root: Path, state: dict, now: float) -> tuple[list, list, list, list]:
     return ready, held, mem, failed
 
 
-def _split(groups: list, keys: set, out: Waiting) -> list:
-    """The snapshot's decisions among *groups*. One that a later, different proposal joined is a new decision:
-    approving it as it was is refused anyway, so it moves to the next item with the newcomer."""
-    today = []
+def _units(d: dict, kind: str) -> list[set]:
+    """The snapshot's decisions of one kind, each as the keys it covers. An item posted by 1.7.0 has only keys."""
+    saved = (d.get("groups") or {}).get(kind)
+    return [set(u) for u in saved] if saved is not None else [{k} for k in d.get(kind) or []]
+
+
+def _split(groups: list, units: list[set], out: Waiting) -> tuple[list, list[set]]:
+    """``(the snapshot's decisions among *groups*, those that are gone)``. One that a later, different proposal
+    joined is a new decision: approving it as it was is refused anyway, so it moves to the next item with the
+    newcomer."""
+    today, moved, keys = [], set(), set().union(*units)
     for g in groups:
         mine = [r for r in g.members if r["_key"] in keys]
         known = {store.payload_hash(r) for r in mine}
         newer = [r for r in g.members if r["_key"] not in keys and store.payload_hash(r) not in known]
         out.late += len(newer)
         if mine and newer:
-            out.moved += 1
+            moved |= {r["_key"] for r in mine}
         elif mine:
             today.append(g)
-    return today
+    left = {r["_key"] for g in today for r in g.members}
+    out.moved += sum(1 for u in units if u & moved and not u & left)
+    return today, [u for u in units if not u & (moved | left)]
+
+
+def _fate(ents: dict, unit: set, failed: bool = False) -> str:
+    """How a skill decision left the snapshot: the ``Waiting`` field that counts it. ``failed``: it was listed as a
+    failed approval, so the approval already on record is not an answer to it."""
+    def one(e: dict) -> str:
+        made = e.get("decision") or {}
+        by = e.get("deciding") or made.get("by")
+        if failed and not e.get("deciding") and e.get("apply_failure") and made.get("action") == "approve":
+            return "elsewhere"
+        if by in ("owner", "auto"):
+            return "decided" if by == "owner" else "retired"
+        if e.get("revision") and (by or not e.get("resolved")):  # still with its author, or replaced by the revision
+            return "sent_back"
+        return "decided" if by else "elsewhere"  # superseded, no revision: part of a change the owner approved
+    fates = {one(ents.get(k) or {}) for k in unit}
+    return next(f for f in ("decided", "sent_back", "elsewhere", "retired") if f in fates)
+
+
+def decide_memory(root: Path, group: consolidate.Group, choice: str) -> tuple[bool, str]:
+    """Apply the owner's answer and note it for the item: memory proposals have no record of their own. Noted first,
+    so a gateway that looks while it is being applied does not take it for a withdrawn one."""
+    def note(made: bool) -> None:
+        with store.locked_state(root) as state:
+            d = state.get("daily") or {}
+            mine = {r["_key"] for r in group.members} & set(d.get("memory") or [])
+            if mine:
+                d["answered"] = sorted(set(d.get("answered") or []) - mine | (mine if made else set()))
+    ok = False
+    note(True)
+    try:
+        ok, out = _sr()._decide_memory(root, group, choice)
+        return ok, out
+    finally:
+        if not ok:
+            note(False)
 
 
 def current(root: Path, state: dict, now: float) -> Waiting:
     """What is left of the current item, and what arrived after it."""
     d, out = state.get("daily") or {}, Waiting()
     ready, held, mem, failed = _all(root, state, now)
-    out.skills = _split(ready + held, set(d.get("skills") or []), out)
-    out.memory = _split(mem, set(d.get("memory") or []), out)
+    out.skills, gone = _split(ready + held, _units(d, "skills"), out)
+    out.memory, gone_memory = _split(mem, _units(d, "memory"), out)
     waiting = {g.leader["_key"] for g in held}
     out.busy = {g.leader["_key"] for g in out.skills if g.leader["_key"] in waiting}
     for rec in failed:
@@ -138,6 +188,12 @@ def current(root: Path, state: dict, now: float) -> Waiting:
             out.failed.append(rec)
         else:
             out.new_failed += 1
+    listed = {r["_key"] for r in out.failed}
+    fates = [_fate(state["proposals"], u) for u in gone]
+    fates += [_fate(state["proposals"], u, failed=True) for u in _units(d, "failed") if not u & listed]
+    fates += ["decided" if u & set(d.get("answered") or []) else "elsewhere" for u in gone_memory]
+    for fate in fates:
+        setattr(out, fate, getattr(out, fate) + 1)
     out.retrying = sum(1 for e in state["proposals"].values()
                        if d.get("day") and e.get("retrying") == d["day"] and not e.get("resolved")
                        and not e.get("apply_failure") and now - (e.get("applying") or 0) < _sr().APPLYING_TTL)
@@ -193,6 +249,25 @@ def _render(head: str, sections: list[tuple[str, list[str]]]) -> str:
     return head
 
 
+def _finished(w: Waiting) -> tuple[str, str, str]:
+    """``(title, sentence, level)`` once nothing is left: what became of the decisions, never more than was done."""
+    if not (w.moved or w.sent_back or w.retired or w.elsewhere):
+        if not w.decided:  # an item that only reported problems
+            return "nothing left to decide", "Nothing is left to decide in this review.", "info"
+        return "all decided", "Every decision of this review is made.", "success"
+    parts = [(w.decided, "decided", f"{w.decided} decided"),
+             (w.moved, "moved to the next review", f"{_count(w.moved, 'decision')} moved to the next daily review "
+                                                   f"because a later proposal changes the same target"),
+             (w.sent_back, "sent back", f"{w.sent_back} sent back for revision"),
+             (w.retired, "closed automatically", f"{w.retired} closed automatically, already applied or the same as "
+                                                 f"another proposal"),
+             (w.elsewhere, "closed elsewhere", f"{w.elsewhere} approved, rejected or withdrawn outside this review")]
+    title = ", ".join(f"{n} {short}" for n, short, _ in parts if n)
+    head = ("Nothing is left to decide in this review" if w.decided
+            else "You approved or rejected nothing in this review")
+    return title, f"{head}: {'; '.join(long for n, _, long in parts if n)}.", "info"
+
+
 def _notice(root: Path, state: dict, w: Waiting, news: list[dict], *, again: bool) -> dict:
     """``{title, text, level, actions}`` for the item as it stands."""
     problems = [n["text"] for n in news if n["level"] in PROBLEMS]
@@ -206,11 +281,12 @@ def _notice(root: Path, state: dict, w: Waiting, news: list[dict], *, again: boo
         head = f"{'Still waiting' if again else 'Waiting'} for you: {listed}."
         level = "warning" if w.failed or problems else "info"
     elif again:
-        title, head, level = "Skill review: all decided", "Every decision of this review is made.", "success"
+        title, head, level = _finished(w)
+        title = f"Skill review: {title}"
     else:
         title = f"Skill review: {_count(len(problems), 'problem')}"
         head, level = "No decision is waiting for you.", "warning"
-    if again and w.moved:
+    if again and w.total and w.moved:
         head += (f" {_count(w.moved, 'decision')} moved to the next daily review: a later proposal changes the same "
                  f"target.")
     text = _render(head, [("Problems since the last review", problems),
@@ -284,8 +360,12 @@ def _open(root: Path, now: float) -> None:
             return
         d.update(date=day, day=day, profile=sr._caller_profile(), news=news, open=bool(w.total),
                  skills=[r["_key"] for g in w.skills for r in g.members],
-                 memory=[r["_key"] for g in w.memory for r in g.members])
+                 memory=[r["_key"] for g in w.memory for r in g.members],
+                 groups={"skills": [[r["_key"] for r in g.members] for g in w.skills],
+                         "memory": [[r["_key"] for r in g.members] for g in w.memory],
+                         "failed": [[r["_key"]] for r in w.failed]})
         d.pop("dirty", None)
+        d.pop("answered", None)
         d["held"] = (d.get("held") or [])[len(news):]
         for rec in w.failed:
             fail = (state["proposals"].get(rec["_key"]) or {}).get("apply_failure")
@@ -339,7 +419,7 @@ def _ask_group(root: Path, g: consolidate.Group, fresh: dict, head: str) -> tupl
         return pick, sr._request_revision(root, g.leader, sr.SEND_BACK if advice else sr.SEND_BACK_BRIEF)
     if skill:
         return pick, sr._answer_group(root, g, pick)
-    ok, out = sr._decide_memory(root, g, pick)
+    ok, out = decide_memory(root, g, pick)
     store.log_event(root, key=f"memory:{g.leader['_key']}", decision=pick, ok=ok, output=out[:500])
     said = {"approve": "approved", "reject": "rejected"}.get(pick, f"kept #{pick[4:]}, the rest rejected")
     return pick, f"{ids}: {said}." if ok else f"{ids}: {' '.join(out.split())[:300]} It stays pending."
@@ -398,7 +478,7 @@ def _summary(w: Waiting, d: dict, left: str) -> str:
     if w.late:
         lines.append(f"{_count(w.late, 'proposal')} staged or explained after this review opened: next "
                      f"daily review.")
-    if w.moved:
+    if w.moved and w.total:  # with nothing left, the first line says it
         lines.append(f"{_count(w.moved, 'decision')} moved there too, because one of those changes the same target.")
     if w.new_failed:
         lines.append(f"{_count(w.new_failed, 'approval')} failed since: next daily review, or /skill-review retry <id>.")
@@ -420,7 +500,7 @@ def review(root: Path) -> str:
         return f"The daily review belongs to profile {d.get('profile')}. Open it there."
     if not w.total:
         settle(root, time.time())
-        return _summary(w, d, "Nothing is left to decide in this review.")
+        return _summary(w, d, _finished(w)[1])
     try:
         from hermes_cli.plugin_choices import asker_bound
         can_ask = asker_bound()
@@ -456,7 +536,7 @@ def review(root: Path) -> str:
             state["daily"]["dirty"] = True
     settle(root, time.time())
     left = (f"{_count(w.total, 'decision')} still waiting. Review all, or {COMMAND}, continues." if w.total
-            else "Every decision of this review is made.")
+            else _finished(w)[1])
     return "\n".join(report) + "\n\n" + _summary(w, d, left)
 
 

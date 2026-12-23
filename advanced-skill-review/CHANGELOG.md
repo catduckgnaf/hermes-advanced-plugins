@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.1
+
+- **The daily Inbox item no longer says "all decided" for decisions you did not make.** When a later proposal moved the last decision to the next review, the notice and `/skill-review daily` reported every decision as made. They now say what happened, with counts: decided, moved to the next review, sent back for revision, closed automatically, or closed elsewhere. "All decided" with the success level appears only when you decided them all. Items with decisions left are unchanged.
+- `owner_ids` set to one id or a comma separated string no longer logs "should be list" on every settings read. All three forms still work, and who may review is unchanged.
+
 ## 1.7.0
 
 - **One Inbox item a day.** New setting `inbox_mode`. `each`, the default, is unchanged: one Advanced Inbox question per proposal. With `daily` nothing is asked during the day. At `digest_hour` the `digest_profile` posts one notice that lists every waiting skill and memory decision, failed approvals and publish problems. The next day updates the same notice.
