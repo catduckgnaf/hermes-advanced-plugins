@@ -1103,7 +1103,7 @@ def _inbox_memory_answer(root: Path, group: consolidate.Group, key: str, picked:
             return
         ent["done"] = picked
     try:
-        ok, out = _decide_memory(root, group, choice)
+        ok, out = daily.decide_memory(root, group, choice)
     except Exception as exc:
         ok, out = False, f"{type(exc).__name__}: {exc}"
     store.log_event(root, key=f"memory:{rec['_key']}", decision=choice, ok=ok, output=out[:500])
@@ -1297,7 +1297,11 @@ def _approve_in_background(root: Path, rec: dict) -> str:
 def _decide(root: Path, rec: dict, action: str, result_note: str = "", *, close_review: bool = True,
             by: str = "owner", locked: bool = False) -> tuple[bool, str]:
     """Every approve or reject goes through here, under the cross-gateway apply lock: applies share the
-    skills repo's worktrees, pushes and syncs. ``by`` is owner, auto (deterministic retire) or supersede."""
+    skills repo's worktrees, pushes and syncs. ``by`` is owner, auto (deterministic retire) or supersede. It is noted
+    as ``deciding`` first: the record can be gone from ``pending/`` well before a slow apply script returns."""
+    with store.locked_state(root) as state:
+        if rec["_key"] in state["proposals"]:
+            state["proposals"][rec["_key"]]["deciding"] = by
     try:
         with nullcontext() if locked else store.apply_lock(root):
             ok, out = actions.apply_decision(root, rec["_profile"], Path(rec["_home"]), action, rec["id"],
@@ -1305,11 +1309,15 @@ def _decide(root: Path, rec: dict, action: str, result_note: str = "", *, close_
     except Exception as exc:
         ok, out = False, f"{type(exc).__name__}: {exc}"
     store.log_event(root, key=rec["_key"], decision=action, by=by, ok=ok, note=result_note[:300], output=out[:500])
+    if not ok:
+        with store.locked_state(root) as state:
+            (state["proposals"].get(rec["_key"]) or {}).pop("deciding", None)
     if ok:
         queued = []
         with store.locked_state(root) as state:
             _record_decision(state, rec, action, by, time.time())
             ent = state["proposals"][rec["_key"]]
+            ent.pop("deciding", None)
             how = "via /skill-review" if by == "owner" else "automatically"
             _close(ent, f"{PAST[action].capitalize()} {how}. {result_note}".strip(), time.time(),
                    close_review=close_review)

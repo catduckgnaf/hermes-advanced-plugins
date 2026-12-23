@@ -47,7 +47,7 @@ With `inbox_mode: daily` the [Advanced Inbox](../advanced-inbox/) (0.2.0 or late
 - **During the day nothing appears.** Failed approvals and publish notices are held. If the Inbox cannot be written, they stay queued.
 - **At `digest_hour`** one notice lists the waiting skill and memory decisions, failed approvals, and publish problems since the last one. The next day updates the same notice. With nothing waiting and nothing failed there is no notice; news of published changes waits for the next one.
 - **Review all** opens a new chat in the `digest_profile` and runs `/skill-review daily`. It asks skills first, then memory, then failed approvals (Retry or Reject). Each answer is applied as you give it, with the same checks as `/skill-review`.
-- **Stop whenever you like.** What you did not decide stays pending, the notice says how many are left, and Review all continues. When all are decided the notice turns to success. A retry that fails again stays in the same review, so the notice waits for retries still being applied.
+- **Stop whenever you like.** What you did not decide stays pending, the notice says how many are left, and Review all continues. When you decided them all, the notice says "all decided" and turns to success. If some left the review another way (moved to the next one, sent back for revision, closed automatically because the live skill already has the change, or approved, rejected or withdrawn outside this review), it gives each count instead and stays informational. A retry that fails again stays in the same review, so the notice waits for retries still being applied.
 - **Later proposals wait for the next day**, and the summary counts them. If one changes the same skill or memory entry as a waiting decision, that decision moves to the next day with it.
 - **Switching to `daily`** withdraws the questions already open. An answer you already gave is applied first.
 
@@ -106,7 +106,7 @@ All optional, under `plugins.entries.advanced-skill-review.settings` in the gate
 | `board` | `default` | Kanban board for digest, review and revision cards |
 | `card_assignee` | empty | assignee for the digest card (blocked cards never run) |
 | `apply_script` | empty | optional approve/reject script, relative to the root home; used only if the file exists. Empty uses Hermes' own handler |
-| `owner_ids` | empty | Telegram user ids allowed to run `/skill-review` from a chat; empty or `*` refuses every chat. The local CLI, TUI and Desktop are always allowed. |
+| `owner_ids` | empty | Telegram user ids allowed to run `/skill-review` from a chat: one id, a comma separated string or a list; empty or `*` refuses every chat. The local CLI, TUI and Desktop are always allowed. |
 | `publish` | `auto` | `auto` = publish approved managed-copy changes when `<root>/state/skills-sync.json` and a git `publish_repo` exist; `off` = never |
 | `publish_repo` | `skills-repo` | the skills checkout, relative to the root home or absolute |
 | `publish_github` | empty | `owner/name` for `gh`; empty = taken from the checkout's `origin` remote |

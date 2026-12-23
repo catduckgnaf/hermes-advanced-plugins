@@ -1,7 +1,7 @@
 name: advanced-skill-review
 label: Advanced Skill Review
 kind: standalone
-version: 1.7.0
+version: 1.7.1
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-skill-review
 image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/main/advanced-skill-review/assets/catalog-banner.png
@@ -74,9 +74,8 @@ config_schema:
     description: 'Chat id or telegram:<chat>[:<thread>]. Empty uses the single owner of the digest profile, else its home channel.'
     default: ""
   owner_ids:
-    type: list
     label: Owner Telegram ids
-    description: 'User ids allowed to run /skill-review from a chat. Empty refuses every chat; the local CLI, TUI and Desktop are always allowed.'
+    description: 'User ids allowed to run /skill-review from a chat: one id, a comma separated string or a list. Empty refuses every chat; the local CLI, TUI and Desktop are always allowed.'
     default: []
   kanban_card:
     label: Digest card
