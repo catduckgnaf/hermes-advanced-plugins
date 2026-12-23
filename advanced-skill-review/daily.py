@@ -1,0 +1,461 @@
+"""``inbox_mode: daily``: one Advanced Inbox item a day for every waiting decision, and the review it opens.
+
+At ``digest_hour`` the gateway of ``digest_profile`` takes a snapshot of the waiting decisions and posts it as one
+notice under a fixed key. ``/skill-review daily`` walks that snapshot with choice cards; what is staged later waits
+for the next one. Failure and publish notices are held in the shared state until an item carrying them was written.
+
+The snapshot lives in ``state["daily"]``: ``date`` (last day handled), ``day``/``profile``/``skills``/``memory``/
+``news`` (the current item), ``open`` (its notice still asks for something), ``dirty`` (its count changed),
+``held`` (notices for the next item), ``posting`` (one writer at a time) and ``on_at``/``covers_all`` (the mode, for
+the other profiles' gateways). Deciding goes through the same functions as ``/skill-review``; no model is involved.
+"""
+from __future__ import annotations
+
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Optional
+
+from . import asker, consolidate, freshness, memory, store
+
+KEY = "skill-review:daily"
+ACTIONS = [{"id": "review", "label": "Review all", "kind": "chat", "args": {}}]
+COMMAND = "/skill-review daily"
+POSTING_TTL = 180  # a claim older than this belongs to a process that died while posting
+MODE_TTL = 2 * 86400  # other profiles follow the digest profile's mode only while its gateway keeps confirming it
+TEXT_LIMIT = 1900  # Advanced Inbox cuts a notice at 2000
+PROBLEMS = ("warning", "error")
+
+
+def _sr() -> Any:
+    """The plugin package itself (this module is loaded by it)."""
+    return sys.modules[__package__]
+
+
+def _count(n: int, what: str) -> str:
+    return f"{n} {what}{'' if n == 1 else 's'}"
+
+
+# --------------------------------------------------------------------------- mode and held notices
+
+def _is_digest_profile() -> bool:
+    sr = _sr()
+    return sr._caller_profile() == str(sr._setting("digest_profile") or "default")
+
+
+def _wanted() -> bool:
+    """This profile's own settings ask for the daily item (``inbox: off`` turns every Inbox use off)."""
+    sr = _sr()
+    return (str(sr._setting("inbox_mode")).strip().lower() == "daily"
+            and str(sr._setting("inbox")).strip().lower() not in sr.INBOX_OFF)
+
+
+def on(root: Path) -> bool:
+    """Daily mode applies here: the digest profile's setting decides, for itself and, with ``all_profiles``, for
+    every profile its item covers. Takes the state lock."""
+    if _is_digest_profile():
+        return _wanted()
+    with store.locked_state(root) as state:
+        d = state.get("daily") or {}
+    return bool(d.get("covers_all")) and time.time() - (d.get("on_at") or 0) < MODE_TTL
+
+
+def hold(root: Path, text: str, level: str) -> None:
+    """Keep a failure or publish notice for the next item."""
+    with store.locked_state(root) as state:
+        state.setdefault("daily", {}).setdefault("held", []).append(
+            {"text": text[:1000], "level": level, "at": int(time.time())})
+
+
+def release(root: Path) -> None:
+    """Back in ``each`` mode: whatever was still held goes out the usual way."""
+    with store.locked_state(root) as state:
+        held = (state.get("daily") or {}).pop("held", [])
+    for n in held:
+        if _sr()._notice(root, n["text"], level=n["level"]):
+            with store.locked_state(root) as state:
+                state.setdefault("notices", []).append(n["text"][:300])
+
+
+# --------------------------------------------------------------------------- what is waiting
+
+@dataclass
+class Waiting:
+    skills: list = field(default_factory=list)   # consolidate.Group
+    memory: list = field(default_factory=list)
+    failed: list = field(default_factory=list)   # pending records whose approval failed
+    busy: set = field(default_factory=set)       # leaders that cannot be asked right now
+    late: int = 0         # proposals staged after the snapshot
+    moved: int = 0        # decisions of the snapshot such a proposal joined
+    new_failed: int = 0   # approvals that failed after the snapshot
+
+    @property
+    def total(self) -> int:
+        return len(self.skills) + len(self.memory) + len(self.failed)
+
+
+def _all(root: Path, state: dict, now: float) -> tuple[list, list, list, list]:
+    """``(ready skills, held skills, memory, failed)`` right now, for this profile's scope."""
+    sr = _sr()
+    recs = sr._proposals(root)
+    ready, held = sr._decisions(root, state, recs, now)
+    pending = memory.pending(root, profile=sr._caller_profile(), all_profiles=bool(sr._setting("all_profiles")))
+    mem = consolidate.groups(consolidate.MEMORY, pending, sr._publish_repo())
+    ents = state["proposals"]
+    failed = [r for r in recs if (ents.get(r["_key"]) or {}).get("apply_failure")
+              and not ents[r["_key"]].get("resolved")]
+    return ready, held, mem, failed
+
+
+def _split(groups: list, keys: set, out: Waiting) -> list:
+    """The snapshot's decisions among *groups*. One that a later, different proposal joined is a new decision:
+    approving it as it was is refused anyway, so it moves to the next item with the newcomer."""
+    today = []
+    for g in groups:
+        mine = [r for r in g.members if r["_key"] in keys]
+        known = {store.payload_hash(r) for r in mine}
+        newer = [r for r in g.members if r["_key"] not in keys and store.payload_hash(r) not in known]
+        out.late += len(newer)
+        if mine and newer:
+            out.moved += 1
+        elif mine:
+            today.append(g)
+    return today
+
+
+def current(root: Path, state: dict, now: float) -> Waiting:
+    """What is left of the current item, and what arrived after it."""
+    d, out = state.get("daily") or {}, Waiting()
+    ready, held, mem, failed = _all(root, state, now)
+    out.skills = _split(ready + held, set(d.get("skills") or []), out)
+    out.memory = _split(mem, set(d.get("memory") or []), out)
+    waiting = {g.leader["_key"] for g in held}
+    out.busy = {g.leader["_key"] for g in out.skills if g.leader["_key"] in waiting}
+    for rec in failed:
+        if d.get("day") and state["proposals"][rec["_key"]]["apply_failure"].get("item") == d["day"]:
+            out.failed.append(rec)
+        else:
+            out.new_failed += 1
+    return out
+
+
+# --------------------------------------------------------------------------- the notice
+
+def _skill_line(root: Path, state: dict, g: consolidate.Group) -> str:
+    rec = g.leader
+    author, review = store.explanation_parts(store.load_explanation(root, rec["_key"]))
+    note = ""
+    if g.conflict:
+        note = f"{len(g.distinct)} changes that conflict. "
+    elif g.combined:
+        note = f"{len(g.distinct)} changes together. "
+    if ((state["proposals"].get(rec["_key"]) or {}).get("fresh") or {}).get("status") == freshness.STALE:
+        note += "No longer applies to the live skill. "
+    what = author.get("changes") or review.get("changes") or rec.get("summary") or "(no summary)"
+    return f"{store.skill_names(rec)} ({rec['_profile']}): {note}{what}"
+
+
+def _memory_line(g: consolidate.Group) -> str:
+    title, text = memory.describe_group(g)
+    if g.combined:
+        return title + (": they conflict" if g.conflict else "")
+    return f"{title}: {text.split(chr(10) * 2, 1)[-1]}"
+
+
+def _failed_line(state: dict, rec: dict) -> str:
+    reason = (state["proposals"][rec["_key"]].get("apply_failure") or {}).get("reason")
+    return f"{store.skill_names(rec)} ({rec['_profile']}): {reason or 'no reason recorded'}"
+
+
+def _render(head: str, sections: list[tuple[str, list[str]]]) -> str:
+    """One line per item within the Inbox's text limit: shorter lines first, then fewer of them, counted."""
+    sections = [(title, lines) for title, lines in sections if lines]
+
+    def text(width: int, most: int) -> str:
+        blocks = [head]
+        for title, lines in sections:
+            shown = [f"- {store._brief(line, width)}" for line in lines[:most]]
+            if len(lines) > most:
+                shown.append(f"- and {len(lines) - most} more")
+            blocks.append("\n".join([f"{title}:"] + shown))
+        return "\n\n".join(blocks)
+
+    longest = max([len(lines) for _, lines in sections] or [0])
+    for width, most in [(w, longest) for w in (180, 120, 80, 56)] + [(56, n) for n in range(longest - 1, -1, -1)]:
+        out = text(width, most)
+        if len(out) <= TEXT_LIMIT:
+            return out
+    return head
+
+
+def _notice(root: Path, state: dict, w: Waiting, news: list[dict], *, again: bool) -> dict:
+    """``{title, text, level, actions}`` for the item as it stands."""
+    problems = [n["text"] for n in news if n["level"] in PROBLEMS]
+    done = [n["text"] for n in news if n["level"] not in PROBLEMS]
+    parts = [_count(len(w.skills), "skill decision"), _count(len(w.memory), "memory decision")]
+    if w.failed:
+        parts.append(_count(len(w.failed), "failed approval"))
+    listed = ", ".join(parts[:-1]) + f" and {parts[-1]}"
+    if w.total:
+        title = f"Skill review: {w.total} left to decide" if again else f"Skill review: {w.total} to decide"
+        head = f"{'Still waiting' if again else 'Waiting'} for you: {listed}."
+        level = "warning" if w.failed or problems else "info"
+    elif again:
+        title, head, level = "Skill review: all decided", "Every decision of this review is made.", "success"
+    else:
+        title = f"Skill review: {_count(len(problems), 'problem')}"
+        head, level = "No decision is waiting for you.", "warning"
+    if again and w.moved:
+        head += (f" {_count(w.moved, 'decision')} moved to the next daily review: a later proposal changes the same "
+                 f"target.")
+    text = _render(head, [("Problems since the last review", problems),
+                          ("Approvals that failed", [_failed_line(state, r) for r in w.failed]),
+                          ("Skills", [_skill_line(root, state, g) for g in w.skills]),
+                          ("Memory", [_memory_line(g) for g in w.memory]),
+                          ("Done since the last review", done)])
+    return {"title": title, "text": text, "level": level, "actions": ACTIONS if w.total else None}
+
+
+def _post(root: Path, notice: dict) -> bool:
+    """Write the one notice. False when the Inbox does not have it (not installed, not writable)."""
+    try:
+        return asker.notify(root, notice["title"], notice["text"], level=notice["level"], key=KEY, route="inbox",
+                            actions=notice["actions"]) == ""
+    except Exception as exc:
+        _sr().log.warning("daily inbox item failed: %s", exc)
+        return False
+
+
+def _claim(d: dict) -> bool:
+    """One process posts at a time. Call under the state lock."""
+    if time.time() - (d.get("posting") or 0) < POSTING_TTL:
+        return False
+    d["posting"] = int(time.time())
+    return True
+
+
+def run(root: Path, now: float) -> None:
+    """The digest profile's part of an Inbox pass: record the mode, post the item once a day, and update its
+    notice when its decisions are made."""
+    if not _is_digest_profile():
+        return
+    wanted = _wanted()
+    with store.locked_state(root) as state:
+        d = state.setdefault("daily", {})
+        if wanted:
+            d.update(on_at=int(time.time()), covers_all=bool(_sr()._setting("all_profiles")))
+        else:
+            d.pop("on_at", None)
+            d.pop("covers_all", None)
+        held = bool(d.get("held"))
+    if wanted:
+        _open(root, now)
+    elif held:
+        release(root)
+    settle(root, now)
+
+
+def _open(root: Path, now: float) -> None:
+    sr = _sr()
+    local = sr._local(now)
+    day = local.strftime("%Y-%m-%d")
+    with store.locked_state(root) as state:
+        d = state["daily"]
+        if d.get("date") == day or local.hour < min(max(sr._int("digest_hour"), 0), 23):
+            return
+        ready, _, mem, failed = _all(root, state, now)
+        w, news = Waiting(skills=ready, memory=mem, failed=failed), list(d.get("held") or [])
+        if not w.total and not any(n["level"] in PROBLEMS for n in news):
+            d["date"] = day  # nothing to say today; published changes stay queued for the next item
+            return
+        if not _claim(d):
+            return
+        notice = _notice(root, state, w, news, again=False)
+    posted = _post(root, notice)
+    with store.locked_state(root) as state:
+        d = state["daily"]
+        d.pop("posting", None)
+        if not posted:  # nothing was told: the same content, plus anything new, goes out on a later pass
+            return
+        d.update(date=day, day=day, profile=sr._caller_profile(), news=news, open=bool(w.total),
+                 skills=[r["_key"] for g in w.skills for r in g.members],
+                 memory=[r["_key"] for g in w.memory for r in g.members])
+        d.pop("dirty", None)
+        d["held"] = (d.get("held") or [])[len(news):]
+        for rec in w.failed:
+            fail = (state["proposals"].get(rec["_key"]) or {}).get("apply_failure")
+            if fail:
+                fail["item"] = day
+    store.log_event(root, daily=day, skills=len(w.skills), memory=len(w.memory), failed=len(w.failed), news=len(news))
+
+
+def settle(root: Path, now: float) -> None:
+    """Update the open notice once its decisions are made, or after a review left some."""
+    with store.locked_state(root) as state:
+        d = state.get("daily") or {}
+        if not d.get("open") or d.get("profile") != _sr()._caller_profile():
+            return
+        w = current(root, state, now)
+        if (w.total and not d.get("dirty")) or not _claim(d):
+            return
+        notice = _notice(root, state, w, d.get("news") or [], again=True)
+    posted = _post(root, notice)
+    with store.locked_state(root) as state:
+        d = state["daily"]
+        d.pop("posting", None)
+        if posted:
+            d["open"] = bool(w.total)
+            d.pop("dirty", None)
+
+
+# --------------------------------------------------------------------------- /skill-review daily
+
+def _ask_group(root: Path, g: consolidate.Group, fresh: dict, head: str) -> tuple[Optional[str], str]:
+    """``(pick, report line)`` for one skill or memory decision."""
+    sr, ids = _sr(), ", ".join(g.ids)
+    skill = g.kind == consolidate.SKILL
+    if skill:
+        question, choices = sr._question(root, g, fresh)
+        choices = choices[:-1] + [{"value": "send_back", "label": sr.SEND_BACK}] + choices[-1:]
+    else:
+        title, text = memory.describe_group(g)
+        question, choices = f"{title}\n\n{text}", sr._group_choices(g)
+    pick = sr._ctx.ask_choice(f"{head}\n\n{question}", choices)
+    if pick is None:
+        return None, ""
+    if pick == "skip":
+        return pick, f"{ids}: skipped."
+    if pick == "send_back":
+        why = sr._changed(root, g)
+        if why:
+            return pick, f"{ids}: not sent back, {why}."
+        advice = store.recorded_review(store.load_explanation(root, g.leader["_key"])).get("recommendation")
+        return pick, sr._request_revision(root, g.leader, sr.SEND_BACK if advice else sr.SEND_BACK_BRIEF)
+    if skill:
+        return pick, sr._answer_group(root, g, pick)
+    ok, out = sr._decide_memory(root, g, pick)
+    store.log_event(root, key=f"memory:{g.leader['_key']}", decision=pick, ok=ok, output=out[:500])
+    said = {"approve": "approved", "reject": "rejected"}.get(pick, f"kept #{pick[4:]}, the rest rejected")
+    return pick, f"{ids}: {said}." if ok else f"{ids}: {' '.join(out.split())[:300]} It stays pending."
+
+
+def _ask_failed(root: Path, rec: dict, head: str) -> tuple[Optional[str], str]:
+    """Retry or reject one approval that failed. An edited proposal is not what was approved: no Retry."""
+    sr, pid = _sr(), rec["id"]
+    with store.locked_state(root) as state:
+        fail = dict((state["proposals"].get(rec["_key"]) or {}).get("apply_failure") or {})
+    same = fail.get("content_hash") == store.content_hash(rec)
+    question = (f"{head}\n\nApproval failed: {store.skill_names(rec)} ({rec['_profile']}), id {pid}\n"
+                f"{store._brief(fail.get('reason') or 'no reason recorded', 600)}"
+                + ("" if same else "\nThe proposal was edited after you approved it, so it cannot be retried."))
+    choices = ([{"value": "retry", "label": "Retry"}] if same else []) + [
+        {"value": "reject", "label": "Reject"}, {"value": "skip", "label": "Skip for now"}]
+    pick = sr._ctx.ask_choice(question, choices)
+    if pick is None:
+        return None, ""
+    if pick == "skip":
+        return pick, f"{pid}: skipped."
+    now = store.find(root, rec["_key"], profile=rec["_profile"])
+    if now is None or store.content_hash(now) != store.content_hash(rec):
+        return pick, f"{pid}: not applied, it changed after it was shown."
+    if pick == "retry":
+        return pick, sr._approve_in_background(root, now)
+    ok, out = sr._decide(root, now, "reject")
+    if ok and not fail.get("held"):  # it has an Inbox notice of its own from `each` mode: close that too
+        sr._notice(root, f"Rejected: {store.skill_names(now)} ({now['_profile']}, {pid}).", level="success",
+                   key=sr._failed_key(now), direct=True)
+    return pick, f"{pid}: rejected." if ok else f"{pid}: reject failed: {out[:300]}"
+
+
+def _next(w: Waiting, seen: set) -> tuple[str, Any]:
+    for kind, items in (("group", w.skills), ("group", w.memory)):
+        for g in items:
+            if g.leader["_key"] not in w.busy and not any((g.kind, r["_key"]) in seen for r in g.members):
+                return kind, g
+    return "failed", next((r for r in w.failed if ("failed", r["_key"]) not in seen), None)
+
+
+def _look(root: Path) -> tuple[Waiting, dict, dict]:
+    with store.locked_state(root) as state:
+        fresh = {k: e.get("fresh") for k, e in state["proposals"].items()}
+        return current(root, state, time.time()), fresh, dict(state.get("daily") or {})
+
+
+def _summary(w: Waiting, d: dict, left: str) -> str:
+    lines = [left]
+    if w.busy:
+        lines.append(f"{_count(len(w.busy), 'decision')} could not be asked yet: another change to the same skill is "
+                     f"being applied or explained.")
+    if w.late:
+        lines.append(f"{_count(w.late, 'proposal')} staged or explained after this review opened: next "
+                     f"daily review.")
+    if w.moved:
+        lines.append(f"{_count(w.moved, 'decision')} moved there too, because one of those changes the same target.")
+    if w.new_failed:
+        lines.append(f"{_count(w.new_failed, 'approval')} failed since: next daily review, or /skill-review retry <id>.")
+    news = [n["text"] for n in d.get("news") or [] if n["level"] in PROBLEMS]
+    if news:
+        lines.append("Problems reported with this review:\n" + "\n".join(f"- {t}" for t in news))
+    return "\n".join(lines)
+
+
+def review(root: Path) -> str:
+    """Walk what is left of the current item: skills, memory, then failed approvals. Every answer is applied as it is
+    given and the list is read again before each question, so stopping keeps the rest and reopening continues."""
+    sr = _sr()
+    w, fresh, d = _look(root)
+    if not d.get("day"):
+        return ("No daily review has been posted yet (setting inbox_mode: daily). /skill-review shows everything that "
+                "is waiting now.")
+    if d.get("profile") != sr._caller_profile():
+        return f"The daily review belongs to profile {d.get('profile')}. Open it there."
+    if not w.total:
+        settle(root, time.time())
+        return _summary(w, d, "Nothing is left to decide in this review.")
+    try:
+        from hermes_cli.plugin_choices import asker_bound
+        can_ask = asker_bound()
+    except Exception:
+        can_ask = False
+    if not can_ask:
+        return _summary(w, d, f"{_count(w.total, 'decision')} waiting. Run {COMMAND} in an interactive chat to decide.")
+    total, n, seen, report = w.total, 0, set(), []
+    while True:
+        kind, item = _next(w, seen)
+        if item is None:
+            break
+        n += 1
+        head = f"Decision {n} of {max(n, total)}"
+        try:
+            if kind == "failed":
+                seen.add(("failed", item["_key"]))
+                pick, said = _ask_failed(root, item, head)
+            else:
+                seen.update((item.kind, r["_key"]) for r in item.members)
+                pick, said = _ask_group(root, item, fresh, head)
+        except Exception as exc:  # one decision that breaks must not end the review or lose the others
+            sr.log.warning("daily review of %s failed: %s", item, exc)
+            pick, said = "error", f"Failed, still pending: {type(exc).__name__}: {exc}"
+        if pick is None:
+            report.append("No answer; stopped.")
+            break
+        report.append(said)
+        w, fresh, d = _look(root)
+    w, _, d = _look(root)
+    with store.locked_state(root) as state:
+        if state["daily"].get("open"):
+            state["daily"]["dirty"] = True
+    settle(root, time.time())
+    left = (f"{_count(w.total, 'decision')} still waiting. Review all, or {COMMAND}, continues." if w.total
+            else "Every decision of this review is made.")
+    return "\n".join(report) + "\n\n" + _summary(w, d, left)
+
+
+def chat(notice_key: str, action_id: str) -> dict:
+    """What Advanced Inbox opens for the notice's button."""
+    if notice_key != KEY or action_id != ACTIONS[0]["id"]:
+        return {"ok": False, "message": "This notice has no review to open."}
+    with store.locked_state(store.root_home()) as state:
+        profile = (state.get("daily") or {}).get("profile")
+    return {"ok": True, "command": COMMAND, "profile": str(profile or _sr()._setting("digest_profile") or "default")}

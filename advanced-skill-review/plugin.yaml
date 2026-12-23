@@ -1,7 +1,7 @@
 name: advanced-skill-review
 label: Advanced Skill Review
 kind: standalone
-version: 1.6.3
+version: 1.7.0
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-skill-review
 image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/main/advanced-skill-review/assets/catalog-banner.png
@@ -22,3 +22,160 @@ hooks:
 provides_hooks:
   - transform_tool_result
   - on_kanban_dispatch_tick
+config_schema:
+  inbox_mode:
+    type: string
+    label: Advanced Inbox items
+    description: 'each asks one question per proposal as it is staged. daily posts one item at the digest hour whose Review all button walks every waiting decision, and holds failure and publish notices for it.'
+    choices: [each, daily]
+    default: each
+  digest_hour:
+    type: integer
+    label: Daily hour
+    description: 'Hour (0-23, America/New_York) of the daily digest and of the daily Inbox item.'
+    default: 8
+  digest_profile:
+    type: string
+    label: Digest profile
+    description: 'Only this profile''s gateway sends the digest and posts the daily Inbox item.'
+    default: default
+  digest_max_items:
+    type: integer
+    label: Proposals listed in the digest
+    description: 'The rest are counted.'
+    default: 15
+  all_profiles:
+    type: boolean
+    label: Every profile
+    description: 'Scan, list and decide proposals of every profile, not only the active one.'
+    default: false
+  inbox:
+    label: Ask in the Advanced Inbox
+    description: 'auto while a Desktop window reads the Inbox; on always; off never, which also turns the daily item off.'
+    choices: [auto, "on", "off"]
+    default: auto
+  notices:
+    label: Failure and publish notices
+    description: 'auto is the Inbox while it is read, else the next digest; or inbox, telegram (the digest) or both.'
+    choices: [auto, inbox, telegram, both]
+    default: auto
+  telegram:
+    type: boolean
+    label: Telegram
+    description: 'Off sends nothing to Telegram from this plugin.'
+    default: true
+  telegram_message:
+    type: boolean
+    label: Telegram digest
+    description: 'Send the daily digest on Telegram.'
+    default: true
+  telegram_target:
+    label: Telegram target
+    description: 'Chat id or telegram:<chat>[:<thread>]. Empty uses the single owner of the digest profile, else its home channel.'
+    default: ""
+  owner_ids:
+    type: list
+    label: Owner Telegram ids
+    description: 'User ids allowed to run /skill-review from a chat. Empty refuses every chat; the local CLI, TUI and Desktop are always allowed.'
+    default: []
+  kanban_card:
+    label: Digest card
+    description: 'One blocked Kanban card per digest. auto skips it while the Advanced Inbox is read.'
+    choices: [auto, "true", "false"]
+    default: auto
+  card_assignee:
+    type: string
+    label: Digest card assignee
+    description: 'Blocked cards never run.'
+    default: ""
+  board:
+    type: string
+    label: Kanban board
+    description: 'Board for digest, review and revision cards.'
+    default: default
+  scan_interval_seconds:
+    type: integer
+    label: Seconds between scans
+    description: 'Minimum time between two scans in one gateway.'
+    default: 60
+  retire_applied:
+    type: boolean
+    label: Retire applied proposals
+    description: 'Close a proposal the live skill already contains.'
+    default: true
+  review_first:
+    type: string
+    label: Reviewer profile
+    description: 'A profile that explains each proposal in a daily batch first (a model run). Empty is off.'
+    default: ""
+  review_wait_hours:
+    type: integer
+    label: Hours to wait for the reviewer
+    description: 'List a proposal anyway after this long.'
+    default: 24
+  explain_wait_minutes:
+    type: integer
+    label: Minutes to wait for the author
+    description: 'With a reviewer, wait this long for the author''s explanation before the batch.'
+    default: 10
+  revise_stale:
+    type: boolean
+    label: Send stale proposals back
+    description: 'Send a proposal that no longer applies back to its profile (a model run) instead of only showing it.'
+    default: false
+  max_revision_rounds:
+    type: integer
+    label: Automatic revisions per skill per week
+    description: 'Used when stale proposals are sent back.'
+    default: 2
+  batch_open_hour:
+    type: integer
+    label: Batch hour
+    description: 'Review and revision batches open at this hour (America/New_York). -1 opens them at once.'
+    default: 3
+  max_batches_per_day:
+    type: integer
+    label: Batches per profile per day
+    description: 'New batch cards per title in 24 hours. 0 is no cap.'
+    default: 1
+  apply_script:
+    type: string
+    label: Approve and reject script
+    description: 'Relative to the root home; used only if the file exists. Empty uses Hermes'' own handler.'
+    default: ""
+  publish:
+    label: Publish approved changes
+    description: 'auto opens a PR for approved managed-copy changes when the host has a skills checkout; off never.'
+    choices: [auto, "off"]
+    default: auto
+  publish_repo:
+    type: string
+    label: Skills checkout
+    description: 'Relative to the root home, or absolute.'
+    default: skills-repo
+  publish_github:
+    type: string
+    label: GitHub repository
+    description: 'owner/name for gh. Empty takes it from the checkout''s origin.'
+    default: ""
+  publish_branch_prefix:
+    type: string
+    label: Branch prefix
+    description: 'Prefix of the PR branches.'
+    default: skill-review/
+  publish_sync_command:
+    type: string
+    label: Sync command
+    description: 'Shell command run after a merge instead of the default sync.'
+    default: ""
+  publish_notify:
+    type: string
+    label: Publish notices
+    description: 'all lists published changes and problems; problems only problems.'
+    choices: [all, problems]
+    default: all
+  publish_pr_wait_hours:
+    type: number
+    label: Hours before an open PR is reported
+    description: 'Reported once.'
+    default: 6

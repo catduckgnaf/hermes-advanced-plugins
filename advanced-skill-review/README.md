@@ -40,6 +40,19 @@ Pending proposals of one profile that change the same skill, or the same memory 
    - **Reject** changes no copy, so nothing is published. A skill that is not a managed copy of the repo stays local.
    - **Safety:** if the skill changed on `main` since the copy was last synced (and not by this plugin's own earlier PR), nothing is pushed: the item is marked a conflict and listed in the digest. A PR closed without merging, or still open after `publish_pr_wait_hours`, is reported the same way. Only one publisher runs at a time across gateways.
 
+## One Inbox item a day
+
+With `inbox_mode: daily` the [Advanced Inbox](../advanced-inbox/) (0.2.0 or later) gets one item a day instead of one question per proposal. Set it in the `digest_profile`, with `all_profiles: true` to cover every profile; the other profiles' gateways then follow it.
+
+- **During the day nothing appears.** Failed approvals and publish notices are held. If the Inbox cannot be written, they stay queued.
+- **At `digest_hour`** one notice lists the waiting skill and memory decisions, failed approvals, and publish problems since the last one. The next day updates the same notice. With nothing waiting and nothing failed there is no notice; news of published changes waits for the next one.
+- **Review all** opens a new chat in the `digest_profile` and runs `/skill-review daily`. It asks skills first, then memory, then failed approvals (Retry or Reject). Each answer is applied as you give it, with the same checks as `/skill-review`.
+- **Stop whenever you like.** What you did not decide stays pending, the notice says how many are left, and Review all continues. When all are decided the notice turns to success.
+- **Later proposals wait for the next day**, and the summary counts them. If one changes the same skill or memory entry as a waiting decision, that decision moves to the next day with it.
+- **Switching to `daily`** withdraws the questions already open. An answer you already gave is applied first.
+
+The Telegram digest and its Kanban card keep their own settings. Set `telegram_message: false` if the Inbox item replaces them.
+
 Review and revision batches are cards with one comment per proposal. New batches wait in Scheduled and open at `batch_open_hour`, and no title opens more than `max_batches_per_day` new batches in 24 hours, so each reviewer or author profile runs at most once a day by default.
 
 **Requires** Hermes Agent 0.23.5 or newer, `skills.write_approval: true`, and a gateway with the Kanban dispatcher running. Telegram must be configured for the Telegram digest. Publishing additionally needs `git` and an authenticated `gh` for the gateway's user, with push access to the skills repo.
@@ -58,6 +71,7 @@ Enable it in every profile whose agents or Kanban workers stage skills and in th
 ## Use
 
 - `/skill-review`: walk all waiting proposals, one question each (Approve, Reject, Skip for now).
+- `/skill-review daily`: with `inbox_mode: daily`, walk what is left of today's Inbox item, memory decisions and failed approvals included.
 - `/skill-review <id>`: just that one (`<id>` or `<profile>:<id>`).
 - `/skill-review list`: read-only list with the author proposal and, when available, a separate reviewer recommendation, checks and options.
 - `/skill-review revise <id> <what to change>`: send it back with your override; the revision brief still includes the reviewer recommendation and options.
@@ -101,15 +115,16 @@ All optional, under `plugins.entries.advanced-skill-review.settings` in the gate
 | `publish_notify` | `all` | `all` = list published changes and problems in the digest; `problems` = only problems |
 | `publish_pr_wait_hours` | `6` | report a PR that is still open after this long (once) |
 | `inbox` | `auto` | Each pending skill and memory proposal as an inbox-only question in the Advanced Inbox (Hermes Desktop; needs Advanced Inbox and Advanced Clarify), answered there with Approve, Reject, Send back to improve (skills) or a typed Revise; never a Telegram message, the digest stays the Telegram prompt. `auto` = while a Desktop window reads the Inbox; `on`; `off`. Memory proposals are offered only here (otherwise decide them with `/memory`). |
-| `notices` | `auto` | Where failure and publish notices go: `auto` = the Inbox while it is read, else the next digest; `inbox`, `telegram` (the digest, as before 1.5.5) or `both` |
+| `inbox_mode` | `each` | `each` = one Inbox question per proposal, as it is staged; `daily` = one Inbox item at `digest_hour` for everything (see One Inbox item a day). `inbox: off` turns both off |
+| `notices` | `auto` | Where failure and publish notices go: `auto` = the Inbox while it is read, else the next digest; `inbox`, `telegram` (the digest, as before 1.5.5) or `both`. With `inbox_mode: daily`, the Inbox part waits for the daily item |
 
 Removed in 1.5.2 (ignored if set): `evaluate_first`, `evaluate_after_hours`, `telegram_via`.
 
 ## Disclosure
 
 - **Reads:** `pending/skills/*.json` in the active profile by default; all profiles only when `all_profiles: true` (never `applied/`); with the Inbox in use, `pending/memory/*.json` of the same profiles; the gateway profile's `config.yaml` (plugin settings) and the digest profile's `config.yaml` (its Telegram owner list), parsed with core's `hermes_yaml`.
-- **Writes** only under `<root home>/plugin-data/advanced-skill-review/`: `explanations/<profile>-<id>.json`, `state.json` (proposals seen, cards, decisions and their content hashes, revision rounds, the last digest, queued digest notices, the publish queue; proposal entries are deleted 30 days after they finish, decision hashes after a year), `state.lock`, `apply.lock`, `publish.lock`, and `log.jsonl`. With publishing on it also creates and removes temporary git worktrees of the skills checkout under the system temp folder. It never edits or deletes pending records, skill files, SOUL.md, MEMORY.md or USER.md itself: an approved memory proposal is written by core's own `/memory approve` path, nothing else.
-- **Runs:** `apply_script` (when it exists) or Hermes' `handle_pending_subcommand("skills", ...)` in-process, and for a memory proposal you answer in the Inbox `handle_pending_subcommand("memory", ...)` with a freshly loaded on-disk memory store under the owning profile's home (what the gateway's `/memory approve` does), and Advanced Clarify's `clarify_spool.py` (`ask --inbox-only`, `answer`, `clear`) and Advanced Inbox's `inbox_spool.py` (`notify`, `inbox-active`) as subprocesses, for your decisions and for the automatic retirements above. With publishing on: `git fetch/worktree/commit/push` on the skills checkout (branches under `publish_branch_prefix` only), `gh pr create` and `gh pr view`, and after a merge the sync commands above. No model calls of its own.
+- **Writes** only under `<root home>/plugin-data/advanced-skill-review/`: `explanations/<profile>-<id>.json`, `state.json` (proposals seen, cards, decisions and their content hashes, revision rounds, the last digest, queued digest notices, the daily Inbox item and the notices held for it, the publish queue; proposal entries are deleted 30 days after they finish, decision hashes after a year), `state.lock`, `apply.lock`, `publish.lock`, and `log.jsonl`. With publishing on it also creates and removes temporary git worktrees of the skills checkout under the system temp folder. It never edits or deletes pending records, skill files, SOUL.md, MEMORY.md or USER.md itself: an approved memory proposal is written by core's own `/memory approve` path, nothing else.
+- **Runs:** `apply_script` (when it exists) or Hermes' `handle_pending_subcommand("skills", ...)` in-process, and for a memory proposal you answer in the Inbox or in `/skill-review daily` `handle_pending_subcommand("memory", ...)` with a freshly loaded on-disk memory store under the owning profile's home (what the gateway's `/memory approve` does), and Advanced Clarify's `clarify_spool.py` (`ask --inbox-only`, `answer`, `clear`) and Advanced Inbox's `inbox_spool.py` (`notify`, `inbox-active`) as subprocesses, for your decisions and for the automatic retirements above. With publishing on: `git fetch/worktree/commit/push` on the skills checkout (branches under `publish_branch_prefix` only), `gh pr create` and `gh pr view`, and after a merge the sync commands above. No model calls of its own.
 - **Kanban:** creates only its own cards (idempotency keys use `advanced-skill-review:...`): one blocked digest card per day, review batches per reviewer profile and revision batches per author profile. It completes its own digest cards; workers complete their batch cards.
 - **Telegram:** one digest a day, sent as the digest profile with `hermes -p <profile> send -t <target> -q -- <text>`. A per-proposal question left by 1.5.1 (through Advanced Clarify) is read once for an answer you already gave, then its buttons are removed. No other network use, no telemetry, no credentials handled.
 - **Private Hermes APIs:** `hermes_cli.kanban_db` / `kanban_db_connect`, `hermes_cli.write_approval_commands.handle_pending_subcommand`, `tools.memory_tool.load_on_disk_store`, `hermes_cli.plugin_choices.asker_bound`, `tools.fuzzy_match.fuzzy_find_and_replace`. `hermes plugins validate` warns about them. Each call is wrapped: if an update breaks one, that one feature fails with a logged warning, and the rest keeps working.
