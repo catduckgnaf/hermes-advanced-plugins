@@ -18,6 +18,7 @@ const out = {}
 const tick = () => new Promise(r => setImmediate(r))
 const settle = async () => { for (let i = 0; i < 30; i++) await tick() }
 let rpc, rest, notes, front, record, conf, polls
+let runs = 0  // ids differ across scenarios: the page follows a run id once
 
 const reset = (over = {}) => {
   rpc = []; rest = []; notes = []; front = []; record = null; polls = 0
@@ -59,7 +60,7 @@ const backend = async (path, opts) => {
   if (path === '/chat-action') return conf.chat
   if (path === '/run-start') {
     if (record && open(record)) return { ok: true, started: false, run: { ...record }, message: 'Already working on this notice.' }
-    record = { id: `r${rest.length}`, state: 'queued', detail: 'Starting.', profile: conf.profile || body.profile || record.profile,
+    record = { id: `r${++runs}`, state: 'queued', detail: 'Starting.', profile: conf.profile || body.profile || record.profile,
       request_id: 'req1', submission_id: 'sub1', session_id: '', admission_id: '', active: true }
     return { ok: true, started: true, run: { ...record }, plan: { title: 'Inbox: Feed Watch', prompt: 'PROMPT' }, message: 'Working on it.' }
   }
@@ -101,6 +102,7 @@ out.double = await Promise.all([1, 2].map(() => __t.startWork(ctx, item(), { pro
 out.doubleSubmits = methods().filter(m => m === 'prompt.submit').length
 out.second = await __t.startWork(ctx, item(), { profile: 'garden' }); out.secondNotes = notes.slice()
 out.secondSubmits = methods().filter(m => m === 'prompt.submit').length
+await settle()  // let the open follow loop reach its timer and park there
 
 // ---- hosts that cannot
 for (const [name, over, prep] of [['noApi', {}, () => { host.requestProfile = undefined }], ['noCap', { caps: ['event-replay-v1'] }],
@@ -141,10 +143,10 @@ out.cancel = [methods(), record.state]
 reset({ fail: { 'prompt.cancel': 'refused' } })
 record = { id: 'c2', state: 'running', sending: true, active: true, profile: 'garden', session_id: 's', admission_id: 'adm-1' }
 await __t.cancelRun(ctx, { ...record })
-out.cancelRefused = [record.state, notes]
+out.cancelRefused = [record.state, notes]; await settle()
 reset(); record = { id: 'old', state: 'failed', profile: 'kitchen' }
 out.retry = await __t.retryWork(ctx, item({ run: { ...record } })); out.retryBody = rest[0]
-out.retryProfile = rpc.find(c => c[0] === 'prompt.submit')[1].profile
+out.retryProfile = rpc.find(c => c[0] === 'prompt.submit')[1].profile; await settle()
 
 // ---- open in new chat
 out.draft = await run({ composerAfter: 2 }, () => __t.draftWork(ctx, item(), { profile: 'kitchen', instructions: 'be brief' }))

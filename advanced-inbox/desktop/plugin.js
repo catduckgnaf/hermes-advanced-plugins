@@ -405,8 +405,9 @@ async function once(item, fn) {
 }
 
 // Run in background. The gateway is checked first, so a host that cannot do it leaves no run behind: `unsupported`
-// tells the form to say why and point at Open in new chat. `retry` starts again after a failed or cancelled run.
-function startWork(ctx, item, { profile, instructions = '', retry = false }) {
+// tells the form to say why and point at Open in new chat. `retry` starts again after a failed or cancelled run;
+// `repeat` does so without naming a profile or instructions.
+function startWork(ctx, item, { profile, instructions = '', retry = false, repeat = false }) {
   return once(item, async () => {
     let route
     try {
@@ -416,7 +417,8 @@ function startWork(ctx, item, { profile, instructions = '', retry = false }) {
     }
     let res
     try {
-      res = await ctx.rest('/run-start', { method: 'POST', body: { key: item.key, count: item.count, profile, instructions, retry } })
+      res = await ctx.rest('/run-start', { method: 'POST', body: { key: item.key, count: item.count,
+        ...(repeat ? { retry: true } : { profile, instructions, retry }) } })
     } catch (err) {
       return { ok: false, why: err?.message || 'The Inbox did not answer, so nothing was started.' }
     }
@@ -426,7 +428,7 @@ function startWork(ctx, item, { profile, instructions = '', retry = false }) {
       host.notify({ kind: 'info', message: res.message })
       return { ok: true, started: false }
     }
-    // A repeated request keeps its first profile (the record says which), and so its route.
+    // A repeated request keeps its last profile (the record says which), and so its route.
     if (res.run.profile !== profile) {
       try {
         route = await backgroundRoute(res.run.profile)
@@ -443,21 +445,7 @@ function startWork(ctx, item, { profile, instructions = '', retry = false }) {
 }
 
 // Retry from the status line repeats the last attempt: its profile and instructions, which the backend kept.
-function retryWork(ctx, item) {
-  return once(item, async () => {
-    try {
-      await backgroundRoute(item.run.profile)
-      const res = await ctx.rest('/run-start', { method: 'POST', body: { key: item.key, count: item.count, retry: true } })
-      refresh()
-      if (!res?.ok || !res.started) return { ok: !!res?.ok, why: res?.message || 'Nothing was started.' }
-      const out = await launch(ctx, await routeFor(res.run.profile), res.run, res.plan)
-      if (out.ok) host.notify({ kind: 'info', message: res.message })
-      return out
-    } catch (err) {
-      return { ok: false, unsupported: err instanceof Unsupported, why: err?.message || 'Nothing was started.' }
-    }
-  })
-}
+const retryWork = (ctx, item) => startWork(ctx, item, { profile: item.run.profile, repeat: true })
 
 // Stop a run. Before it reached the gateway the backend settles it; after, the gateway's own cancel does, and the
 // notice says Cancelled only once the run really ended.
