@@ -209,6 +209,60 @@ def test_review_walks_skills_memory_then_failures_and_resolves(plugin, hermes, m
     assert len(items(daily)) == count
 
 
+def applies(plugin, monkeypatch, ok, out="Failed: the folder is still locked"):
+    monkeypatch.setattr(plugin.actions, "apply_decision", lambda *a, **k: (ok, "Approved" if ok else out))
+
+
+def test_a_retry_that_fails_again_stays_in_the_open_review(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    fail_approval(plugin, monkeypatch, root, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    with monkeypatch.context() as m:
+        applies(plugin, m, False)
+        out, asked = run_review(plugin, m, ["Retry"], "daily")
+    assert len(asked) == 1 and "1 decision still waiting" in out and "failed since" not in out
+    tick(plugin, root, 9, 9)
+    title, text, kw = items(daily)[-1]
+    assert title == "Skill review: 1 left to decide" and "still locked" in text and kw["actions"] == CHAT
+    out, asked = run_review(plugin, monkeypatch, ["Retry"], "daily")
+    assert "still locked" in asked[0][0] and "Every decision of this review is made." in out
+    assert items(daily)[-1][2]["level"] == "success" and pending(root) == []
+
+
+@pytest.mark.parametrize("ok", [False, True])
+def test_the_item_waits_for_a_retry_that_is_still_being_applied(plugin, hermes, monkeypatch, daily, ok):
+    root, _ = hermes
+    fail_approval(plugin, monkeypatch, root, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    started = []
+    monkeypatch.setattr(plugin, "_spawn_apply", started.append)
+    out, _ = run_review(plugin, monkeypatch, ["Retry"], "daily")
+    tick(plugin, root, 9, 8, 10)
+    assert "1 retried approval still being applied" in out and len(items(daily)) == 1
+    with monkeypatch.context() as m:
+        if not ok:
+            applies(plugin, m, False)
+        started[0]()
+    tick(plugin, root, 9, 8, 20)
+    assert [t for t, _, _ in items(daily)[1:]] == ["Skill review: all decided" if ok else "Skill review: 1 left to decide"]
+    assert "retrying" not in str(saved(root)["proposals"])
+
+
+def test_a_retry_that_fails_after_the_count_was_posted_updates_it(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    fail_approval(plugin, monkeypatch, root, root, "tea-timer")
+    stage_skill(monkeypatch, root, "plant-care")
+    tick(plugin, root, 9, 8)
+    started = []
+    monkeypatch.setattr(plugin, "_spawn_apply", started.append)
+    run_review(plugin, monkeypatch, ["Skip", "Retry"], "daily")
+    assert items(daily)[-1][0] == "Skill review: 1 left to decide"
+    applies(plugin, monkeypatch, False)
+    started[0]()
+    tick(plugin, root, 9, 8, 10)
+    assert items(daily)[-1][0] == "Skill review: 2 left to decide"
+
+
 def test_stopping_keeps_the_rest_and_reopening_continues(plugin, hermes, monkeypatch, daily):
     root, _ = hermes
     first, second, third = [stage_skill(monkeypatch, root, n) for n in ("tea-timer", "plant-care", "herb-list")]
