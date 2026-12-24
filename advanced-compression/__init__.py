@@ -45,6 +45,52 @@ def core_shape_problems():
     return problems
 
 
+def _call_gaps(override, core):
+    """Calls that ``core``'s signature allows and ``override`` would reject, as short descriptions."""
+    kinds = inspect.Parameter
+    ours, theirs = (list(inspect.signature(f).parameters.values()) for f in (override, core))
+    by_name = {p.name: p for p in ours if p.kind not in (kinds.VAR_POSITIONAL, kinds.VAR_KEYWORD)}
+    slots = [p for p in ours if p.kind in (kinds.POSITIONAL_ONLY, kinds.POSITIONAL_OR_KEYWORD)]
+    var_args = any(p.kind is kinds.VAR_POSITIONAL for p in ours)
+    var_kwargs = any(p.kind is kinds.VAR_KEYWORD for p in ours)
+    gaps = []
+    for index, param in enumerate(theirs):
+        if param.kind is kinds.VAR_POSITIONAL:
+            ok = var_args
+        elif param.kind is kinds.VAR_KEYWORD:
+            ok = var_kwargs
+        else:
+            mine = by_name.get(param.name)
+            ok = True
+            if param.kind is not kinds.KEYWORD_ONLY:  # by position
+                ok = slots[index].name == param.name if index < len(slots) else var_args
+            if param.kind is not kinds.POSITIONAL_ONLY:  # by keyword
+                ok = ok and (var_kwargs if mine is None else mine.kind is not kinds.POSITIONAL_ONLY)
+            if mine is not None and mine.default is kinds.empty and param.default is not kinds.empty:
+                ok = False  # core may leave it out
+        if not ok:
+            gaps.append(f"does not accept {param.name}")
+    known = {p.name for p in theirs}
+    gaps += [f"requires {name}" for name, p in by_name.items() if name not in known and p.default is kinds.empty]
+    return gaps
+
+
+def override_problems(engine, core):
+    """Methods of ``engine`` that core could call in a way they reject. Core calls these on every turn, so a
+    parameter added there would otherwise raise TypeError in the middle of a chat instead of at startup."""
+    problems = []
+    for name in vars(engine):
+        ours, theirs = getattr(engine, name, None), getattr(core, name, None)
+        if name.startswith("__") or not callable(ours) or not callable(theirs):
+            continue
+        try:
+            gaps = _call_gaps(ours, theirs)
+        except Exception as exc:
+            gaps = [f"signature is unavailable ({type(exc).__name__})"]
+        problems += [f"{engine.__name__}.{name} {gap}" for gap in gaps]
+    return problems
+
+
 def compatibility_problem():
     """Reason the last registration could not activate the engine, or None."""
     return _compatibility_problem
@@ -94,12 +140,16 @@ def register(ctx):
             llm = getattr(ctx, "llm", None)
             if llm is not None:
                 set_plugin_llm(llm)
-            engine = AdvancedCompressor.from_config()
-            ctx.register_context_engine(engine)
+            problems = override_problems(AdvancedCompressor, AdvancedCompressor.__mro__[1])
+            if not problems:
+                ctx.register_context_engine(AdvancedCompressor.from_config())
         except Exception as exc:
             _fallback(f"engine initialization failed ({type(exc).__name__})")
         else:
-            _compatibility_problem = None
+            if problems:
+                _fallback("; ".join(problems))
+            else:
+                _compatibility_problem = None
     # /advanced-compression and its tool come from the general loader (plugins.enabled), like the model slot;
     # registering from the engine loader too would claim the same command twice.
     if callable(register_task):

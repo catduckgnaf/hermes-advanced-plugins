@@ -153,7 +153,7 @@ What this meant for the defaults: `hybrid` is the fastest local option measured,
 - **Writes** `plugins.entries.advanced-compression.settings` in the active profile's `config.yaml`, only when you run `/advanced-compression set` or the agent calls `advanced_compression_config` with `action: set`.
 - No other commands, no background processes, no telemetry.
 - Run it in-process (`plugins.isolation: in_process`, the default). Under `plugins.isolation: host` Hermes loads context engines in the plugin host and hands the agent a generic engine proxy, so core's compressor-only extras (prepare-ahead, the stall fallback route) do not apply.
-- It privately imports and subclasses `agent.context_compressor.ContextCompressor`, overriding the private `_call_summary_llm` and the compaction check. A startup compatibility check guards the required core interface; if incompatible, it warns and falls back to stock compaction. Live application of `compression:` edits uses public properties where available; if those are unavailable, edits apply at the next agent start. CI tests against Hermes 0.23.5 and 1.0.0.
+- It privately imports and subclasses `agent.context_compressor.ContextCompressor`, overriding the private `_call_summary_llm` and the compaction check. A startup compatibility check guards the required core interface and compares the signature of every core method the engine replaces; if incompatible, it warns and falls back to stock compaction. Live application of `compression:` edits uses public properties where available; if those are unavailable, edits apply at the next agent start. CI tests against Hermes 0.23.5, 1.0.0 and 1.1.0.
 
 ## Measure it yourself
 
