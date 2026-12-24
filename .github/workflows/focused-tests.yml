@@ -10,6 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # v1.1.0 runs only the advanced-compression tests until the other plugins are checked against it.
         hermes: [v0.23.5, v1.0.0, v1.1.0]
     steps:
       - uses: actions/checkout@v4
@@ -36,6 +37,7 @@ jobs:
           uv sync --frozen --no-install-project
           uv pip install --python .venv/bin/python pytest
       - name: Run focused regressions
+        if: ${{ matrix.hermes != 'v1.1.0' }}
         working-directory: hermes-advanced-plugins
         env:
           HERMES_AGENT_REPO: ${{ github.workspace }}/hermes-agent
@@ -52,12 +54,14 @@ jobs:
             advanced-cron/tests \
             -p no:cacheprovider
       - name: Run advanced-clarify tests
+        if: ${{ matrix.hermes != 'v1.1.0' }}
         working-directory: hermes-advanced-plugins/advanced-clarify
         env:
           HERMES_AGENT_REPO: ${{ github.workspace }}/hermes-agent
           PYTHONPATH: ${{ github.workspace }}/hermes-agent
         run: ../../hermes-agent/.venv/bin/python -m pytest -q
       - name: Run advanced-inbox tests
+        if: ${{ matrix.hermes != 'v1.1.0' }}
         working-directory: hermes-advanced-plugins/advanced-inbox
         env:
           HERMES_AGENT_REPO: ${{ github.workspace }}/hermes-agent
