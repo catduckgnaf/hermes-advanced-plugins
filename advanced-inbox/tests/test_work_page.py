@@ -213,6 +213,7 @@ const oneClick = async (over, known) => {
 out.oneClick = await oneClick({}, ['default', 'garden', 'kitchen'])
 out.oneClickNone = (await oneClick({ profile: '' }, ['default', 'garden', 'kitchen']))[0][0]
 out.oneClickGone = (await oneClick({ profile: 'removed' }, ['default', 'garden', 'kitchen']))[0][0]
+out.oneClickEmpty = (await oneClick({ profile: 'removed' }, []))[0][0]
 globalThis.__query = ['garden', 'kitchen']
 out.oneClickNoDefault = names(mount(__t.Item, { ctx, item: item({ profile: '' }), act: () => {}, busy: false, active: 'kitchen' })())[0]
 globalThis.__query = ['default', 'garden', 'kitchen']
@@ -348,6 +349,7 @@ def test_every_uncleared_notice_offers_it(page):
 def test_one_click_opens_a_chat_where_the_notice_came_from(page):
     assert page["oneClick"] == [[["newChat", "garden"], ["setDraft", "new", "PROMPT"]], ["/work-prompt"], 0]
     assert page["oneClickNone"] == page["oneClickGone"] == ["newChat", "default"] and page["pickNone"] == "default"
+    assert page["oneClickEmpty"] == ["newChat", "default"]
     assert page["oneClickNoDefault"] == "Open chat in kitchen"
     assert page["oneClickStale"] == [[], ["That notice was posted again since."]]
 

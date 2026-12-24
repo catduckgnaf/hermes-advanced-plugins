@@ -545,8 +545,9 @@ function useProfiles() {
 // Where a notice is worked on unless you pick another profile: the one it came from, else `default`. `active` is only
 // for a connection that has no `default` profile.
 function sourceProfile(item, known, active) {
-  const usable = name => name && (!known.length || known.includes(name))
-  return [item.profile, 'default', active].find(usable) || known[0]
+  if (item.profile && known.includes(item.profile)) return item.profile
+  if (known.includes('default') || !known.length) return 'default'
+  return (active && known.includes(active) ? active : known[0])
 }
 
 function WorkForm({ ctx, item, active, note, close }) {
