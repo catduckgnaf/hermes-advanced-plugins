@@ -546,8 +546,8 @@ function useProfiles() {
 // for a connection that has no `default` profile.
 function sourceProfile(item, known, active) {
   if (item.profile && known.includes(item.profile)) return item.profile
-  if (known.includes('default') || !known.length) return 'default'
-  return (active && known.includes(active) ? active : known[0])
+  if (known.includes('default')) return 'default'
+  return active || known[0] || 'default'
 }
 
 function WorkForm({ ctx, item, active, note, close }) {

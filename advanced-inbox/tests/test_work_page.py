@@ -184,7 +184,7 @@ const text = n => (Array.isArray(n) ? n.map(text).join('') : n && typeof n === '
   ? (typeof n.type === 'function' && n.type === __t.JsonView ? text(n.type(n.props)) : text(n.props?.children)) : n === false || n == null ? '' : String(n))
 reset()
 const acts = []
-const draw = over => mount(__t.Item, { ctx, item: item(over), act: b => acts.push(b), busy: false, active: 'home' })
+const draw = (over, active = 'home') => mount(__t.Item, { ctx, item: item(over), act: b => acts.push(b), busy: false, active })
 globalThis.__query = ['garden']
 const notice = draw()
 out.itemButtons = names(notice()); press(notice(), 'Work on it')
@@ -206,15 +206,15 @@ const cannot = form(); press(cannot(), 'Run in background'); await settle()
 out.formSays = text(all(cannot(), n => n.props?.role === 'status')); out.formStill = names(cannot()); out.closedEarly = out.closed || 0
 press(cannot(), 'Open in new chat'); await settle(); out.formChat = front.map(f => f[0]); out.formClosed = out.closed
 // One click from the notice itself: its own profile, else default, else (no default there) the active one.
-const oneClick = async (over, known) => {
-  reset(); globalThis.__query = known
-  const t = draw(over); press(t(), names(t()).find(n => /^Open chat in /.test(n))); await settle()
-  return [front, rest.map(r => r[0]), rpc.length]
-}
-out.oneClick = await oneClick({}, ['default', 'garden', 'kitchen'])
-out.oneClickNone = (await oneClick({ profile: '' }, ['default', 'garden', 'kitchen']))[0][0]
-out.oneClickGone = (await oneClick({ profile: 'removed' }, ['default', 'garden', 'kitchen']))[0][0]
-out.oneClickEmpty = (await oneClick({ profile: 'removed' }, []))[0][0]
+const oneClick = async (over, known, active = 'home') => {
+   reset(); globalThis.__query = known
+   const t = draw(over, active); press(t(), names(t()).find(n => /^Open chat in /.test(n))); await settle()
+   return [front, rest.map(r => r[0]), rpc.length]
+ }
+ out.oneClick = await oneClick({}, ['default', 'garden', 'kitchen'])
+ out.oneClickNone = (await oneClick({ profile: '' }, ['default', 'garden', 'kitchen']))[0][0]
+ out.oneClickGone = (await oneClick({ profile: 'removed' }, ['default', 'garden', 'kitchen']))[0][0]
+ out.oneClickEmpty = (await oneClick({ profile: 'removed' }, [], 'kitchen'))[0][0]
 globalThis.__query = ['garden', 'kitchen']
 out.oneClickNoDefault = names(mount(__t.Item, { ctx, item: item({ profile: '' }), act: () => {}, busy: false, active: 'kitchen' })())[0]
 globalThis.__ready = false
@@ -354,7 +354,7 @@ def test_every_uncleared_notice_offers_it(page):
 def test_one_click_opens_a_chat_where_the_notice_came_from(page):
     assert page["oneClick"] == [[["newChat", "garden"], ["setDraft", "new", "PROMPT"]], ["/work-prompt"], 0]
     assert page["oneClickNone"] == page["oneClickGone"] == ["newChat", "default"] and page["pickNone"] == "default"
-    assert page["oneClickEmpty"] == ["newChat", "default"]
+    assert page["oneClickEmpty"] == ["newChat", "kitchen"]
     assert page["oneClickNoDefault"] == "Open chat in kitchen" and page["loadingDisabled"] is True
     assert page["oneClickStale"] == [[], ["That notice was posted again since."]]
 
