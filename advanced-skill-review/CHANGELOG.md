@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.2
+
+- **Hermes 1.1.0: a proposal is no longer called stale because of spacing.** The check that a pending change still fits the live skill uses the same matcher as approve. Hermes 1.1.0 moved that matcher, so the check fell back to exact text and marked a change stale when its text was only re-wrapped or re-indented, although approving it would have worked. It finds the matcher in both places now.
+- CI also tests against Hermes 1.1.0.
+
 ## 1.7.1
 
 - **The daily Inbox item no longer says "all decided" for decisions you did not make.** When a later proposal moved the last decision to the next review, the notice and `/skill-review daily` reported every decision as made. They now say what happened, with counts: decided, moved to the next review, sent back for revision, closed automatically, or closed elsewhere. "All decided" with the success level appears only when you decided them all. Items with decisions left are unchanged.
