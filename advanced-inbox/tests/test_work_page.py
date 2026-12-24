@@ -184,7 +184,8 @@ const text = n => (Array.isArray(n) ? n.map(text).join('') : n && typeof n === '
   ? (typeof n.type === 'function' && n.type === __t.JsonView ? text(n.type(n.props)) : text(n.props?.children)) : n === false || n == null ? '' : String(n))
 reset()
 const acts = []
-const draw = over => mount(__t.Item, { ctx, item: item(over), act: b => acts.push(b), busy: false, active: 'home' })
+const draw = (over, active = 'home') => mount(__t.Item, { ctx, item: item(over), act: b => acts.push(b), busy: false, active })
+globalThis.__query = ['garden']
 const notice = draw()
 out.itemButtons = names(notice()); press(notice(), 'Work on it')
 const formNode = all(notice(), n => n.type === __t.WorkForm)[0]
@@ -204,6 +205,28 @@ reset(); host.requestProfile = undefined
 const cannot = form(); press(cannot(), 'Run in background'); await settle()
 out.formSays = text(all(cannot(), n => n.props?.role === 'status')); out.formStill = names(cannot()); out.closedEarly = out.closed || 0
 press(cannot(), 'Open in new chat'); await settle(); out.formChat = front.map(f => f[0]); out.formClosed = out.closed
+// One click from the notice itself: its own profile, else default, else (no default there) the active one.
+const oneClick = async (over, known, active = 'home') => {
+   reset(); globalThis.__query = known
+   const t = draw(over, active); press(t(), names(t()).find(n => /^Open chat in /.test(n))); await settle()
+   return [front, rest.map(r => r[0]), rpc.length]
+ }
+ out.oneClick = await oneClick({}, ['default', 'garden', 'kitchen'])
+ out.oneClickNone = (await oneClick({ profile: '' }, ['default', 'garden', 'kitchen']))[0][0]
+ out.oneClickGone = (await oneClick({ profile: 'removed' }, ['default', 'garden', 'kitchen']))[0][0]
+ out.oneClickEmpty = (await oneClick({ profile: 'removed' }, [], 'kitchen'))[0][0]
+globalThis.__query = ['garden', 'kitchen']
+out.oneClickNoDefault = names(mount(__t.Item, { ctx, item: item({ profile: '' }), act: () => {}, busy: false, active: 'kitchen' })())[0]
+globalThis.__ready = false
+const loading = draw()
+out.loadingDisabled = buttons(loading()).find(b => /^Open chat in /.test(b.props.children)).props.disabled
+globalThis.__ready = true
+globalThis.__query = ['default', 'garden', 'kitchen']
+out.pickNone = picked(form({ profile: '' }, 'kitchen')())
+globalThis.__query = ['garden', 'kitchen']
+reset(); ctx.rest = async () => ({ ok: false, message: 'That notice was posted again since.' })
+const stale = draw(); press(stale(), 'Open chat in garden'); await settle(); out.oneClickStale = [front, notes]
+ctx.rest = backend; reset()
 const disabled = over => buttons(form(over)()).find(b => b.props.children === 'Run in background').props.disabled
 out.runDisabled = [disabled(), disabled({ run: { state: 'running', active: true } }), disabled({ run: { state: 'completed' } }), disabled({ run: { state: 'failed' } })]
 
@@ -231,7 +254,7 @@ def page(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("work")
     names = [n.strip() for n in re.search(r"import\s*\{([^}]*)\}\s*from\s*'@hermes/plugin-sdk'", SRC).group(1).split(",") if n.strip()]
     special = {"atom": "v => { let x = v; return { get: () => x, set: n => { x = n } } }", "host": "{}",
-               "queryClient": "{ invalidateQueries() {} }", "useQuery": "() => ({ data: globalThis.__query })",
+               "queryClient": "{ invalidateQueries() {} }", "useQuery": "() => ({ data: globalThis.__query, isSuccess: globalThis.__ready !== false })",
                "KANBAN_CARD_AREAS": "{ badges: 'b' }"}
     (tmp / "sdk.mjs").write_text("\n".join(f"export const {n} = {special.get(n) or f'function {n}() {{ return null }}'}" for n in names))
     (tmp / "react.mjs").write_text("export const useState = v => globalThis.__useState(v)")
@@ -322,10 +345,18 @@ def test_a_chat_action_submits_the_command_the_backend_gives(page):
 
 
 def test_every_uncleared_notice_offers_it(page):
-    assert page["itemButtons"] == ["Work on it", "Mark unread", "Clear"] and page["formOpen"] and page["formActive"] == "home"
+    assert page["itemButtons"] == ["Open chat in garden", "Work on it", "Mark unread", "Clear"] and page["formOpen"] and page["formActive"] == "home"
     assert page["clearedButtons"] == [] and "Work on it" not in page["questionButtons"]
     assert (page["pickOwn"], page["pickActive"], page["pickGone"]) == ("garden", "kitchen", "kitchen")
     assert page["runDisabled"] == [False, True, True, False]
+
+
+def test_one_click_opens_a_chat_where_the_notice_came_from(page):
+    assert page["oneClick"] == [[["newChat", "garden"], ["setDraft", "new", "PROMPT"]], ["/work-prompt"], 0]
+    assert page["oneClickNone"] == page["oneClickGone"] == ["newChat", "default"] and page["pickNone"] == "default"
+    assert page["oneClickEmpty"] == ["newChat", "kitchen"]
+    assert page["oneClickNoDefault"] == "Open chat in kitchen" and page["loadingDisabled"] is True
+    assert page["oneClickStale"] == [[], ["That notice was posted again since."]]
 
 
 def test_the_status_line(page):
