@@ -185,6 +185,7 @@ const text = n => (Array.isArray(n) ? n.map(text).join('') : n && typeof n === '
 reset()
 const acts = []
 const draw = over => mount(__t.Item, { ctx, item: item(over), act: b => acts.push(b), busy: false, active: 'home' })
+globalThis.__query = ['garden']
 const notice = draw()
 out.itemButtons = names(notice()); press(notice(), 'Work on it')
 const formNode = all(notice(), n => n.type === __t.WorkForm)[0]
