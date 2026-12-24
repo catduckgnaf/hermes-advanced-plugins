@@ -539,7 +539,7 @@ function RunStatus({ ctx, run, retry, busy, earlier }) {
 function useProfiles() {
   const query = useQuery({ queryKey: [ID, 'profiles'], queryFn: async () => (typeof host.profileRoutes === 'function'
     ? [...new Set((await routes()).map(targetOf).filter(Boolean))].sort() : []) })
-  return query.data || []
+  return { profiles: query.data || [], ready: query.isSuccess === true }
 }
 
 // Where a notice is worked on unless you pick another profile: the one it came from, else `default`. `active` is only
@@ -551,7 +551,8 @@ function sourceProfile(item, known, active) {
 }
 
 function WorkForm({ ctx, item, active, note, close }) {
-  const known = useProfiles()
+  const profileQuery = useProfiles()
+  const known = profileQuery.profiles
   const [picked, setPicked] = useState('')
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
@@ -609,7 +610,8 @@ function Meta({ item, showSection }) {
 }
 
 function Item({ ctx, item, act, busy, showSection, active }) {
-  const from = sourceProfile(item, useProfiles(), active)
+  const profileQuery = useProfiles()
+  const from = sourceProfile(item, profileQuery.profiles, active)
   const [working, setWorking] = useState(false)
   const [workNote, setWorkNote] = useState('')
   const [pending, setPending] = useState(false)
@@ -693,7 +695,7 @@ function Item({ ctx, item, act, busy, showSection, active }) {
           onClick: () => (a.kind === 'chat' ? void during(() => chatAction(ctx, item, a.id)) : send('fix', { fix: a.id })),
           children: a.label })),
         (item.actions || []).length > 0 && jsx('span', { className: 'acl-actions-sep', 'aria-hidden': true }),
-        jsx(Button, { size: 'sm', variant: 'outline', disabled: pending,
+        jsx(Button, { size: 'sm', variant: 'outline', disabled: pending || !profileQuery.ready,
           title: 'A new chat with this notice as a draft. Nothing is sent until you send it.',
           onClick: () => void openChat(), children: `Open chat in ${from}` }),
         jsx(Button, { size: 'sm', variant: 'outline', disabled: pending, 'aria-expanded': working,

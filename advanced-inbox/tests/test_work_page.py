@@ -217,6 +217,10 @@ out.oneClickGone = (await oneClick({ profile: 'removed' }, ['default', 'garden',
 out.oneClickEmpty = (await oneClick({ profile: 'removed' }, []))[0][0]
 globalThis.__query = ['garden', 'kitchen']
 out.oneClickNoDefault = names(mount(__t.Item, { ctx, item: item({ profile: '' }), act: () => {}, busy: false, active: 'kitchen' })())[0]
+globalThis.__ready = false
+const loading = draw()
+out.loadingDisabled = buttons(loading()).find(b => /^Open chat in /.test(b.props.children)).props.disabled
+globalThis.__ready = true
 globalThis.__query = ['default', 'garden', 'kitchen']
 out.pickNone = picked(form({ profile: '' }, 'kitchen')())
 globalThis.__query = ['garden', 'kitchen']
@@ -250,7 +254,7 @@ def page(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("work")
     names = [n.strip() for n in re.search(r"import\s*\{([^}]*)\}\s*from\s*'@hermes/plugin-sdk'", SRC).group(1).split(",") if n.strip()]
     special = {"atom": "v => { let x = v; return { get: () => x, set: n => { x = n } } }", "host": "{}",
-               "queryClient": "{ invalidateQueries() {} }", "useQuery": "() => ({ data: globalThis.__query })",
+               "queryClient": "{ invalidateQueries() {} }", "useQuery": "() => ({ data: globalThis.__query, isSuccess: globalThis.__ready !== false })",
                "KANBAN_CARD_AREAS": "{ badges: 'b' }"}
     (tmp / "sdk.mjs").write_text("\n".join(f"export const {n} = {special.get(n) or f'function {n}() {{ return null }}'}" for n in names))
     (tmp / "react.mjs").write_text("export const useState = v => globalThis.__useState(v)")
@@ -351,7 +355,7 @@ def test_one_click_opens_a_chat_where_the_notice_came_from(page):
     assert page["oneClick"] == [[["newChat", "garden"], ["setDraft", "new", "PROMPT"]], ["/work-prompt"], 0]
     assert page["oneClickNone"] == page["oneClickGone"] == ["newChat", "default"] and page["pickNone"] == "default"
     assert page["oneClickEmpty"] == ["newChat", "default"]
-    assert page["oneClickNoDefault"] == "Open chat in kitchen"
+    assert page["oneClickNoDefault"] == "Open chat in kitchen" and page["loadingDisabled"] is True
     assert page["oneClickStale"] == [[], ["That notice was posted again since."]]
 
 
