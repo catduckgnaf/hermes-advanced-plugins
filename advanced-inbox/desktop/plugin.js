@@ -542,14 +542,20 @@ function useProfiles() {
   return query.data || []
 }
 
+// Where a notice is worked on unless you pick another profile: the one it came from, else `default`. `active` is only
+// for a connection that has no `default` profile.
+function sourceProfile(item, known, active) {
+  const usable = name => name && (!known.length || known.includes(name))
+  return [item.profile, 'default', active].find(usable) || known[0]
+}
+
 function WorkForm({ ctx, item, active, note, close }) {
   const known = useProfiles()
   const [picked, setPicked] = useState('')
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [why, setWhy] = useState(note || '')
-  const own = item.profile && (!known.length || known.includes(item.profile)) ? item.profile : active
-  const profile = picked || own || 'default'
+  const profile = picked || sourceProfile(item, known, active)
   const profiles = known.includes(profile) ? known : [profile, ...known]
   const over = item.run && !item.run.active && item.run.state !== 'completed'
   const blocked = item.run?.active ? 'Already working on this notice.'
@@ -602,6 +608,7 @@ function Meta({ item, showSection }) {
 }
 
 function Item({ ctx, item, act, busy, showSection, active }) {
+  const from = sourceProfile(item, useProfiles(), active)
   const [working, setWorking] = useState(false)
   const [workNote, setWorkNote] = useState('')
   const [pending, setPending] = useState(false)
@@ -627,6 +634,11 @@ function Item({ ctx, item, act, busy, showSection, active }) {
     if (res.ok || res.busy || res.cancelled) return
     setWorkNote(res.unsupported ? `${res.why} You can open it in a new chat instead.` : res.why || '')
     setWorking(true)
+  }
+  // One click: a new chat in the notice's own profile with the request as a draft.
+  const openChat = async () => {
+    const res = await during(() => draftWork(ctx, item, { profile: from }))
+    if (!res.ok && res.why) host.notify({ kind: 'error', message: res.why })
   }
   const onOpen = () => {
     setOpen(!open)
@@ -680,6 +692,9 @@ function Item({ ctx, item, act, busy, showSection, active }) {
           onClick: () => (a.kind === 'chat' ? void during(() => chatAction(ctx, item, a.id)) : send('fix', { fix: a.id })),
           children: a.label })),
         (item.actions || []).length > 0 && jsx('span', { className: 'acl-actions-sep', 'aria-hidden': true }),
+        jsx(Button, { size: 'sm', variant: 'outline', disabled: pending,
+          title: 'A new chat with this notice as a draft. Nothing is sent until you send it.',
+          onClick: () => void openChat(), children: `Open chat in ${from}` }),
         jsx(Button, { size: 'sm', variant: 'outline', disabled: pending, 'aria-expanded': working,
           onClick: () => { setWorkNote(''); setWorking(v => !v) }, children: 'Work on it' }),
         jsx(Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: () => send(item.read ? 'unread' : 'read'),

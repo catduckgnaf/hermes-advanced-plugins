@@ -204,6 +204,23 @@ reset(); host.requestProfile = undefined
 const cannot = form(); press(cannot(), 'Run in background'); await settle()
 out.formSays = text(all(cannot(), n => n.props?.role === 'status')); out.formStill = names(cannot()); out.closedEarly = out.closed || 0
 press(cannot(), 'Open in new chat'); await settle(); out.formChat = front.map(f => f[0]); out.formClosed = out.closed
+// One click from the notice itself: its own profile, else default, else (no default there) the active one.
+const oneClick = async (over, known) => {
+  reset(); globalThis.__query = known
+  const t = draw(over); press(t(), names(t()).find(n => /^Open chat in /.test(n))); await settle()
+  return [front, rest.map(r => r[0]), rpc.length]
+}
+out.oneClick = await oneClick({}, ['default', 'garden', 'kitchen'])
+out.oneClickNone = (await oneClick({ profile: '' }, ['default', 'garden', 'kitchen']))[0][0]
+out.oneClickGone = (await oneClick({ profile: 'removed' }, ['default', 'garden', 'kitchen']))[0][0]
+globalThis.__query = ['garden', 'kitchen']
+out.oneClickNoDefault = names(mount(__t.Item, { ctx, item: item({ profile: '' }), act: () => {}, busy: false, active: 'kitchen' })())[0]
+globalThis.__query = ['default', 'garden', 'kitchen']
+out.pickNone = picked(form({ profile: '' }, 'kitchen')())
+globalThis.__query = ['garden', 'kitchen']
+reset(); ctx.rest = async () => ({ ok: false, message: 'That notice was posted again since.' })
+const stale = draw(); press(stale(), 'Open chat in garden'); await settle(); out.oneClickStale = [front, notes]
+ctx.rest = backend; reset()
 const disabled = over => buttons(form(over)()).find(b => b.props.children === 'Run in background').props.disabled
 out.runDisabled = [disabled(), disabled({ run: { state: 'running', active: true } }), disabled({ run: { state: 'completed' } }), disabled({ run: { state: 'failed' } })]
 
@@ -322,10 +339,17 @@ def test_a_chat_action_submits_the_command_the_backend_gives(page):
 
 
 def test_every_uncleared_notice_offers_it(page):
-    assert page["itemButtons"] == ["Work on it", "Mark unread", "Clear"] and page["formOpen"] and page["formActive"] == "home"
+    assert page["itemButtons"] == ["Open chat in garden", "Work on it", "Mark unread", "Clear"] and page["formOpen"] and page["formActive"] == "home"
     assert page["clearedButtons"] == [] and "Work on it" not in page["questionButtons"]
     assert (page["pickOwn"], page["pickActive"], page["pickGone"]) == ("garden", "kitchen", "kitchen")
     assert page["runDisabled"] == [False, True, True, False]
+
+
+def test_one_click_opens_a_chat_where_the_notice_came_from(page):
+    assert page["oneClick"] == [[["newChat", "garden"], ["setDraft", "new", "PROMPT"]], ["/work-prompt"], 0]
+    assert page["oneClickNone"] == page["oneClickGone"] == ["newChat", "default"] and page["pickNone"] == "default"
+    assert page["oneClickNoDefault"] == "Open chat in kitchen"
+    assert page["oneClickStale"] == [[], ["That notice was posted again since."]]
 
 
 def test_the_status_line(page):

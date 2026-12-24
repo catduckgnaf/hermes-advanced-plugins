@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+
+- **Open chat in <profile>.** One click on a notice opens a new chat in the profile the notice came from, with the request as a draft. A notice without a profile, or from one the app cannot reach, opens in `default`.
+- **Work on it** now preselects `default`, not the active profile, for such a notice.
+
 ## 0.2.0
 
 - **Work on it.** Every notice that is not cleared can be handed to an agent. A small form takes optional instructions and a profile (the notice's own by default). **Run in background** starts a detached session in that profile: no chat opens, and the notice shows Working, Finished, Failed or Cancelled, with Cancel, Retry and Open result. **Open in new chat** puts the same request in a new chat as a draft to edit and send. This starts agent runs, which use the profile's model.
