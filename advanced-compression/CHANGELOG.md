@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.5
+
+- Fix chats dying with "This turn did not complete" on Hermes 1.1.0. Core now passes `ignore_cooldown` to the compaction check, and the engine's version of that check rejected it with a `TypeError` before any model call. The engine now passes through every argument core sends.
+- The startup compatibility check compares the signature of every core method the engine replaces, not only the names. If core adds a parameter the engine cannot take, Hermes uses its stock compressor and you get the usual notice; chats keep working.
+- Changing the `compression:` settings of a running session clears Hermes 1.1.0's rapid-refill pause, as core does when it recomputes the trigger. Before, raising the threshold left automatic compaction paused.
+- CI also tests against Hermes 1.1.0. Hermes 0.23.5 and newer are still supported.
+
 ## 0.1.4
 
 - **Upgrade:** Old `embedding_url` and `rerank_url` values are ignored. To resume sending transcript excerpts, review the switches in your profile’s plugin settings and enter trusted destinations in `owner_embedding_url` and `owner_rerank_url`. The model tool and `/advanced-compression set` can no longer enable these services or change their destinations.

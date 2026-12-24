@@ -113,3 +113,68 @@ def test_engine_import_failure_keeps_surfaces(ac, monkeypatch):
 def test_stock_core_shape_when_available(ac):
     pytest.importorskip("agent.context_compressor")
     assert ac.core_shape_problems() == []
+
+
+class NewKeyword(Compatible):
+    def should_compress_info(self, prompt_tokens=None, *, ignore_cooldown=False):
+        pass
+
+
+def test_override_check_compares_signatures(ac):
+    class Old(NewKeyword):  # 0.1.4's override
+        def should_compress_info(self, prompt_tokens=None):
+            pass
+
+    class PassThrough(NewKeyword):
+        def should_compress_info(self, prompt_tokens=None, *args, **kwargs):
+            pass
+
+        def update_model(self, *args, **kwargs):
+            pass
+
+    class ExtraRequired(NewKeyword):
+        def update_model(self, extra, **kwargs):
+            pass
+
+    class Renamed(NewKeyword):
+        def should_compress_info(self, tokens=None, **kwargs):
+            pass
+
+    assert ac.override_problems(Old, NewKeyword) == ["Old.should_compress_info does not accept ignore_cooldown"]
+    assert ac.override_problems(Old, Compatible) == []
+    assert ac.override_problems(PassThrough, NewKeyword) == []
+    assert ac.override_problems(ExtraRequired, NewKeyword) == ["ExtraRequired.update_model requires extra"]
+    assert ac.override_problems(Renamed, NewKeyword) == ["Renamed.should_compress_info does not accept prompt_tokens"]
+
+
+def test_installed_core_accepts_every_override(ac):
+    core = pytest.importorskip("agent.context_compressor").ContextCompressor
+    import advanced_compression.engine as engine
+    assert ac.override_problems(engine.AdvancedCompressor, core) == []
+
+
+def test_signature_mismatch_falls_back_to_stock(ac, monkeypatch):
+    core = pytest.importorskip("agent.context_compressor").ContextCompressor
+    import advanced_compression.engine as engine
+
+    def future_core(self, prompt_tokens=None, *, added_later=False):
+        return False, None
+
+    def narrow_override(self, prompt_tokens=None):
+        return False, None
+
+    monkeypatch.setattr(core, "should_compress_info", future_core)
+    monkeypatch.setattr(ac.log, "_advanced_compression_warned", False, raising=False)
+    monkeypatch.setattr(ac, "_compatibility_problem", None)
+    posts = []
+    monkeypatch.setattr(ac.notices, "post", lambda *args, **kwargs: posts.append(args))
+    ctx = Context()
+    ac.register(ctx)  # the shipped override takes a keyword this plugin has never seen
+    assert len(ctx.engines) == 1 and ac.compatibility_problem() is None and not posts
+
+    monkeypatch.setattr(engine.AdvancedCompressor, "should_compress_info", narrow_override)
+    ctx = Context()
+    ac.register(ctx)
+    assert not ctx.engines and ctx.commands and ctx.tools
+    assert "should_compress_info does not accept added_later" in ac.compatibility_problem()
+    assert len(posts) == 1 and posts[0][2] == "incompatible-core"

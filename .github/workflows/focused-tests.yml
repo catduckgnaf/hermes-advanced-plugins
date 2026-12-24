@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        hermes: [v0.23.5, v1.0.0]
+        hermes: [v0.23.5, v1.0.0, v1.1.0]
     steps:
       - uses: actions/checkout@v4
         with:

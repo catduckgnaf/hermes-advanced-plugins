@@ -112,19 +112,21 @@ class AdvancedCompressor(_core.ContextCompressor):
                 log.warning("advanced-compression: could not reapply settings after model change (%s)", type(exc).__name__)
         return result
 
-    def should_compress_info(self, prompt_tokens: int | None = None):
+    def should_compress_info(self, prompt_tokens: int | None = None, *args, **kwargs):
         """Core's check, after reapplying the profile's ``compression:`` settings when they changed.
 
         Core bakes them in at agent init; re-reading here (config reads are cached by file mtime) lets a
         running messaging session pick up an edit at its next check, with no restart. ``compress()`` runs
-        after this, so protect_*, tail_mode and target_ratio apply to that compaction too."""
+        after this, so protect_*, tail_mode and target_ratio apply to that compaction too.
+
+        Anything else core passes (``ignore_cooldown`` since Hermes 1.1.0) goes through unchanged."""
         try:
             cfg = _load_config_strict()
             if cfg is not None:
                 self.apply_core_kwargs(compressor_kwargs(cfg))
         except Exception as exc:  # never let a bad config read block core's own check
             log.debug("advanced-compression: compression settings not reapplied: %s", exc)
-        return super().should_compress_info(prompt_tokens)
+        return super().should_compress_info(prompt_tokens, *args, **kwargs)
 
     def apply_core_kwargs(self, kw: dict[str, Any], *, force: bool = False) -> bool:
         """Derive edited settings with a stock compressor, without changing its private caches."""
@@ -163,6 +165,12 @@ class AdvancedCompressor(_core.ContextCompressor):
             setattr(self, name, deepcopy(getattr(stock, name)))
         self.threshold_tokens = stock.threshold_tokens
         self.tail_token_budget = tail_budget
+        if changed:
+            # Core (1.1.0+) voids its rapid-refill strikes when the trigger is recomputed: they were judged
+            # against the old one. Without this, raising the threshold would leave compaction paused.
+            reset_refill = getattr(getattr(self, "_refill_watch", None), "reset", None)
+            if callable(reset_refill):
+                reset_refill()
         self._ac_core_kwargs = deepcopy(kw)
         self._ac_live_edited = True
         self._ac_live_runtime = runtime

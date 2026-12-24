@@ -66,3 +66,39 @@ def test_missing_public_setter_disables_only_live_apply(engine_mod, monkeypatch)
     assert not eng.apply_core_kwargs(engine_mod.compressor_kwargs({"compression": {"threshold": 0.9}}))
     assert eng.threshold_tokens == old
     assert eng.name == "advanced-compression"
+
+
+def test_compaction_check_matches_stock_and_passes_every_argument(engine_mod, monkeypatch):
+    """Hermes 1.1.0 calls should_compress_info(tokens, ignore_cooldown=...); 0.1.4 raised TypeError there."""
+    import inspect
+    import time
+    core = engine_mod._core.ContextCompressor
+    monkeypatch.setattr(engine_mod, "_load_config_strict", lambda: {})
+    eng, stock = engine_mod.AdvancedCompressor.from_config({}), core(model="", quiet_mode=True)
+    calls = [{}]
+    if "ignore_cooldown" in inspect.signature(core.should_compress).parameters:
+        calls += [{"ignore_cooldown": True}, {"ignore_cooldown": False}]
+    for each in (eng, stock):
+        each.update_model("model", 1_000_000)
+        each._summary_failure_cooldown_until = time.monotonic() + 600
+    for tokens in (10, stock.threshold_tokens + 1):
+        for kwargs in calls:
+            assert eng.should_compress(tokens, **kwargs) == stock.should_compress(tokens, **kwargs)
+
+    seen = []
+    monkeypatch.setattr(core, "should_compress_info", lambda self, *a, **k: seen.append((a, k)) or (False, None))
+    assert eng.should_compress_info(5, ignore_cooldown=True, added_later=1) == (False, None)
+    assert seen == [((5,), {"ignore_cooldown": True, "added_later": 1})]
+
+
+def test_live_edit_clears_the_rapid_refill_pause(engine_mod):
+    eng = engine_mod.AdvancedCompressor.from_config({})
+    eng.update_model("model", 1_000_000)
+    watch = getattr(eng, "_refill_watch", None)
+    if watch is None:
+        pytest.skip("this Hermes has no rapid-refill watch")
+    watch.tripped, watch.strikes = True, 3
+    assert not eng.apply_core_kwargs(engine_mod.compressor_kwargs({}))
+    assert watch.tripped  # nothing was edited
+    assert eng.apply_core_kwargs(engine_mod.compressor_kwargs({"compression": {"threshold": 0.8}}))
+    assert not eng._refill_watch.tripped and eng._refill_watch.strikes == 0
