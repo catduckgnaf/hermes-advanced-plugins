@@ -9,8 +9,9 @@
 """
 from __future__ import annotations
 
+import importlib
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 CURRENT, APPLIED, STALE = "current", "applied", "stale"
 
@@ -45,13 +46,22 @@ def _read(path: Path) -> Optional[str]:
         return None
 
 
+def _core_matcher() -> Optional[Callable[..., tuple]]:
+    """The matcher approve runs. Hermes 1.1.0 moved it; None when neither place has it."""
+    for module in ("tools.builtin.files.fuzzy", "tools.fuzzy_match"):
+        try:
+            return importlib.import_module(module).fuzzy_find_and_replace
+        except Exception:
+            continue
+    return None
+
+
 def _fold(text: str, old: str, new: str, replace_all: Any = False) -> Optional[str]:
-    """``text`` with the patch applied by core's own matcher (``tools.fuzzy_match``, the one approve runs:
-    whitespace, indentation and escape drift are tolerated), or None when approve would fail. An exact
-    anchor is the fallback when core's matcher cannot be imported."""
-    try:
-        from tools.fuzzy_match import fuzzy_find_and_replace
-    except Exception:
+    """``text`` with the patch applied by core's own matcher (the one approve runs: whitespace,
+    indentation and escape drift are tolerated), or None when approve would fail. An exact anchor is
+    the fallback when core's matcher cannot be imported."""
+    fuzzy_find_and_replace = _core_matcher()
+    if fuzzy_find_and_replace is None:
         if old and old in text:
             return text.replace(old, new) if replace_all else text.replace(old, new, 1)
         return None

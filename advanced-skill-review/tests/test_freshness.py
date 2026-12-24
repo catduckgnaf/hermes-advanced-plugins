@@ -179,3 +179,8 @@ def test_failed_approve_on_moved_skill_is_reported_not_sent_back(plugin, hermes,
 def test_owner_choices_carry_no_recommendation(plugin):
     labels = [c["label"] for c in plugin._choices({"options": ["Drop step 3"], "recommendation": "reject"})]
     assert labels == ["Approve", "Reject", "Skip for now"]
+
+
+def test_the_check_uses_the_matcher_of_the_installed_core(plugin, hermes):
+    """Hermes 1.1.0 moved it. The exact-text fallback hides a move, so fail here instead."""
+    assert plugin.freshness._core_matcher() is not None
