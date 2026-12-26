@@ -453,20 +453,15 @@ def test_conflicts_offer_use_n(plugin, hermes, monkeypatch, daily):
     assert "Alpha step two." in skill.read_text() and pending(root) == []
 
 
-def test_content_edited_while_the_card_is_open_is_not_applied(plugin, hermes, monkeypatch, daily):
+def test_content_edited_after_listing_is_not_applied(plugin, hermes, monkeypatch, daily):
     root, _ = hermes
     pid = stage_skill(monkeypatch, root, "tea-timer")
     tick(plugin, root, 9, 8)
     path = root / "pending" / "skills" / f"{pid}.json"
-
-    def pick(question, choices):
-        path.write_text(path.read_text().replace("Do the thing.", "Do something else."))
-        return "approve"
-    monkeypatch.setattr(plugin.ctx, "ask_choice", pick)
-    from hermes_cli.plugin_choices import bind_asker
-    with bind_asker(lambda q, labels: None):
-        out = plugin.ctx.commands["skill-review"]("daily")
-    assert "edited after it was shown" in out and pending(root) == [pid]
+    path.write_text(path.read_text().replace("Do the thing.", "Do something else."))
+    out = plugin.ctx.commands["skill-review"]("daily")
+    assert "tea-timer" in out and "Review all" in out
+    assert pending(root) == [pid] and daily["asks"] == []
 
 
 def test_send_back_opens_a_revision(plugin, hermes, monkeypatch, daily):
