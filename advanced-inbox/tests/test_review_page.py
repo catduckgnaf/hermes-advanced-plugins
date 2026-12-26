@@ -13,6 +13,7 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node not a
 HARNESS = r"""
 import { __t } from './plugin.mjs'
 import { host } from './sdk.mjs'
+import { connect } from './desktop_gateway.mjs'
 const out = {}
 const settle = async () => { for (let i = 0; i < 40; i++) await new Promise(r => setImmediate(r)) }
 let rest, rpc, front, notes, answer
@@ -25,13 +26,14 @@ const reset = () => {
   host.profileRoutes = async () => ['kitchen', 'garden'].map(p => ({ connectionId: 'c1', mode: 'local', profile: p, targetProfile: p }))
   host.openSession = async (id, o) => { front.push(['openSession', id, o.profile]) }
   host.composer = { submit: (id, text) => { front.push(['submit', id, text]); return true } }
-  host.requestProfile = async (route, method, params) => {
-    rpc.push([method, params])
-    if (method === 'runtime.describe') return { capabilities: ['durable-admission-v1'] }
+  const conf = { caps: ['durable-admission-v1'], primary: 'base', own: [], served: ['base', 'kitchen', 'garden'] }
+  connect(host, conf, [], method => {
     if (method === 'session.create') return { session_id: 's1' }
     if (method === 'prompt.submit') return { admission_id: 'a1' }
     return { status: 'terminal', outcome: 'completed' }
-  }
+  })
+  const desktop = host.requestProfile
+  host.requestProfile = (route, method, params) => { rpc.push([method, params]); return desktop(route, method, params) }
 }
 const store = {}
 const ctx = { setTimeout: fn => { setImmediate(fn); return () => {} }, storage: { get: (k, d) => store[k] ?? d, set: (k, v) => { store[k] = v } },
@@ -118,6 +120,7 @@ def page(tmp_path_factory):
     source = (SRC.replace("'@hermes/plugin-sdk'", "'./sdk.mjs'").replace("from 'react'", "from './react.mjs'")
               .replace("'react/jsx-runtime'", "'./jsx.mjs'"))
     (tmp / "plugin.mjs").write_text(source + "\nexport const __t = { InboxPage, Item, Button, reviewAll, pickUp }\n", encoding="utf-8")
+    shutil.copy(Path(__file__).with_name("desktop_gateway.mjs"), tmp)
     (tmp / "run.mjs").write_text(HARNESS, encoding="utf-8")
     done = subprocess.run(["node", "run.mjs"], cwd=tmp, text=True, capture_output=True, timeout=60)
     assert done.returncode == 0, done.stderr
