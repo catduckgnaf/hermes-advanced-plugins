@@ -75,6 +75,32 @@ def test_daily_agent_tool_skips_without_applying_and_rejects_stale_ids(plugin, h
                                                      "fingerprint": "bad", "choice": "approve"}))["ok"]
 
 
+def test_real_inbox_chat_answer_crosses_the_hub_seam(plugin, tmp_path):
+    import importlib
+    import importlib.util
+
+    plugin.ctx.settings["digest_profile"] = "coding"
+    inbox_dir = Path(__file__).resolve().parents[2] / "advanced-inbox"
+    package_name = f"advanced_inbox_seam_{id(plugin)}"
+    spec = importlib.util.spec_from_file_location(package_name, inbox_dir / "__init__.py",
+                                                  submodule_search_locations=[str(inbox_dir)])
+    package = importlib.util.module_from_spec(spec)
+    sys.modules[package_name] = package
+    spec.loader.exec_module(package)
+    hub_module = importlib.import_module(f"{package_name}.hub")
+    store_path = tmp_path / "inbox"
+    with hub_module.core.Store(store_path) as st:
+        st.post({"key": KEY, "section": "skill-review", "level": "info", "title": "Review all",
+                 "text": "Review pending items.", "profile": "coding", "actions": CHAT})
+    hub = hub_module.Hub(store_path=store_path, clarify=lambda: None, fixer=lambda name: plugin,
+                         show_wait_released=False)
+
+    result = hub.chat_action(KEY, "review", 1)
+
+    assert result == {"ok": True, "profile": "coding", "prompt": plugin.daily.CHAT_PROMPT}
+    assert result["prompt"].strip()
+
+
 def test_nothing_before_the_hour_then_one_item_for_every_profile(plugin, hermes, monkeypatch, daily):
     root, prof = hermes
     stage_skill(monkeypatch, prof, "tea-timer")

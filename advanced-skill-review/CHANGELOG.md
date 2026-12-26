@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.5
+
+- Advanced Inbox's `inbox_chat` seam returns a normal-turn prompt and target profile for Review all. Older Advanced Inbox versions that still expect a slash command cannot launch this nonblocking review flow.
+
 ## 1.7.4
 
 - The registered daily tool returns JSON text so Hermes can deliver it, and every list result includes a fingerprint for all payloads shown. A decision is refused if the content changed after listing; list again before asking.

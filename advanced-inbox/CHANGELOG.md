@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.4
+
+- Chat actions now require a bounded, non-empty normal-turn prompt from the source plugin. The page cannot supply the prompt or a command; old plugins that still return a slash command are told to update instead of opening a blocking Desktop request.
+
 ## 0.3.3
 
 - Chat action comments and behavior clarify that the notice's profile is resolved before opening the exact hydrated session; prompts remain normal agent turns rather than blocking slash commands.

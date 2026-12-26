@@ -34,8 +34,8 @@ WAIT_KEY_PREFIX = "kanban:wait:"   # Advanced Kanban's wait notice key, one per 
 FIX_PLUGINS = {"skill-review": "advanced-skill-review", "cron": "advanced-cron", "kanban": "advanced-kanban"}
 MAX_ACTIONS = 4
 ACTION_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
-# ``fix`` (the default) runs in the plugin; ``chat`` opens a new chat and submits the slash command the plugin's
-# ``inbox_chat`` seam gives at click time. The command is never stored on the notice.
+# ``fix`` (the default) runs in the plugin; ``chat`` opens a new chat and submits the normal-turn prompt the plugin's
+# ``inbox_chat`` seam gives at click time. The prompt is never stored on the notice or taken from the page.
 ACTION_KINDS = ("fix", "chat")
 COMMAND_RE = re.compile(r"^/[A-Za-z0-9][A-Za-z0-9_-]{0,63}(?: [^\x00-\x1f\x7f]{1,400})?\Z")
 PROFILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")

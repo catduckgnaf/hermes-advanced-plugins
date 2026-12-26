@@ -1634,7 +1634,7 @@ def inbox_bind(ctx: Any) -> None:
 
 
 def inbox_chat(notice_key: str, action_id: str, args: dict) -> dict:
-    """The slash command and profile for the daily item's button. It only opens the review; every decision is made
+    """The normal-turn prompt and profile for the daily item's button. It only opens the review; every decision is made
     by the owner in that chat. Never raises."""
     try:
         return daily.chat(notice_key, action_id)
