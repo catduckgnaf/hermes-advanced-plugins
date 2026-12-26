@@ -65,9 +65,9 @@ def run_review(plugin, monkeypatch, answers, arg=""):
 
 def tool_decide(plugin, args, answer):
     from hermes_cli.plugin_choices import bind_asker
-    with bind_asker(lambda question, choices: next(
-            (choice["value"] for choice in choices
-             if answer and choice["label"].lower().startswith(answer.lower())), None)):
+    with bind_asker(lambda question, labels: next(
+            (label for label in labels
+             if answer and label.lower().startswith(answer.lower())), None)):
         return json.loads(plugin.daily.review_tool(args))
 
 
@@ -530,7 +530,7 @@ def test_memory_content_changed_during_decide_is_not_applied(plugin, hermes, mon
     tick(plugin, root, 9, 8)
     listed = next(x for x in json.loads(plugin.daily.review_tool({"operation": "list"}))["items"]
                   if x["kind"] == "memory")
-    path = root / "pending" / "memory" / f"{pid}.json"
+    path = root / "pending" / "skills" / f"{pid}.json"
     original_decide = plugin.daily.decide_memory
 
     def change_before_apply(root, group, choice, **kwargs):
