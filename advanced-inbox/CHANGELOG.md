@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.3.6
+
+- Review all uses the updated single owner confirmation flow in Advanced Skill Review.
+
+## 0.3.5
+
+- Keep the Review all prompt contract in sync with Advanced Skill Review's owner-confirmed decision flow.
+
+## 0.3.4
+
+- Chat actions now require a bounded, non-empty normal-turn prompt from the source plugin. The page cannot supply the prompt or a command; old plugins that still return a slash command are told to update instead of opening a blocking Desktop request.
+
+## 0.3.3
+
+- Chat action comments and behavior clarify that the notice's profile is resolved before opening the exact hydrated session; prompts remain normal agent turns rather than blocking slash commands.
+
+## 0.3.2
+
+- Chat actions now wait for new-session hydration and a composer render before submitting. The action payload can be a normal agent prompt, not only a slash command.
+
+## 0.3.1
+
+- Chat actions create a visible session in the action's profile before opening it and submitting the slash command to that session, so a new-session transition cannot change the command's destination. The command is not submitted if the session cannot be opened.
+
 ## 0.3.0
 
 - **Open chat in <profile>.** One click on a notice opens a new chat in the profile the notice came from, with the request as a draft. A notice without a profile, or from one the app cannot reach, opens in `default`.

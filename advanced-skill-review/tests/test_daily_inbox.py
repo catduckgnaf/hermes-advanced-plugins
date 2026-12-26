@@ -52,6 +52,68 @@ def fail_approval(plugin, monkeypatch, root, home, name):
     return pid
 
 
+def run_review(plugin, monkeypatch, answers, arg=""):
+    from hermes_cli.plugin_choices import bind_asker
+    asked = []
+    def asker(question, labels):
+        asked.append((question, labels))
+        want = answers.pop(0) if answers else None
+        return next((label for label in labels if want and label.lower().startswith(want.lower())), None)
+    with bind_asker(asker):
+        return plugin.daily.review(plugin.store.root_home()), asked
+
+
+def tool_decide(plugin, args, answer):
+    try:
+        from tools.mcp.elicitation import bound_form_asker
+    except ImportError:
+        from tools.mcp_elicitation_form import bound_form_asker
+    def asker(questions):
+        labels = questions[0]["choices"]
+        label = next((label for label in labels if answer and label.lower().startswith(answer.lower())), None)
+        return {"answers": {"q0": label}}
+    with bound_form_asker(asker):
+        return json.loads(plugin.daily.review_tool(args))
+
+
+def test_daily_agent_tool_skips_without_applying_and_rejects_stale_ids(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    result = tool_decide(plugin, {"operation": "decide", "ids": [pid],
+                            "fingerprint": plugin.daily.listing(root)["items"][0]["fingerprint"],
+                            "choice": "skip"}, "skip")
+    assert result["ok"] and pending(root) == [pid]
+    assert not json.loads(plugin.daily.review_tool({"operation": "decide", "ids": ["not-current"],
+                                                     "fingerprint": "bad", "choice": "approve"}))["ok"]
+
+
+def test_real_inbox_chat_answer_crosses_the_hub_seam(plugin, tmp_path):
+    import importlib
+    import importlib.util
+
+    plugin.ctx.settings["digest_profile"] = "coding"
+    inbox_dir = Path(__file__).resolve().parents[2] / "advanced-inbox"
+    package_name = f"advanced_inbox_seam_{id(plugin)}"
+    spec = importlib.util.spec_from_file_location(package_name, inbox_dir / "__init__.py",
+                                                  submodule_search_locations=[str(inbox_dir)])
+    package = importlib.util.module_from_spec(spec)
+    sys.modules[package_name] = package
+    spec.loader.exec_module(package)
+    hub_module = importlib.import_module(f"{package_name}.hub")
+    store_path = tmp_path / "inbox"
+    with hub_module.core.Store(store_path) as st:
+        st.post({"key": KEY, "section": "skill-review", "level": "info", "title": "Review all",
+                 "text": "Review pending items.", "profile": "coding", "actions": CHAT})
+    hub = hub_module.Hub(store_path=store_path, clarify=lambda: None, fixer=lambda name: plugin,
+                         show_wait_released=False)
+
+    result = hub.chat_action(KEY, "review", 1)
+
+    assert result == {"ok": True, "profile": "coding", "prompt": plugin.daily.CHAT_PROMPT}
+    assert result["prompt"].strip()
+
+
 def test_nothing_before_the_hour_then_one_item_for_every_profile(plugin, hermes, monkeypatch, daily):
     root, prof = hermes
     stage_skill(monkeypatch, prof, "tea-timer")
@@ -433,20 +495,255 @@ def test_conflicts_offer_use_n(plugin, hermes, monkeypatch, daily):
     assert "Alpha step two." in skill.read_text() and pending(root) == []
 
 
-def test_content_edited_while_the_card_is_open_is_not_applied(plugin, hermes, monkeypatch, daily):
+def test_content_edited_after_listing_is_not_applied(plugin, hermes, monkeypatch, daily):
     root, _ = hermes
     pid = stage_skill(monkeypatch, root, "tea-timer")
     tick(plugin, root, 9, 8)
+    listed = json.loads(plugin.ctx.tools["skill_review_daily"][2]({"operation": "list"}, tool_call_id="test"))
+    item = listed["items"][0]
     path = root / "pending" / "skills" / f"{pid}.json"
+    path.write_text(path.read_text().replace("Do the thing.", "Do something else."))
+    result = tool_decide(plugin, {
+        "operation": "decide", "ids": item["ids"], "fingerprint": item["fingerprint"], "choice": "approve"}, "approve")
+    assert not result["ok"] and "List again" in result["message"]
+    assert pending(root) == [pid]
 
-    def pick(question, choices):
+
+@pytest.mark.parametrize("kind", ["skill", "memory", "failed"])
+def test_daily_fingerprint_covers_every_listed_kind(plugin, hermes, monkeypatch, daily, kind):
+    root, _ = hermes
+    if kind == "failed":
+        pid = fail_approval(plugin, monkeypatch, root, root, "tea-timer")
+    else:
+        pid = (stage_skill if kind == "skill" else stage_memory)(monkeypatch, root,
+                                                                  "tea-timer" if kind == "skill" else "Likes ferns.")
+    tick(plugin, root, 9, 8)
+    item = next(x for x in json.loads(plugin.daily.review_tool({"operation": "list"}))["items"] if x["kind"] == kind)
+    assert item["fingerprint"]
+    folder = "memory" if kind == "memory" else "skills"
+    path = root / "pending" / folder / f"{pid}.json"
+    path.write_text(path.read_text().replace("Do the thing.", "Changed payload.").replace("Likes ferns.", "Likes herbs."))
+    result = tool_decide(plugin, {"operation": "decide", "ids": item["ids"],
+                          "fingerprint": item["fingerprint"], "choice": "reject"}, "reject")
+    assert not result["ok"] and "List again" in result["message"]
+    assert pid in pending(root, "memory" if kind == "memory" else "skills")
+
+
+def test_tool_conflict_rejects_unchosen_proposals(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    skill = live_skill(root)
+    patch(monkeypatch, root, "Alpha step.", "Alpha step one.")
+    patch(monkeypatch, root, "Alpha step.", "Alpha step two.")
+    tick(plugin, root, 9, 8)
+    item = plugin.daily.listing(root)["items"][0]
+    result = tool_decide(plugin, {"operation": "decide", "ids": item["ids"],
+                         "fingerprint": item["fingerprint"], "choice": "use_2", "reason": "Better fit"}, "Use #2")
+    assert result["ok"] and pending(root) == []
+    assert "Alpha step two." in skill.read_text()
+
+
+def test_tool_conflict_changed_loser_stays_pending(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    live_skill(root)
+    patch(monkeypatch, root, "Alpha step.", "Alpha step one.")
+    patch(monkeypatch, root, "Alpha step.", "Alpha step two.")
+    tick(plugin, root, 9, 8)
+    item = plugin.daily.listing(root)["items"][0]
+    group = plugin.daily._look(root)[0].skills[0]
+    loser = next(r for r in group.members if r["id"] not in group.choose(2).ids)
+    path = Path(loser["_home"]) / "pending" / "skills" / f"{loser['id']}.json"
+    original = plugin._decide
+    def mutate_after_apply(root, rec, action, **kwargs):
+        result = original(root, rec, action, **kwargs)
+        if action == "approve" and result[0]:
+            data = json.loads(path.read_text())
+            data["payload"]["test_change"] = "changed after confirmation"
+            path.write_text(json.dumps(data))
+        return result
+    monkeypatch.setattr(plugin, "_decide", mutate_after_apply)
+    result = tool_decide(plugin, {"operation": "decide", "ids": item["ids"],
+                         "fingerprint": item["fingerprint"], "choice": "use_2"}, "Use #2")
+    assert not result["ok"] and "changed" in result["message"]
+    assert loser["id"] in pending(root)
+
+
+def test_tool_form_asks_once_with_reason_and_recommendation_first(plugin, hermes, monkeypatch, daily):
+    try:
+        from tools.mcp.elicitation import bound_form_asker
+    except ImportError:
+        from tools.mcp_elicitation_form import bound_form_asker
+    root, _ = hermes
+    stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    item = plugin.daily.listing(root)["items"][0]
+    asked = []
+    def callback(questions):
+        asked.extend(questions)
+        return {"answers": {"q0": questions[0]["choices"][0]}}
+    with bound_form_asker(callback):
+        result = json.loads(plugin.daily.review_tool({"operation": "decide", "ids": item["ids"],
+             "fingerprint": item["fingerprint"], "choice": "reject", "reason": "Conflicts with live skill"}))
+    assert result["ok"] and len(asked) == 1
+    assert "Conflicts with live skill" in asked[0]["question"]
+    assert asked[0]["choices"][0].startswith("Reject")
+
+
+def test_tool_without_form_asker_fails_closed(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    item = plugin.daily.listing(root)["items"][0]
+    result = json.loads(plugin.daily.review_tool({"operation": "decide", "ids": item["ids"],
+                         "fingerprint": item["fingerprint"], "choice": "reject"}))
+    assert not result["ok"] and "cannot ask here" in result["message"].lower()
+    assert pending(root) == [pid]
+
+
+def test_memory_content_changed_during_decide_is_not_applied(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = stage_memory(monkeypatch, root, "Likes ferns.")
+    tick(plugin, root, 9, 8)
+    listed = next(x for x in json.loads(plugin.daily.review_tool({"operation": "list"}))["items"]
+                  if x["kind"] == "memory")
+    path = root / "pending" / "memory" / f"{pid}.json"
+    original_decide = plugin.daily.decide_memory
+
+    def change_before_apply(root, group, choice, **kwargs):
+        path.write_text(path.read_text().replace("Likes ferns.", "Likes herbs."))
+        return original_decide(root, group, choice, **kwargs)
+
+    monkeypatch.setattr(plugin.daily, "decide_memory", change_before_apply)
+    result = tool_decide(plugin, {"operation": "decide", "ids": listed["ids"],
+                                  "fingerprint": listed["fingerprint"], "choice": "reject"}, "reject")
+    assert not result["ok"] and "edited after it was shown" in result["message"]
+    assert pid in pending(root, "memory")
+
+
+def test_failed_approval_retry_applies_unchanged_proposal(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = fail_approval(plugin, monkeypatch, root, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    item = next(x for x in plugin.daily.listing(root)["items"] if x["kind"] == "failed")
+    result = tool_decide(plugin, {"operation": "decide", "ids": item["ids"],
+                         "fingerprint": item["fingerprint"], "choice": "retry"}, "retry")
+    assert result["ok"] and pid not in pending(root)
+
+
+def test_failed_approval_retry_revalidates_under_apply_lock(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = fail_approval(plugin, monkeypatch, root, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    listed = next(x for x in json.loads(plugin.daily.review_tool({"operation": "list"}))["items"]
+                  if x["kind"] == "failed")
+    path = root / "pending" / "skills" / f"{pid}.json"
+    original_decide = plugin._decide
+
+    def change_before_apply(root, rec, action, **kwargs):
+        if action == "approve":
+            path.write_text(path.read_text().replace("Do the thing.", "Changed after confirmation."))
+        return original_decide(root, rec, action, **kwargs)
+
+    monkeypatch.setattr(plugin, "_decide", change_before_apply)
+    result = tool_decide(plugin, {"operation": "decide", "ids": listed["ids"],
+                                  "fingerprint": listed["fingerprint"], "choice": "retry"}, "retry")
+    assert result["ok"] and "approved" in result["message"]
+    assert pid in pending(root)
+    assert saved(root)["proposals"][f"default:{pid}"].get("apply_failure")
+
+
+def test_failed_approval_reject_revalidates_under_apply_lock(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = fail_approval(plugin, monkeypatch, root, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    listed = next(x for x in json.loads(plugin.daily.review_tool({"operation": "list"}))["items"]
+                  if x["kind"] == "failed")
+    path = root / "pending" / "skills" / f"{pid}.json"
+    original_decide = plugin._decide
+
+    def change_before_apply(root, rec, action, **kwargs):
+        if action == "reject":
+            path.write_text(path.read_text().replace("Do the thing.", "Changed after confirmation."))
+        return original_decide(root, rec, action, **kwargs)
+
+    monkeypatch.setattr(plugin, "_decide", change_before_apply)
+    result = tool_decide(plugin, {"operation": "decide", "ids": listed["ids"],
+                                  "fingerprint": listed["fingerprint"], "choice": "reject"}, "reject")
+    assert not result["ok"] and "changed" in result["message"].lower()
+    assert pid in pending(root)
+
+
+def test_skill_approval_revalidates_under_apply_lock(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    item = plugin.daily.listing(root)["items"][0]
+    path = root / "pending" / "skills" / f"{pid}.json"
+    original = plugin._decide
+    def change_before_apply(root, rec, action, **kwargs):
+        if action == "approve":
+            path.write_text(path.read_text().replace("Do the thing.", "Changed after confirmation."))
+        return original(root, rec, action, **kwargs)
+    monkeypatch.setattr(plugin, "_decide", change_before_apply)
+    result = tool_decide(plugin, {"operation": "decide", "ids": item["ids"],
+                         "fingerprint": item["fingerprint"], "choice": "approve"}, "approve")
+    assert result["ok"] and pid in pending(root)
+    assert saved(root)["proposals"][f"default:{pid}"].get("apply_failure")
+
+
+def test_skill_content_changed_during_decide_is_not_applied(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    listed = json.loads(plugin.daily.review_tool({"operation": "list"}))
+    item = next(x for x in listed["items"] if x["kind"] == "skill")
+    path = root / "pending" / "skills" / f"{pid}.json"
+    original_run_group = plugin._run_group
+
+    def change_before_apply(root, group, action, **kwargs):
         path.write_text(path.read_text().replace("Do the thing.", "Do something else."))
-        return "approve"
-    monkeypatch.setattr(plugin.ctx, "ask_choice", pick)
-    from hermes_cli.plugin_choices import bind_asker
-    with bind_asker(lambda q, labels: None):
-        out = plugin.ctx.commands["skill-review"]("daily")
-    assert "edited after it was shown" in out and pending(root) == [pid]
+        return original_run_group(root, group, action, **kwargs)
+
+    monkeypatch.setattr(plugin, "_run_group", change_before_apply)
+    result = tool_decide(plugin, {"operation": "decide", "ids": item["ids"],
+                          "fingerprint": item["fingerprint"], "choice": "reject"}, "reject")
+    assert not result["ok"] and "changed" in result["message"]
+    assert pending(root) == [pid]
+
+
+def test_registered_daily_tool_returns_json_text(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    _, schema, handler = plugin.ctx.tools["skill_review_daily"]
+    raw = handler({"operation": "list"}, tool_call_id="test")
+    assert isinstance(raw, str)
+    assert json.loads(raw)["items"][0]["ids"] == [pid]
+    assert "fingerprint" in schema["parameters"]["properties"]
+
+
+def test_tool_recommendation_never_authorizes_a_decision_without_owner_answer(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    listed = json.loads(plugin.daily.review_tool({"operation": "list"}))
+    item = listed["items"][0]
+    result = tool_decide(plugin, {"operation": "decide", "ids": item["ids"],
+                         "fingerprint": item["fingerprint"], "choice": "approve"}, None)
+    assert result["ok"] and "no owner choice was recorded" in result["message"]
+    assert pending(root) == [pid]
+
+
+def test_daily_agent_tool_lists_then_applies_only_the_exact_current_decision(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    listed = json.loads(plugin.daily.review_tool({"operation": "list"}, unused="accepted"))
+    assert listed["ok"] is True and listed["items"][0]["ids"] == [pid]
+    result = tool_decide(plugin, {"operation": "decide", "ids": [pid],
+                            "fingerprint": listed["items"][0]["fingerprint"], "choice": "approve"}, "approve")
+    assert result["ok"] is True and pid in result["message"]
+    assert pending(root) == []
+    assert daily["asks"] == []
 
 
 def test_send_back_opens_a_revision(plugin, hermes, monkeypatch, daily):
@@ -459,11 +756,46 @@ def test_send_back_opens_a_revision(plugin, hermes, monkeypatch, daily):
     assert "Every decision" not in out
 
 
-def test_the_button_opens_the_review_in_the_digest_profile(plugin, hermes, monkeypatch, daily):
+def test_review_all_starts_a_normal_agent_turn_with_a_plain_prompt(plugin, hermes, monkeypatch, daily):
     root, _ = hermes
     stage_skill(monkeypatch, root, "tea-timer")
     tick(plugin, root, 9, 8)
-    assert plugin.inbox_chat(KEY, "review", {}) == {"ok": True, "command": "/skill-review daily", "profile": "default"}
+    result = plugin.inbox_chat(KEY, "review", {})
+    assert result == {"ok": True, "prompt": plugin.daily.CHAT_PROMPT, "profile": "default"}
+    assert "/skill-review daily" not in result["prompt"]
+    assert "skill_review_daily" in result["prompt"]
+
+
+def test_typed_daily_command_only_lists_on_local_desktop(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    out = plugin.ctx.commands["skill-review"]("daily")
+    assert "tea-timer" in out and "Review all" in out
+    assert daily["asks"] == []
+
+
+def test_messaging_daily_command_keeps_choice_buttons(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    plugin.ctx.settings["owner_ids"] = ["42"]
+    source = type("Source", (), {"platform": "telegram", "user_id": "42"})()
+    # The command path must use the interactive review for messaging sources, unlike the Desktop list path.
+    from hermes_cli.plugin_choices import bind_asker
+    direct = []
+    with bind_asker(lambda question, choices: direct.append((question, choices)) or "skip"):
+        result = plugin.ctx.commands["skill-review"]("daily", source=source)
+    assert "skipped" in result and direct
+    assert direct[0][1][-1] == "Skip for now"
+
+
+def test_button_opens_review_all_in_the_digest_profile(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    result = plugin.inbox_chat(KEY, "review", {})
+    assert result["ok"] and result["profile"] == "default"
     assert not plugin.inbox_chat("skill-review:other", "review", {})["ok"]
     assert not plugin.inbox_chat(KEY, "approve", {})["ok"]
     assert "0.2.0" in plugin.inbox_fix(KEY, "review", {})["message"]
