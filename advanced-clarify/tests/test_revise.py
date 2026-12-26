@@ -101,12 +101,13 @@ def test_revise_with_kanban_runbook_creates_card(env, monkeypatch):
     calls = []
     monkeypatch.setattr(acl, "_hermes", lambda *a, **k: (calls.append(a), (True, "ok"))[1])
     st = acl.store()
-    delivered(st, key="fleet-export:a", text="gitleaks found a token")
+    delivered(st, key="fleet-export:a", text="gitleaks found a token", profiles=["coding", "homelab"])
     assert acl.handle_reply(42, 7, "Rotate the token first", 111) == "Revision saved; card created for homelab."
     argv = calls[0]
     assert argv[:2] == ("kanban", "create") and argv[argv.index("--assignee") + 1] == "homelab"
     body = argv[argv.index("--body") + 1]
     assert "Rotate the token first" in body and "remove it" in body and "gitleaks found a token" in body
+    assert "Applies to: coding, homelab" in body
     assert argv[argv.index("--idempotency-key") + 1].endswith(":revise")
     row = st.get("fleet-export:a")
     assert row["answer"] == "revise: Rotate the token first" and row["note"] == "card for homelab"

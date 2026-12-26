@@ -248,7 +248,8 @@ def revise(st: core.Store, row: dict, text: str) -> str:
         ok, out = _hermes("kanban", "create", f"{v['title']}: revised"[:200], "--assignee", owner, "--body",
                           f"The owner revised this ({row['key']}):\n{revision}\n\n"
                           f"Runbook plan it replaces: {plan.get('text') or plan['label']}\n\n"
-                          f"Question:\n{v['text'] or v['title']}",
+                          f"Question:\n{v['text'] or v['title']}\n\n"
+                          f"Applies to: {', '.join(_profiles(row))}",
                           "--idempotency-key", f"acl:{row['key']}:{row['count']}:revise")
         note = f"card for {owner}" if ok else f"card failed: {out[:120]}"
         said = f"Revision saved; card created for {owner}." if ok else f"Revision saved, but no card: {out}"
