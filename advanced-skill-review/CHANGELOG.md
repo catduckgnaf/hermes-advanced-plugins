@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.3
+
+- Skill freshness checks now skip hidden directories such as `.archive`, matching core's live skill lookup so archived copies cannot make valid proposals appear stale.
+
 ## 1.7.2
 
 - **Hermes 1.1.0: a proposal is no longer called stale because of spacing.** The check that a pending change still fits the live skill uses the same matcher as approve. Hermes 1.1.0 moved that matcher, so the check fell back to exact text and marked a change stale when its text was only re-wrapped or re-indented, although approving it would have worked. It finds the matcher in both places now.
