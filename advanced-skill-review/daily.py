@@ -482,10 +482,9 @@ def listing(root: Path) -> dict:
                       "text": _memory_question(root, group), "conflict": bool(group.conflict),
                       "choices": [c["value"] for c in _sr()._group_choices(group)]})
     for rec in w.failed:
-        fail = _state_entry(root, rec["_key"])
+        text, choices = _failed_options(root, rec)
         items.append({"kind": "failed", "ids": [rec["id"]], "fingerprint": _fingerprint(root, "failed", [rec]),
-                      "text": f"{_sr()._applies(root, [rec])}\n{_failed_line({'proposals': {rec['_key']: fail}}, rec)}",
-                      "choices": ["retry", "reject", "skip"]})
+                      "text": text, "choices": [c["value"] for c in choices]})
     return {"ok": True, "items": items, "message": _summary(w, d, f"{w.total} decisions waiting.")}
 
 
@@ -501,6 +500,16 @@ def desktop_list(root: Path) -> str:
     )
 
 
+def _failed_options(root: Path, rec: dict) -> tuple[str, list[dict]]:
+    """``(what failed, choices)`` for a failed approval. An edited proposal is not what was approved: no Retry."""
+    entry = _state_entry(root, rec["_key"])
+    same = (entry.get("apply_failure") or {}).get("content_hash") == store.content_hash(rec)
+    text = (f"{_sr()._applies(root, [rec])}\n{_failed_line({'proposals': {rec['_key']: entry}}, rec)}"
+            + ("" if same else f"\n{_sr().EDITED}"))
+    return text, ([{"value": "retry", "label": "Retry"}] if same else []) + [
+        {"value": "reject", "label": "Reject"}, {"value": "skip", "label": "Skip for now"}]
+
+
 def _state_entry(root: Path, key: str) -> dict:
     with store.locked_state(root) as state:
         return dict(state["proposals"].get(key) or {})
@@ -514,6 +523,8 @@ def _memory_question(root: Path, group: consolidate.Group) -> str:
 def review_tool(args: dict, **kwargs: Any) -> str:
     """Bridge the agent's form asker into the plugin choice context. ``ask_choice`` drops text that is not one of
     the choices, so what the owner typed is taken from the form's own reply, and only when he submitted it."""
+    if not _sr()._owner_turn():
+        return json.dumps({"ok": False, "message": _sr().NOT_OWNER})
     typed: list[str] = []
     if isinstance(args, dict) and args.get("operation") == "decide":
         from hermes_cli.plugin_choices import asker_bound, bind_asker, clarify_asker
@@ -631,13 +642,12 @@ def _review_tool(args: dict, typed: list[str]) -> str:
     if rec:
         if _current_fingerprint(root, "failed", ids) != fingerprint:
             return encoded({"ok": False, "message": "That decision changed. List again before deciding."})
-        choices = [{"value": value, "label": label} for value, label in
-                   (("retry", "Retry"), ("reject", "Reject"), ("skip", "Skip for now"))]
+        text, choices = _failed_options(root, rec)
         if choice not in [option["value"] for option in choices]:
             return encoded({"ok": False, "message": "That choice is not available. List again."})
         choices.sort(key=lambda option: option["value"] != choice)
         owner_choice = _sr()._ctx.ask_choice(
-            f"Agent recommendation: {choice}. Reason: {reason or 'No reason supplied'}. Confirm or change the choice for {rec['id']}.\n\n{_sr()._applies(root, [rec])}\n{_failed_line({'proposals': {rec['_key']: _state_entry(root, rec['_key'])}}, rec)}",
+            f"Agent recommendation: {choice}. Reason: {reason or 'No reason supplied'}. Confirm or change the choice for {rec['id']}.\n\n{text}",
             choices,
         )
         if owner_choice is None and typed:
@@ -698,7 +708,7 @@ def _ask_failed(root: Path, rec: dict, head: str) -> tuple[Optional[str], str]:
     same = fail.get("content_hash") == store.content_hash(rec)
     question = (f"{head}\n\n{sr._applies(root, [rec])}\nApproval failed: {store.skill_names(rec)} ({rec['_profile']}), id {pid}\n"
                 f"{store._brief(fail.get('reason') or 'no reason recorded', 600)}"
-                + ("" if same else "\nThe proposal was edited after you approved it, so it cannot be retried."))
+                + ("" if same else f"\n{sr.EDITED}"))
     choices = ([{"value": "retry", "label": "Retry"}] if same else []) + [
         {"value": "reject", "label": "Reject"}, {"value": "skip", "label": "Skip for now"}]
     pick = sr._ctx.ask_choice(question, choices)

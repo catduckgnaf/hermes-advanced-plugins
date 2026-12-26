@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.7.15
+
+- **An answer applies only to the content it was given for.** A pending proposal edited under the same id after you answered could still be applied by `/skill-review retry`, by Retry in Review all, by an Inbox answer to the earlier text, or while an approval waited its turn. Retry is now refused for edited content, the Inbox asks again under a new question, and a waiting approval checks the content once more before it applies.
+- **`skill_review_daily` follows `owner_ids`.** In a messaging chat the tool listed and decided for any sender the chat allowed; it now refuses everyone but the owner, like `/skill-review`. Desktop, CLI and TUI are unchanged.
+- **An approval cut off by a gateway restart is no longer lost.** After 30 minutes it is listed as a failed approval that you can retry. If the proposal was edited meanwhile, it is asked again.
+- A memory proposal that edits part of an entry shows the whole entry, the text it replaces and the new text. It showed only the new text.
+- With `all_profiles`, Retry and Reject proposal work on another profile's failed approval in the Inbox that shows it. They always answered "Open the failed approval in its own profile".
+- A published change is reported as a success, not as a problem.
+
 ## 1.7.14
 
 - **A new skill that replaces an old one is one review.** `skill_proposal_explain` takes `replaces`: the names of the existing skills in the same profile that a new skill replaces. The new skill and the pending removal of the old one are then one decision in the Inbox, `/skill-review`, the daily review, the digest and the review and revision batches, whichever was staged first. The choices are Replace, Add new and keep old, Reject both and Skip for now, with Send back where it was offered before.
