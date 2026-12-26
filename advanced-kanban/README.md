@@ -65,6 +65,12 @@ The chain is `escalation_chain` if set, else `chains.kanban_escalation` in the r
 
 **With another escalator (for example a local supervisor script).** The plugin counts only runs that started after the latest route change by anyone, and it skips a card whose route changed in the last 5 minutes, so it never switches twice on the same failures. The other tool must do the same: one that counts runs regardless of a recent `model_override_set` will switch again after the plugin did. Turn one of them off, or make the other skip cards with an Advanced Kanban escalation comment newer than the runs it is judging.
 
+## Worker loop guard
+
+`loop_runs` counts completed worker runs in the last 24 hours since the latest model switch, human or automatic unblock, or release from triage. A `scheduled` run counts, including waits on CI and review; plain time waits do not. `spawn_failed`, `rate_limited` and `reclaimed` runs are ignored. At the limit, the gateway selects the next untried route in the escalation chain and records it through core's `set_model_override`; core uses it on the next spawn and does not interrupt a live run. The limit is evaluated again on the new route. If no route remains, the card is blocked `needs_input` and gets one loop comment and one Advanced Inbox notice. Unblocking it starts a fresh count.
+
+`loop_switch_pinned: true` (default) allows the loop guard to replace a model set by a person. Set it false to stop a pinned card instead. Profiles in `escalation_exclude_profiles` are also stopped rather than switched. These loop rules are separate from `escalate_pinned_models`, which still controls the failure-streak escalation. `loop_runs: 0` leaves the loop guard off.
+
 ## Settings
 
 Set these under `plugins.entries.advanced-kanban.settings` in each profile (the gateway profile's settings drive the gateway pass), or in Hermes' plugin settings form:
@@ -77,13 +83,15 @@ Set these under `plugins.entries.advanced-kanban.settings` in each profile (the 
 | `delegation_endings` | `true` | Check how a turn ends after `delegate_task` (see Delegation endings). |
 | `verify_card_assignee` | `default` | Profile that gets verify cards. |
 | `verify_card_profiles` | `[]` | Other profiles a reply may send its verify card to by naming them, for example `["homeassistant"]`. |
+| `loop_runs` | `0` | Runs in 24 hours on one model before the loop guard switches to the next untried route or stops the card; `0` disables it. Scheduled CI/review waits count; plain time waits and neutral runs do not. |
+| `loop_switch_pinned` | `true` | Let the loop guard replace a model chosen by a person; when false, pinned cards stop at the limit. |
 | `model_escalation` | `true` | Switch a card's model after repeated unfinished runs. |
 | `escalation_threshold` | `2` | Counted runs in a row on one route before switching; `0` disables escalation. |
 | `escalation_chain` | `[]` | Routes to try, `[{"provider": "cpa-main", "model": "luna-latest"}, ...]`; empty uses the fleet policy chain, then the profile's `fallback_providers`. |
 | `escalate_pinned_models` | `false` | Also replace a model that a person or another tool set on the card. |
 | `escalation_exclude_profiles` | `[]` | Assignee profiles whose cards are never escalated, for example `["3dprinting"]`. |
 
-Each setting has an environment fallback used when the setting is unset: `HERMES_ADVANCED_KANBAN_MAX_RELEASES`, `HERMES_ADVANCED_KANBAN_RATE_LIMIT_STREAK` (both deprecated), `HERMES_ADVANCED_KANBAN_MODEL_ESCALATION` (`0` turns it off), `HERMES_ADVANCED_KANBAN_ESCALATION_THRESHOLD`, `HERMES_ADVANCED_KANBAN_ESCALATION_CHAIN` (JSON, or `provider:model,provider:model`) and `HERMES_ADVANCED_KANBAN_ESCALATION_EXCLUDE` (comma list).
+Each setting has an environment fallback used when the setting is unset: `HERMES_ADVANCED_KANBAN_MAX_RELEASES`, `HERMES_ADVANCED_KANBAN_RATE_LIMIT_STREAK` (both deprecated), `HERMES_ADVANCED_KANBAN_MODEL_ESCALATION` (`0` turns it off), `HERMES_ADVANCED_KANBAN_ESCALATION_THRESHOLD`, `HERMES_ADVANCED_KANBAN_ESCALATION_CHAIN` (JSON, or `provider:model,provider:model`) and `HERMES_ADVANCED_KANBAN_ESCALATION_EXCLUDE` (comma list), and `HERMES_ADVANCED_KANBAN_LOOP_RUNS`.
 
 ## Install
 

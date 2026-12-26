@@ -663,6 +663,8 @@ def _back_off_rate_limited(kb, conn, board: Optional[str]) -> None:
 # writes the route; core applies it at the NEXT spawn, so a live run keeps its model.
 ESCALATION_PREFIX = "Advanced Kanban model escalation:"
 EXHAUSTED_PREFIX = "Advanced Kanban model escalation exhausted:"
+LOOP_STOP_PREFIX = "Advanced Kanban loop guard stopped:"
+LOOP_SWITCH_PREFIX = "Advanced Kanban loop guard switched model:"
 FAILED_OUTCOMES = frozenset({"crashed", "timed_out", "gave_up"})
 # Runs that say nothing about the model: the run never really started, or something outside it ended it.
 NEUTRAL_OUTCOMES = frozenset({"spawn_failed", "rate_limited", "reclaimed"})
@@ -757,7 +759,14 @@ def _escalation_settings() -> dict:
         exclude = os.environ.get("HERMES_ADVANCED_KANBAN_ESCALATION_EXCLUDE", "")
     if isinstance(exclude, str):
         exclude = exclude.split(",")
+    loop_runs = _config_int("loop_runs", "HERMES_ADVANCED_KANBAN_LOOP_RUNS", 0)
+    loop_switch_pinned = _setting("loop_switch_pinned")
+    if loop_switch_pinned is None:
+        loop_switch_pinned = True
+    elif isinstance(loop_switch_pinned, str):
+        loop_switch_pinned = loop_switch_pinned.strip().lower() not in _FALSE
     return {"enabled": bool(enabled) and threshold > 0, "threshold": threshold,
+            "loop_runs": loop_runs, "loop_switch_pinned": bool(loop_switch_pinned),
             "pinned": str(_setting("escalate_pinned_models") or "").strip().lower() in ("true", "1", "yes", "on"),
             "chain": _parse_routes(chain) if chain is not None else None,
             "exclude": {str(p).strip().lower() for p in (exclude or []) if str(p).strip()}}
@@ -874,7 +883,7 @@ def _tried_models(conn, task, profile_cfg: dict) -> set[str]:
 def _escalate_models(kb, conn, board: Optional[str]) -> None:
     """Move cards that keep coming back unfinished to the next untried model route."""
     settings = _escalation_settings()
-    if not settings["enabled"] or not hasattr(kb, "set_model_override"):
+    if (not settings["enabled"] and not settings["loop_runs"]) or not hasattr(kb, "set_model_override"):
         return
     now = _now()
     marks = ",".join("?" * len(ESCALATION_STATUSES))
@@ -888,9 +897,83 @@ def _escalate_models(kb, conn, board: Optional[str]) -> None:
             log.warning("model escalation for %s failed: %s", task_id, exc)
 
 
+def _loop_run_count(conn, task, now: int) -> tuple[int, int]:
+    """Runs on the current route since last switch/unblock, and the newest reset timestamp."""
+    events = conn.execute("SELECT kind, created_at FROM task_events WHERE task_id = ? "
+                          "AND kind IN ('model_override_set', 'unblocked', 'specified') ORDER BY id", (task.id,)).fetchall()
+    reset = max((int(e["created_at"]) for e in events), default=0)
+    start = max(reset, now - ESCALATION_LOOKBACK_S)
+    count = 0
+    for run in conn.execute("SELECT id, outcome, summary, started_at FROM task_runs WHERE task_id = ? "
+                            "AND ended_at IS NOT NULL AND started_at > ? ORDER BY started_at DESC, id DESC",
+                            (task.id, start)):
+        outcome = str(run["outcome"] or "").lower()
+        if outcome in NEUTRAL_OUTCOMES:
+            continue
+        summary = str(run["summary"] or "").lower()
+        if outcome == "scheduled" and (summary.startswith("advanced-kanban wait: until ")
+                                        or summary.startswith(BACKOFF_REASON)):
+            continue
+        count += 1
+    return count, reset
+
+
+def _loop_guard(kb, conn, board: Optional[str], task, settings: dict, now: int) -> bool:
+    """Handle a run loop at the next gateway pass; true when the loop guard handled the card."""
+    limit = settings.get("loop_runs", 0)
+    if not limit or task.current_run_id is not None:
+        return False
+    if task.status not in ("ready", "scheduled", "blocked") or getattr(task, "block_kind", None) == "needs_input":
+        return False
+    count, reset = _loop_run_count(conn, task, now)
+    if count < limit:
+        return False
+    # A loop stop is sticky until an explicit unblock or triage release.
+    stopped = conn.execute("SELECT MAX(created_at) FROM task_comments WHERE task_id = ? AND author = 'advanced-kanban' "
+                           "AND body LIKE ?", (task.id, LOOP_STOP_PREFIX + "%")).fetchone()[0]
+    if stopped is not None and int(stopped) >= reset:
+        return False
+    profile = (task.assignee or "default").strip().lower()
+    pinned = _pinned_by_someone(conn, task)
+    may_switch = profile not in settings["exclude"] and (settings["loop_switch_pinned"] or not pinned)
+    profile_cfg = _profile_config(profile)
+    tried = _tried_models(conn, task, profile_cfg)
+    route = next((r for r in _escalation_chain(settings["chain"], profile)
+                  if r["model"].lower() not in tried), None) if may_switch else None
+    previous = task.model_override or (profile_cfg.get("model", {}).get("default")
+                                        if isinstance(profile_cfg.get("model"), dict) else profile_cfg.get("model")) or "the profile's default model"
+    if route is not None and hasattr(kb, "set_model_override"):
+        if not kb.set_model_override(conn, task.id, route["model"], route["provider"]):
+            return False
+        target = f"{route['model']} ({route['provider']})" if route["provider"] else route["model"]
+        kb.add_comment(conn, task.id, "advanced-kanban",
+                       f"{LOOP_SWITCH_PREFIX} {count} worker runs in 24 h without completing on {previous}. "
+                       f"The next spawn uses {target}.")
+        return True
+    reason = (f"{count} worker runs in 24 h without completing on {previous}; "
+              + ("the escalation chain is used up" if may_switch else
+                 "this card's model is pinned or its profile is excluded from switching"))
+    # Do not leave a sticky stop marker until both core state transitions succeed. If either
+    # operation fails, the next gateway pass must be able to retry the stop.
+    if task.status in ("scheduled", "blocked"):
+        if not kb.unblock_task(conn, task.id):
+            return False
+    if not kb.block_task(conn, task.id, reason=f"Advanced Kanban loop guard: {reason}", kind="needs_input"):
+        return False
+    kb.add_comment(conn, task.id, "advanced-kanban",
+                   f"{LOOP_STOP_PREFIX} {reason}. This card is blocked needs_input; unblock it to start a fresh count.")
+    _inbox_notice(task, board, "Card needs you", f"{reason}. The card is blocked needs_input.",
+                  "warning", key=f"kanban:loop:{task.id}")
+    return True
+
+
 def _escalate_card(kb, conn, board: Optional[str], task_id: str, settings: dict, now: int) -> None:
     task = kb.get_task(conn, task_id)
     if task is None or task.status not in ESCALATION_STATUSES:
+        return
+    if _loop_guard(kb, conn, board, task, settings, now):
+        return
+    if not settings["enabled"]:
         return
     profile = (task.assignee or "default").strip().lower()
     if profile in settings["exclude"] or getattr(task, "block_kind", None) == "needs_input" \

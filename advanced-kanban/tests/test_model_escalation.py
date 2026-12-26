@@ -278,6 +278,99 @@ def test_chain_defaults_to_fleet_policy_then_profile_fallbacks(board):
     assert escalate(board)[0].model_override == 'luna-latest'
 
 
+def test_loop_guard_switches_pinned_card_after_scheduled_runs(board):
+    board.settings.update(loop_runs=2, loop_switch_pinned=True)
+    board.kb.set_model_override(board.conn, board.task_id, 'picked-by-user', 'cpa-main')
+    board.clock = int(time.time()) + 60
+    run(board, 'scheduled', 'advanced-kanban wait: CI on example/repo#1')
+    run(board, 'scheduled', 'advanced-kanban wait: CI on example/repo#1')
+    task, comments = escalate(board)
+    assert task.model_override == 'luna-latest'
+    assert len(comments) == 1 and 'loop' in comments[0].lower() and '2' in comments[0]
+
+
+def test_loop_guard_stops_after_chain_is_used_and_notices_once(board):
+    board.settings.update(loop_runs=2, escalation_chain=[{'provider': 'cpa-main', 'model': 'base-model'}])
+    run(board, 'scheduled', 'advanced-kanban wait: CI on example/repo#1')
+    run(board, 'scheduled', 'advanced-kanban wait: CI on example/repo#1')
+    assert escalate(board)[0].status == 'blocked'
+    assert len(board.notices) == 1
+    assert len(escalate(board)[1]) == 1 and len(board.notices) == 1
+
+
+def test_loop_guard_retries_stop_after_failed_block_without_sticky_comment(board, monkeypatch):
+    board.settings.update(loop_runs=1, escalation_chain=[{'provider': 'cpa-main', 'model': 'base-model'}])
+    run(board, 'scheduled', 'advanced-kanban wait: CI on example/repo#1')
+    original_block = board.kb.block_task
+    calls = 0
+
+    def fail_once(conn, task_id, *, reason, kind):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return False
+        return original_block(conn, task_id, reason=reason, kind=kind)
+
+    monkeypatch.setattr(board.kb, 'block_task', fail_once)
+    task, comments = escalate(board)
+    assert task.status == 'ready' and comments == []
+    assert board.notices == []
+
+    task, comments = escalate(board)
+    assert task.status == 'blocked' and task.block_kind == 'needs_input'
+    assert len(comments) == 1 and comments[0].startswith(ak.LOOP_STOP_PREFIX)
+    assert len(board.notices) == 1
+
+
+def test_loop_guard_leaves_a_live_run_untouched(board):
+    board.settings['loop_runs'] = 2
+    run(board, 'scheduled', 'advanced-kanban wait: CI on example/repo#1')
+    run(board, 'scheduled', 'advanced-kanban wait: CI on example/repo#1')
+    live_id = board.conn.execute("SELECT id FROM task_runs WHERE task_id = ? ORDER BY id DESC LIMIT 1",
+                                 (board.task_id,)).fetchone()[0]
+    board.conn.execute("UPDATE tasks SET status = 'running', current_run_id = ? WHERE id = ?",
+                       (live_id, board.task_id))
+    board.conn.commit()
+    task, comments = escalate(board)
+    assert task.model_override is None and comments == []
+
+
+def test_loop_count_excludes_run_started_in_same_second_as_reset(board):
+    board.settings['loop_runs'] = 2
+    run(board, 'scheduled', 'advanced-kanban wait: CI on example/repo#1')
+    tied_second = board.clock + 1
+    run(board, 'scheduled', 'advanced-kanban wait: CI on example/repo#1', started=tied_second)
+    board.conn.execute("INSERT INTO task_events (task_id, kind, payload, created_at) VALUES (?, 'model_override_set', '{}', ?)",
+                       (board.task_id, tied_second))
+    board.conn.commit()
+    task = board.kb.get_task(board.conn, board.task_id)
+    assert ak._loop_run_count(board.conn, task, tied_second + 60)[0] == 0
+
+
+def test_loop_count_resets_on_unblock_and_triage_release(board):
+    board.settings['loop_runs'] = 3
+    for _ in range(2):
+        run(board, 'scheduled', 'advanced-kanban wait: CI on example/repo#1')
+    reset = int(time.time()) + 1
+    board.conn.execute("INSERT INTO task_events (task_id, kind, payload, created_at) VALUES (?, 'unblocked', '{}', ?)",
+                       (board.task_id, reset))
+    board.conn.commit()
+    assert ak._loop_run_count(board.conn, board.kb.get_task(board.conn, board.task_id), reset + 1)[0] == 0
+    reset += 1
+    board.conn.execute("INSERT INTO task_events (task_id, kind, payload, created_at) VALUES (?, 'specified', '{}', ?)",
+                       (board.task_id, reset))
+    board.conn.commit()
+    assert ak._loop_run_count(board.conn, board.kb.get_task(board.conn, board.task_id), reset + 1)[0] == 0
+
+
+def test_loop_guard_disabled_preserves_existing_escalation(board):
+    board.settings['loop_runs'] = 0
+    board.settings['escalation_threshold'] = 10
+    run(board, 'scheduled', 'advanced-kanban wait: CI on example/repo#1')
+    run(board, 'scheduled', 'advanced-kanban wait: CI on example/repo#1')
+    assert escalate(board)[1] == []
+
+
 def test_environment_fallbacks(monkeypatch):
     monkeypatch.setitem(ak._S, 'ctx', None)
     monkeypatch.setenv('HERMES_ADVANCED_KANBAN_MODEL_ESCALATION', 'off')
