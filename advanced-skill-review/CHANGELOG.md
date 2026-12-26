@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.9
+
+- A confirmed Skip leaves the daily decision pending instead of falling through to the reject path.
+
 ## 1.7.8
 
 - Rebuild listed fingerprints from the live pending proposals before applying owner decisions, and revalidate failed-approval rejections under the apply lock.

@@ -540,6 +540,8 @@ def review_tool(args: dict, **_: Any) -> str:
             )
             if owner_choice not in [option["value"] for option in choices]:
                 return encoded({"ok": True, "message": f"{', '.join(ids)} left pending; no owner choice was recorded."})
+            if owner_choice == "skip":
+                return encoded({"ok": True, "message": f"{', '.join(ids)} left pending; skipped by the owner."})
             validate = lambda: _current_fingerprint(root, kind, ids) == fingerprint
             if kind == "skill":
                 message = _sr()._answer_group(root, group, owner_choice, validate=validate)
