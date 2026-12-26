@@ -8,6 +8,8 @@ Simple on purpose: one tool and one hook. A worker wait schedules the current ca
 
 A worker that must wait on CI, a PR review, a merge or a time calls `kanban_wait_then`. The plugin records the condition, deadline, card ID and `then` instructions atomically under `<root home>/plugin-data/advanced-kanban/waits.json`, then parks that same card in Scheduled. On each gateway dispatcher tick it checks GitHub waits at most every 2 minutes using `gh` and existing `_check_*` logic (time waits are checked every tick). When met or timed out, it comments with the outcome and `then` instructions, unblocks that card back to Ready, and removes the wait record. The release comment writes PR links as `owner/repo#N`. It does not get the card past core's `active_pr` respawn guard, which holds a Ready card for 24 hours after a comment with a GitHub PR URL unless a handoff follows it: core decides when the released card respawns. So a released wait on a card that already links a PR can sit in Ready for up to 24 hours before a worker picks it up. The plugin does not write assignment events to get past the guard (core deliberately refuses to count a same-profile re-assign as a handoff); a release that counts sooner belongs in core, see NousResearch/hermes-agent#146101. The next worker reads the release comment and continues the same card. Repeated waits on that card do not create more cards.
 
+A delegated subagent is refused, as core's card tools refuse it, and so is a worker whose run was replaced. Secrets in the text the plugin stores on a card are masked with core's redactor.
+
 A chat caller has no current card, so it must pass `assignee`; the plugin creates exactly one continuation card, schedules it in the same way and subscribes the calling chat to it, as core's `kanban_create` does, so that chat hears when the card is done, blocked or in triage.
 
 | `wait_for` | Closes when | Default deadline |
@@ -43,7 +45,7 @@ A worker's `time` wait on its own card shorter than 10 minutes restarts the card
 
 ## Respawn budget
 
-Every release returns the card to Ready, where core starts a fresh worker that rereads the whole card. Each card gets 4 plugin releases per 24 hours, counted from the plugin's own release comments on the board. Once they are used, `kanban_wait_then` on that card is refused with a message telling the worker to finish, complete or block it, and a wait that resolves anyway (one recorded before the budget filled) leaves the card Blocked (`needs_input`) with the outcome in a comment instead of starting another worker. Set `max_releases` to change the limit.
+Every release returns the card to Ready, where core starts a fresh worker that rereads the whole card. Each card gets 4 plugin releases per 24 hours, counted from the plugin's own release comments on the board. Once they are used, `kanban_wait_then` on that card is refused with a message telling the worker to finish, complete or block it, and a wait that resolves anyway (one recorded before the budget filled) leaves the card Blocked (`needs_input`) with the outcome in a comment instead of starting another worker. Set `max_releases` to change the limit; `0` turns it off.
 
 ## Rate-limit backoff
 

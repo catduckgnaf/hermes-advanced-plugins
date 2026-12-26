@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.6
+
+- `max_releases: 0` turns the release limit off, as documented. It refused every wait and blocked every card whose wait resolved.
+- A `ci` wait reads every page of check runs and statuses. With more than 100 check runs or 30 statuses, a failing or unfinished one past the first page was missed and the outcome could say GREEN.
+- `kanban_wait_then` refuses a delegated subagent, as core's card tools do, and a worker whose run was replaced can no longer park the card under the run that took over.
+- Secrets are masked with core's redactor in the text this plugin stores: wait instructions, card titles and bodies, release comments and the failed verify card notice.
+- A turn that receives one subagent's result and dispatches another gets the `**Waiting:**` line. It was skipped.
+- A triage notice the Advanced Inbox could not store is tried again on the next pass instead of being recorded as sent.
+- CI runs the delegation ending and Kanban access tests, which were in the repository but not in the workflow.
+
 ## 1.2.5
 
 - **Verify cards need Kanban access.** The verify card for an unverified Blocked reply is opened only where `kanban_wait_then` would be available: core's Kanban gate is asked for the chat's own platform. A chat without Kanban, a delegated subagent, or a check that fails opens no card and leaves the reply as it is.
