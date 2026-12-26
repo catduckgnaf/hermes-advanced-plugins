@@ -3,7 +3,7 @@
 ## 1.7.13
 
 - The README describes Review all as it has worked since 1.7.3: an agent turn in the `digest_profile`, with that profile's model, where `skill_review_daily` asks you to confirm each choice. It also says that `/skill-review daily` only lists in local sessions, and discloses the second tool, what the model receives and the private Hermes APIs used to ask you.
-- The Review all prompt says "the owner" instead of a personal name.
+- The Review all prompt says "the owner" instead of a personal name, and says that a typed comment sends a skill proposal back for revision but leaves a memory proposal pending.
 
 ## 1.7.12
 
