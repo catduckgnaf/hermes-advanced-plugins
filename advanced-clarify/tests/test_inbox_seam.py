@@ -62,6 +62,42 @@ def test_questions_carry_their_section_and_options(env):
     assert not {"nonce", "chat", "msg", "revise_msg", "dirty"} & set(skill)
 
 
+def test_profiles_are_visible_and_caller_can_target_multiple_profiles(env):
+    result = acl._tool({"question": "Shared question", "why": "Shared work", "key": "q-profiles",
+                        "profiles": ["coding", "homelab"]})
+    assert __import__("json").loads(result)["profiles"] == ["coding", "homelab"]
+    st = acl.store()
+    try:
+        st.ingest_spool(env.dir)
+    finally:
+        st.close()
+    item = next(i for i in acl.inbox_questions()["items"] if i["key"] == "q-profiles")
+    assert item["profile"] == "homelab" and item["profiles"] == ["coding", "homelab"]
+    text, _buttons = core.render(row("q-profiles"), core.view(row("q-profiles"), {}))
+    assert "Applies to: coding, homelab" in text
+
+
+def test_profiles_default_to_asking_profile(env):
+    ask("q-default", profile="coding")
+    item = next(i for i in acl.inbox_questions()["items"] if i["key"] == "q-default")
+    assert item["profiles"] == ["coding"]
+
+
+def test_done_routes_mark_questions_read(env):
+    ask("q-answer")
+    assert acl.inbox_answer("q-answer", "a")["item"]["read"]
+    ask("q-clear")
+    st = acl.store()
+    try:
+        st.apply_event({"op": "clear", "key": "q-clear"})
+        assert st.get("q-clear")["read_at"] is not None
+        ask("q-resolve")
+        st.act("q-resolve", "resolve", note="check passed")
+        assert st.get("q-resolve")["read_at"] is not None
+    finally:
+        st.close()
+
+
 def test_answer_takes_the_telegram_path(env):
     ask("kanban:t_42:abcd", title="Which disk?", options=["sdb", "sdc"], task="t_42")
     res = acl.inbox_answer("kanban:t_42:abcd", "o1", count=1)

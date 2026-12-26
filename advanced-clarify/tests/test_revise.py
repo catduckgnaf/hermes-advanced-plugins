@@ -123,7 +123,8 @@ def test_revise_kept_even_when_card_fails(env, monkeypatch):
 
 def test_revise_reaches_worker_card_as_comment(env, monkeypatch):
     monkeypatch.setenv("HERMES_KANBAN_TASK", "t_7")
-    out = json.loads(acl._tool({"question": "Which DNS?", "why": "cutover"}))
+    out = json.loads(acl._tool({"question": "Which DNS?", "why": "cutover", "profiles": ["coding", "homelab"]}))
+    assert out["profiles"] == ["coding", "homelab"]
     st = acl.store()
     st.ingest_spool(env)
     st.mark_delivered(out["key"], "42", "9")
@@ -132,6 +133,7 @@ def test_revise_reaches_worker_card_as_comment(env, monkeypatch):
     acl.handle_reply(42, 9, "Neither, ask the ISP", 111)
     acl.housekeeping(st, {})
     assert calls[0][1] == "comment" and "revise: Neither, ask the ISP" in calls[0][-1]
+    assert "Applies to: coding, homelab" in calls[0][-1]
     assert st.get(out["key"])["kanban"] == "done"
 
 

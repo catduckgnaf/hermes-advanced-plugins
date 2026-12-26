@@ -149,6 +149,8 @@ SCHEMA = {
                 "required": ["label"], "additionalProperties": False}},
             "recommended": {"type": "string", "description": "Label of the option you recommend."},
             "key": {"type": "string", "description": "Stable id for dedupe, e.g. 'backup:nightly'."},
+            "profiles": {"type": "array", "items": {"type": "string"},
+                         "description": "Profiles this question applies to; defaults to the asking profile."},
         },
         "required": ["question", "why"],
         "additionalProperties": False,
@@ -172,13 +174,14 @@ def _tool(args: Any, **_: Any) -> str:
                                                   f"{_S['profile']}:{digest}")
         how = ask({"op": "ask", "key": key, "title": question[:120], "text": question, "why": args.get("why"),
                    "options": args.get("options") or [], "recommended": args.get("recommended"),
-                   "profile": _S["profile"], "source": source, "task": task,
+                   "profile": _S["profile"], "profiles": args.get("profiles") or [_S["profile"]],
+                   "source": source, "task": task,
                    "board": os.environ.get("HERMES_KANBAN_BOARD")})
         nxt = (f"Now call kanban_block on {task} with kind='needs_input' and this question as the reason, "
                "then end. The answer comes back as a card comment and the card is unblocked." if task else
                "Do not wait for the answer in this run. Read it later with `hermes clarify answer --key "
                f"{key}`, or act on it when the owner replies.")
-        return json.dumps({"ok": how.startswith(("spooled", "sent")), "key": key, "delivery": how, "next": nxt})
+        return json.dumps({"ok": how.startswith(("spooled", "sent")), "key": key, "profiles": args.get("profiles") or [_S["profile"]], "delivery": how, "next": nxt})
     except Exception as exc:
         return json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
 
@@ -217,7 +220,8 @@ def apply(st: core.Store, row: dict, action: str) -> str:
         owner = v["owner"] or _S["profile"]
         ok, out = _hermes("kanban", "create", f"{v['title']}: {opt['label']}"[:200], "--assignee", owner,
                           "--body", f"{opt.get('text') or opt['label']}\n\nFrom Advanced Clarify question "
-                          f"{row['key']}:\n{v['text']}", "--idempotency-key", f"acl:{row['key']}:{row['count']}")
+                          f"{row['key']}:\n{v['text']}\n\nApplies to: {', '.join(_profiles(row))}",
+                          "--idempotency-key", f"acl:{row['key']}:{row['count']}")
         if not ok:
             return f"Could not create the card: {out}"
         st.act(row["key"], "answer", answer=opt["label"], note=f"card for {owner}")
@@ -423,8 +427,10 @@ def _kanban_followup(st: core.Store, row: dict) -> None:
     board = ["--board", row["board"]] if row.get("board") else []
     state = row["kanban"]
     if state == "pending":
-        ok, out = _hermes("kanban", *board, "comment", row["task"], "--author", "advanced-clarify",
-                          f"Owner answered via Advanced Clarify ({row['key']}): {row['answer'] or row['state']}")
+        answer = f"Owner answered via Advanced Clarify ({row['key']}): {row['answer'] or row['state']}"
+        if profiles := _profiles(row):
+            answer += f"\nApplies to: {', '.join(profiles)}"
+        ok, out = _hermes("kanban", *board, "comment", row["task"], "--author", "advanced-clarify", answer)
         state = "commented" if ok else state
     if state == "commented":
         status = _card_status(board, row["task"])
@@ -621,6 +627,14 @@ def telegram_for_questions() -> bool:
     return not _INBOX["active"]
 
 
+def _profiles(row: dict) -> list:
+    try:
+        profiles = json.loads(row.get("profiles") or "[]")
+    except (TypeError, ValueError):
+        profiles = []
+    return profiles or ([row["profile"]] if row.get("profile") else [])
+
+
 def _question(row: dict, books: dict) -> dict:
     v = core.view(row, core.match_runbook(books, row["key"]))
     answer = row.get("answer") or ""
@@ -629,6 +643,7 @@ def _question(row: dict, books: dict) -> dict:
             row["key"], row.get("section") or ("kanban" if row.get("task") else None)),
         "state": row["state"], "count": row["count"], "level": "info", "needs_you": row["state"] == "open",
         "read": row.get("read_at") is not None, "cleared": False, "profile": row.get("profile") or "",
+        "profiles": _profiles(row),
         "source": row.get("source") or "", "task": row.get("task") or "", "board": row.get("board") or "",
         "first_seen": row.get("first_seen"), "last_seen": row.get("last_seen"), "title": v["title"],
         "text": v["text"] if v["text"] != v["title"] else "", "why": v["why"], "need": v["need"],
@@ -816,6 +831,7 @@ def _cli_setup(parser: Any) -> None:
     a.add_argument("--need")
     a.add_argument("--option", action="append", default=[], metavar="LABEL")
     a.add_argument("--recommended")
+    a.add_argument("--profile", dest="profiles", action="append", help="Profile this question applies to (repeatable)")
     a.add_argument("--inbox-only", action="store_true", help="Answer in the Advanced Inbox only, never Telegram")
     a.add_argument("text", nargs="?", default="")
     for name, text in (("clear", "The problem went away: mark it resolved"),
@@ -833,6 +849,7 @@ def _cli(args: Any) -> None:
         if cmd == "ask":
             ev.update(title=args.title, text=args.text, why=args.why, need=args.need, options=args.option,
                       recommended=args.recommended, profile=os.environ.get("HERMES_PROFILE") or _S["profile"],
+                      profiles=args.profiles or [os.environ.get("HERMES_PROFILE") or _S["profile"]],
                       source="script", channel="inbox" if args.inbox_only else None)
         try:
             how = ask(ev)
