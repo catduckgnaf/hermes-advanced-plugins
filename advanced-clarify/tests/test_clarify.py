@@ -62,11 +62,12 @@ def test_clear_resolves_and_recurrence_reopens_with_new_message(tmp_path):
     ask(st)
     st.mark_delivered("k1", "42", "7")
     assert st.apply_event({"op": "clear", "key": "k1"}) == "cleared"
-    assert st.get("k1")["state"] == "resolved"
+    assert st.get("k1")["state"] == "resolved" and st.get("k1")["read_at"]  # nothing left to read
     assert st.apply_event({"op": "clear", "key": "k1"}) == "ignored"
     assert ask(st) == "reopened"
     row = st.get("k1")
     assert row["state"] == "open" and row["msg"] is None and row["nonce"] and row["count"] == 2
+    assert row["read_at"] is None
 
 
 def test_answered_question_stays_answered_on_repeat(tmp_path):

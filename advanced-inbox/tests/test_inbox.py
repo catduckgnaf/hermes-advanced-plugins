@@ -153,6 +153,9 @@ def test_inbox_spool_cli(env, capsys):
     assert (r["section"], r["level"], r["task"], r["text"]) == ("kanban", "success", "t_9", "owner/repo#12 is green")
     assert sp.main(["notify", "--title", "x"]) == 0 and capsys.readouterr().out.strip() == "telegram"
     assert sp.main(["notify", "--title", ""]) == 2
+    assert get("kanban:wait:t_9")["read_at"] is None
+    assert sp.main(["read", "--key", "kanban:wait:t_9", "--key", "unknown:key"]) == 0
+    assert get("kanban:wait:t_9")["read_at"]
 
 
 # ------------------------------------------------------------------ the hub over Advanced Clarify

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.7.12
+
+- **Other in the daily review sends the proposal back with your words.** Text typed instead of a choice was dropped and reported as "no owner choice was recorded". It now goes to the author as the comment on the revision card, for every proposal of a grouped decision, and for a failed approval. A new comment also reaches a card that already lists the proposal. Cancel and timeout still leave the item pending. A memory proposal cannot be revised: it stays pending and your text is in the reply and the log.
+- **Every question names the profiles it applies to**, in the daily review, the Advanced Inbox and `/skill-review`, with the other profiles a published skill change reaches.
+- **Decided means read.** Once a decision is made by any route, its Advanced Inbox notice and Advanced Clarify question are marked read in the profile that holds them, and so is the daily notice when nothing is left. Needs Advanced Inbox 0.3.7 and Advanced Clarify 1.2.2.
+- A gateway no longer withdraws another profile's open memory question.
+- `/skill-review daily` in a messaging chat still cannot read typed text (Hermes does not pass it on); it now says to use `/skill-review revise <id> <what to change>`.
+
 ## 1.7.11
 
 - Skill freshness checks now skip hidden directories such as `.archive`, matching core's live skill lookup so archived copies cannot make valid proposals appear stale.

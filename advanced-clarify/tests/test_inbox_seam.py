@@ -1,7 +1,10 @@
 """The Advanced Inbox seam (inbox_questions / inbox_answer / inbox_mark) and question delivery that follows
 the Inbox (setting ``deliver``)."""
 import asyncio
+import importlib.util
+import json
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -60,6 +63,76 @@ def test_questions_carry_their_section_and_options(env):
     assert skill["type"] == "question" and skill["needs_you"] and not skill["read"]
     assert skill["options"][0] == {"action": "o0", "label": "Approve", "description": "", "recommended": True}
     assert not {"nonce", "chat", "msg", "revise_msg", "dirty"} & set(skill)
+
+
+def test_profiles_are_visible_and_caller_can_target_multiple_profiles(env):
+    result = acl._tool({"question": "Shared question", "why": "Shared work", "key": "q-profiles",
+                        "profiles": ["coding", "homelab"]})
+    assert json.loads(result)["profiles"] == ["coding", "homelab"]
+    st = acl.store()
+    try:
+        st.ingest_spool(env.dir)
+    finally:
+        st.close()
+    item = next(i for i in acl.inbox_questions()["items"] if i["key"] == "q-profiles")
+    assert item["profile"] == "homelab" and item["profiles"] == ["coding", "homelab"]
+    text, _buttons = core.render(row("q-profiles"), core.view(row("q-profiles"), {}))
+    assert "Applies to: coding, homelab" in text
+
+
+def test_profiles_default_to_asking_profile(env):
+    ask("q-default", profile="coding")
+    item = next(i for i in acl.inbox_questions()["items"] if i["key"] == "q-default")
+    assert item["profiles"] == ["coding"]
+
+
+def test_a_question_from_before_the_upgrade_still_names_its_profile(env):
+    ask("q-old", profile="coding")
+    st = acl.store()
+    try:
+        st.db.execute("UPDATE q SET profiles=NULL WHERE key='q-old'")
+        st.db.commit()
+    finally:
+        st.close()
+    text, _buttons = core.render(row("q-old"), core.view(row("q-old"), {}))
+    assert "Applies to: coding" in text
+    assert next(i for i in acl.inbox_questions()["items"] if i["key"] == "q-old")["profiles"] == ["coding"]
+
+
+def test_a_question_without_a_profile_names_none(env):
+    ask("q-anon")
+    assert core.profiles_of(row("q-anon")) == []
+
+
+def test_fast_path_ask_takes_profiles(env):
+    spec = importlib.util.spec_from_file_location("acl_fast", Path(acl.__file__).with_name("clarify_spool.py"))
+    fast = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fast)
+    assert fast.main(["ask", "--key", "q-fast", "--profile", "coding", "--profile", "homelab", "Shared?"]) == 0
+    st = acl.store()
+    try:
+        st.ingest_spool(env.dir)
+        assert json.loads(st.get("q-fast")["profiles"]) == ["coding", "homelab"]
+    finally:
+        st.close()
+
+
+def test_done_routes_mark_questions_read(env):
+    ask("q-answer")
+    assert acl.inbox_answer("q-answer", "a")["item"]["read"]
+    ask("q-clear")
+    st = acl.store()
+    try:
+        st.apply_event({"op": "clear", "key": "q-clear"})
+        assert st.get("q-clear")["read_at"] is not None
+        ask("q-resolve")
+        st.act("q-resolve", "resolve", note="check passed")
+        assert st.get("q-resolve")["read_at"] is not None
+        ask("q-ack")
+        st.act("q-ack", "ack")
+        assert st.get("q-ack")["read_at"] is not None
+    finally:
+        st.close()
 
 
 def test_answer_takes_the_telegram_path(env):

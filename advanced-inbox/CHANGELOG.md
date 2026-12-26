@@ -8,6 +8,11 @@
 - Work on it chosen in that chat is started by the open Desktop app, once, in the item's own profile. `runs.db` gets a `handoff` column.
 - New routes `POST /review-all` and `POST /run-claim`.
 
+## 0.3.7
+
+- `inbox_spool.py read --key KEY` marks notices read, so a plugin can settle a notice once what it was about is decided.
+- A question that applies to several profiles lists all of them (needs Advanced Clarify 1.2.2).
+
 ## 0.3.6
 
 - Review all uses the updated single owner confirmation flow in Advanced Skill Review.

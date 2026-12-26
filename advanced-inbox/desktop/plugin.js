@@ -667,7 +667,8 @@ function wantsPopup(item, mode) {
 }
 
 function Meta({ item, showSection }) {
-  const bits = [item.profile, item.source && !['notice', 'script', item.section].includes(item.source) ? item.source : '',
+  const profiles = item.type === 'question' && Array.isArray(item.profiles) ? item.profiles.join(', ') : item.profile
+  const bits = [profiles, item.source && !['notice', 'script', item.section].includes(item.source) ? item.source : '',
     item.count > 1 ? `${item.type === 'notice' ? 'repeated' : 'seen'} ${item.count}x` : '', ago(item.last_seen)]
   return jsxs('div', { className: 'acl-item-meta', children: [
     showSection && jsx(Badge, { variant: 'muted', size: 'xs', children: item.section_label }),
