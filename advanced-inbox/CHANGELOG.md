@@ -7,7 +7,7 @@
 - New agent tool `inbox_review`, offered only while the button is on. It covers only the section and filter Review all was opened for, which the Inbox records itself. It lists the waiting items in pages, marked as untrusted data, and asks you itself before each change: clear, mark read, leave, one of the notice's fix actions, Work on it, or the answer to an Advanced Clarify question. Finished notices can be cleared as one group. An item that was posted again or handled meanwhile is shown again instead of changed, and no answer changes nothing. Skill and memory proposals are decided only through `skill_review_daily`.
 - Work on it chosen in that chat is started by the open Desktop app, once, in the item's own profile. `runs.db` gets a `handoff` column.
 - New routes `POST /review-all` and `POST /run-claim`.
-- A fix action, from the page or a review, is claimed in one write right before its plugin runs. It no longer starts on a notice that was posted again, cleared or fixed since, and its outcome is not written on a newer post.
+- A fix action, from the page or a review, is claimed in one write right before its plugin runs. It no longer starts on a notice that was posted again, cleared or fixed since, and its outcome is not written on a newer post. Two requests for the same fix at the same time run it once; the second is told that a fix is already running. `inbox.db` gets a `fix_claim` column.
 
 ## 0.3.7
 

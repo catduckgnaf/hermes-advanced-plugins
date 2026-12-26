@@ -485,7 +485,8 @@ class Hub:
         ``{ok, message, done}``: ``done`` resolves the notice (level success, no more actions); ``ok`` without
         ``done`` means the plugin is still working and will post the outcome under the same key; not ``ok`` keeps
         it an error with the message, and its actions, so it can be tried again. The notice is claimed right before
-        the plugin runs, so a fix chosen for ``row`` never starts on a newer post of it. Never raises."""
+        the plugin runs, so a fix chosen for ``row`` never starts on a newer post of it, and two requests for the
+        same post run it once. Never raises."""
         found = next((a for a in core.load_actions(row.get("actions"))
                       if isinstance(a, dict) and a.get("id") == action_id), None)
         if row["cleared_at"] is not None or found is None:
@@ -497,7 +498,11 @@ class Hub:
         if mod is None:
             return {"ok": False, "message": f"{plugin or 'The plugin'} is not enabled in this profile, so it cannot "
                                             "run this fix here."}
-        if not st.claim_fix(row):
+        claim = st.claim_fix(row)
+        if claim is None:
+            now = st.get(row["key"])
+            if now and (now["count"], now["last_seen"]) == (row["count"], row["last_seen"]) and (now["fix_claim"] or 0) > 0:
+                return {"ok": False, "message": "A fix is already running on this notice."}
             return dict(CHANGED)
         try:
             res = mod.inbox_fix(row["key"], action_id, dict(found.get("args") or {}))
@@ -511,9 +516,11 @@ class Hub:
         # or any other newer post stands.
         seen = (row["count"], row["last_seen"])
         if ok:
-            st.fixed(row["key"], f"{found['label']}: {message}", "success" if done else "info", keep_actions=False, seen=seen)
+            st.fixed(row["key"], f"{found['label']}: {message}", "success" if done else "info", keep_actions=False,
+                     seen=seen, claim=claim)
         else:
-            st.fixed(row["key"], f"{found['label']} failed: {message}", "error", keep_actions=True, seen=seen)
+            st.fixed(row["key"], f"{found['label']} failed: {message}", "error", keep_actions=True, seen=seen,
+                     claim=claim)
         self.broadcast()
         return {"ok": ok, "message": message, "item": self._notice(st.get(row["key"]))}
 

@@ -33,6 +33,7 @@ WAIT_KEY_PREFIX = "kanban:wait:"   # Advanced Kanban's wait notice key, one per 
 # its ``inbox_fix`` seam. Alerts, Custom and Questions have no plugin behind them to run a fix.
 FIX_PLUGINS = {"skill-review": "advanced-skill-review", "cron": "advanced-cron", "kanban": "advanced-kanban"}
 MAX_ACTIONS = 4
+CLAIM_SECONDS = 600   # a fix whose process died frees its notice after this long
 ACTION_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 # ``fix`` (the default) runs in the plugin; ``chat`` opens a new chat and submits the normal-turn prompt the plugin's
 # ``inbox_chat`` seam gives at click time. The prompt is never stored on the notice or taken from the page.
@@ -47,11 +48,12 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS notice(
   key TEXT PRIMARY KEY, section TEXT NOT NULL, level TEXT NOT NULL, title TEXT, text TEXT, profile TEXT,
   source TEXT, task TEXT, board TEXT, count INTEGER NOT NULL DEFAULT 1, first_seen REAL, last_seen REAL,
-  read_at REAL, cleared_at REAL, actions TEXT, note TEXT);
+  read_at REAL, cleared_at REAL, actions TEXT, note TEXT, fix_claim REAL);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 """
-# Columns added after 0.1.5; an older inbox.db gets them on open.
-LATER_COLUMNS = {"actions": "TEXT", "note": "TEXT"}
+# Columns added after 0.1.5; an older inbox.db gets them on open. ``fix_claim``: when the last fix on this post started,
+# negative once it ended, NULL when none ran.
+LATER_COLUMNS = {"actions": "TEXT", "note": "TEXT", "fix_claim": "REAL"}
 
 
 def clean_actions(raw: Any, section: str) -> Optional[str]:
@@ -277,7 +279,7 @@ class Store:
             if self.db.execute("SELECT 1 FROM notice WHERE key=?", (ev["key"],)).fetchone():
                 sets = ", ".join(f"{k}=?" for k in fields)
                 self.db.execute(f"UPDATE notice SET {sets}, count=count+1, last_seen=?, read_at=NULL, "
-                                "cleared_at=NULL, note=NULL WHERE key=?", (*fields.values(), ev["ts"], ev["key"]))
+                                "cleared_at=NULL, note=NULL, fix_claim=NULL WHERE key=?", (*fields.values(), ev["ts"], ev["key"]))
                 how = "repeat"
             else:
                 cols = ", ".join(fields)
@@ -321,27 +323,34 @@ class Store:
                                "AND last_seen=? AND cleared_at IS NULL",
                                (now, now if clear else None, key, count, last_seen)).rowcount > 0
 
-    def claim_fix(self, row: dict) -> bool:
+    def claim_fix(self, row: dict) -> Optional[float]:
         """Take one notice for a fix, in one write, only while it is still exactly the ``row`` the fix comes from: not
-        posted again, cleared, or fixed by someone else since. Marks it read, as every fix does. No lock is held while
-        the fix runs, because the plugin posts its outcome under the same key."""
-        return self.db.execute("UPDATE notice SET read_at=COALESCE(read_at, ?) WHERE key=? AND count=? AND last_seen=? "
-                               "AND actions IS ? AND cleared_at IS NULL",
-                               (self.clock(), row["key"], row["count"], row["last_seen"], row["actions"])).rowcount > 0
+        posted again, cleared, or claimed by another fix since, whether that one still runs or already ended. Answers
+        the claim to give ``fixed``, or None. Marks it read, as every fix does. No lock is held while the fix runs,
+        because the plugin posts its outcome under the same key; ``fix_claim`` keeps a second request out instead."""
+        now = self.clock()
+        got = self.db.execute("UPDATE notice SET read_at=COALESCE(read_at, ?), fix_claim=? WHERE key=? AND count=? AND "
+                              "last_seen=? AND actions IS ? AND cleared_at IS NULL AND fix_claim IS ? AND "
+                              "(fix_claim IS NULL OR fix_claim<?)",  # an ended claim is negative, so below any cutoff
+                              (now, now, row["key"], row["count"], row["last_seen"], row["actions"], row["fix_claim"],
+                               now - CLAIM_SECONDS)).rowcount
+        return now if got else None
 
-    def fixed(self, key: str, note: str, level: Optional[str], keep_actions: bool, seen: Optional[tuple] = None) -> bool:
+    def fixed(self, key: str, note: str, level: Optional[str], keep_actions: bool, seen: Optional[tuple] = None,
+              claim: Optional[float] = None) -> bool:
         """Record the outcome of a fix on one notice: ``note`` says what happened, ``level`` (if given) replaces
         the level, and the actions go unless ``keep_actions`` (a failed fix can be tried again). Read either way:
-        the owner just acted on it. ``seen``: only while the notice is still at this ``(count, last_seen)``."""
-        sets, values = ["note=?", "read_at=COALESCE(read_at, ?)"], [note[:500], self.clock()]
+        the owner just acted on it. ``seen``: only while the notice is still at this ``(count, last_seen)``. ``claim``: only while
+        that ``claim_fix`` still holds it. The claim ends here."""
+        sets, values = ["note=?", "read_at=COALESCE(read_at, ?)", "fix_claim=-ABS(fix_claim)"], [note[:500], self.clock()]
         if level in LEVELS:
             sets.append("level=?")
             values.append(level)
         if not keep_actions:
             sets.append("actions=NULL")
-        same = " AND count=? AND last_seen=?" if seen else ""
+        same = (" AND count=? AND last_seen=?" if seen else "") + (" AND fix_claim=?" if claim is not None else "")
         return self.db.execute(f"UPDATE notice SET {', '.join(sets)} WHERE key=?{same}",
-                               (*values, key, *(seen or ()))).rowcount > 0
+                               (*values, key, *(seen or ()), *(() if claim is None else (claim,)))).rowcount > 0
 
     def purge(self) -> int:
         """Drop notices cleared, or read, more than ``KEEP_DAYS`` ago. A successful Wait released notice is hidden

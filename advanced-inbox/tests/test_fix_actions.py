@@ -117,7 +117,7 @@ def test_an_older_store_gains_the_columns(env):
     db.commit()
     db.close()
     failed()
-    assert row("old")["actions"] is None and json.loads(row()["actions"]) == ACTIONS
+    assert row("old")["actions"] is None and row("old")["fix_claim"] is None and json.loads(row()["actions"]) == ACTIONS
 
 
 def test_a_repost_replaces_actions_and_drops_the_note(env):
@@ -178,6 +178,54 @@ def test_an_outcome_is_recorded_only_on_the_post_that_was_fixed(env):
         assert not st.fixed(KEY, "Retry: done", "success", keep_actions=False, seen=(old["count"], old["last_seen"]))
         assert row()["note"] is None and row()["level"] == "error" and not st.claim_fix(old) and row()["read_at"] is None
         assert st.claim_fix(row())
+
+
+@pytest.mark.parametrize("second", ["retry", "reject"])
+def test_two_requests_at_once_run_one_fix(env, second):
+    failed()
+    seam, late = Seam({"ok": False, "message": "Skill still missing"}), []
+
+    def another_request():  # arrives while the first fix is still inside the plugin
+        if not late:
+            late.append(None)
+            late[0] = hub(seam).act(KEY, "fix", fix=second)
+    seam.post = another_request
+    out = hub(seam).act(KEY, "fix", fix="retry")
+    assert seam.calls == [(KEY, "retry", ARGS)]
+    assert not late[0]["ok"] and "already running" in late[0]["message"]
+    assert out["item"]["note"] == "Retry failed: Skill still missing"
+    # The failed fix ended its claim, so the owner can try again.
+    hub(seam).act(KEY, "fix", fix="retry")
+    assert len(seam.calls) == 2
+
+
+def test_a_request_from_before_a_failed_fix_does_not_run_it_again(env):
+    failed()
+    seam = Seam({"ok": False, "message": "Skill still missing"})
+    first = []
+
+    def slow_lookup(name):  # this request read the notice; another one runs the whole fix before it can claim
+        if not first:
+            first.append(None)
+            first[0] = hub(seam).act(KEY, "fix", fix="retry")
+        return seam
+    late = hub_mod.Hub(clarify=lambda: None, broadcast=lambda: None, fixer=slow_lookup).act(KEY, "fix", fix="retry")
+    assert late["changed"] and len(seam.calls) == 1 and first[0]["message"] == "Skill still missing"
+
+
+def test_a_claim_left_by_a_dead_process_expires(env):
+    failed()
+    now = [1000.0]
+    with core.Store(clock=lambda: now[0]) as st:
+        dead = st.claim_fix(st.get(KEY))
+        assert dead == 1000.0
+        now[0] += core.CLAIM_SECONDS
+        assert st.claim_fix(st.get(KEY)) is None
+        now[0] += 1
+        claim = st.claim_fix(st.get(KEY))
+        assert claim == now[0]
+        assert not st.fixed(KEY, "late", "success", keep_actions=False, claim=dead)
+        assert st.fixed(KEY, "done", "success", keep_actions=False, claim=claim)
 
 
 def test_only_offered_fixes_run(env):
