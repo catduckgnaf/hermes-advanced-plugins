@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.6
+
+- When a summary call stalls, Hermes retries once with its fallback route pinned. That retry now goes straight to the pinned route; it used to ask the local model again first, the backend that had just stalled.
+- A local reply cut off at `hybrid_max_tokens` loses its unfinished last section, and the rules text stands in for it. The half-written section used to be kept as if complete.
+- Changing the `compression:` settings of a running session also clears Hermes' ineffective-compaction strikes, as core does when it recomputes the trigger. Two strikes against the old threshold kept automatic compaction paused.
+
 ## 0.1.5
 
 - Fix chats dying with "This turn did not complete" on Hermes 1.1.0. Core now passes `ignore_cooldown` to the compaction check, and the engine's version of that check rejected it with a `TypeError` before any model call. The engine now passes through every argument core sends.
