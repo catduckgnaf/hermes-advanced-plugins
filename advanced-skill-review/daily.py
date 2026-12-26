@@ -595,7 +595,12 @@ def _review_tool(args: dict, **_: Any) -> str:
         if owner_choice == "skip":
             return encoded({"ok": True, "message": f"{rec['id']} skipped; still pending."})
         if owner_choice == "retry":
-            return encoded({"ok": True, "message": _sr()._approve_in_background(root, rec, validate=validate)})
+            # The retry clears apply_failure before its worker takes the apply lock. Preserve the
+            # confirmed payload independently of the waiting list while the retry is in flight.
+            def validate_retry():
+                current = store.find(root, rec["_key"], all_profiles=True)
+                return bool(current and store.payload_hash(current) == store.payload_hash(rec))
+            return encoded({"ok": True, "message": _sr()._approve_in_background(root, rec, validate=validate_retry)})
         ok, out = _sr()._decide(root, rec, "reject", validate=validate)
         return encoded({"ok": ok, "message": f"{rec['id']}: rejected." if ok else f"Reject failed: {out[:300]}"})
     return encoded({"ok": False, "message": "That decision changed or is no longer in this daily review. List again before asking."})

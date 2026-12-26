@@ -619,6 +619,16 @@ def test_memory_content_changed_during_decide_is_not_applied(plugin, hermes, mon
     assert pid in pending(root, "memory")
 
 
+def test_failed_approval_retry_applies_unchanged_proposal(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = fail_approval(plugin, monkeypatch, root, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    item = next(x for x in plugin.daily.listing(root)["items"] if x["kind"] == "failed")
+    result = tool_decide(plugin, {"operation": "decide", "ids": item["ids"],
+                         "fingerprint": item["fingerprint"], "choice": "retry"}, "retry")
+    assert result["ok"] and pid not in pending(root)
+
+
 def test_failed_approval_retry_revalidates_under_apply_lock(plugin, hermes, monkeypatch, daily):
     root, _ = hermes
     pid = fail_approval(plugin, monkeypatch, root, root, "tea-timer")
