@@ -673,7 +673,9 @@ function WorkForm({ ctx, item, active, note, close }) {
       jsx(Button, { size: 'sm', disabled: busy || !!blocked, title: 'Uses the profile’s model. No chat opens.',
         onClick: () => void go(startWork), children: 'Run in background' })
     ] }),
-    (why || blocked) && jsx('div', { className: 'acl-work-note', role: 'status', children: why || blocked })
+    (why || blocked) && jsx('div', { className: 'acl-work-note', role: 'status', children: why || blocked }),
+    !blocked && jsx('div', { className: 'acl-work-note',
+      children: 'The notice is marked read when the background run starts, and unread again if the run fails.' })
   ] })
 }
 

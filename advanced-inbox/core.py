@@ -311,6 +311,13 @@ class Store:
         return self.db.execute(f"UPDATE notice SET read_at=? WHERE key IN ({marks}) AND {cond}",
                                (self.clock() if read else None, *keys)).rowcount
 
+    def mark_run(self, key: str, count: int, first_seen: float, read: bool) -> bool:
+        """Mark one notice read or unread for its background run, only while it is still the post the run was started
+        for: a newer repeat, a notice dropped and posted again, and a cleared one are left alone."""
+        return self.db.execute(f"UPDATE notice SET read_at=? WHERE key=? AND count=? AND first_seen=? AND cleared_at IS NULL "
+                               f"AND read_at IS {'NULL' if read else 'NOT NULL'}",
+                               (self.clock() if read else None, key, count, first_seen)).rowcount > 0
+
     def clear(self, keys: list) -> int:
         if not keys:
             return 0

@@ -613,12 +613,24 @@ class Hub:
 
     def _current_runs(self) -> list[dict]:
         """The last run per notice and count. A run that went quiet (the app was closed while it worked) is settled
-        from Hermes' own record first, so it is not closed as silent when it really finished."""
+        from Hermes' own record first, so it is not closed as silent when it really finished. Their notices' read state
+        follows, so it is right even when no window reported the end."""
         for run in self.runs.quiet():
             end = ledger.verified_end(run, read=self.read_admission)
             if end:
                 self.runs.report(run["id"], *end, receipt=True)
-        return self.runs.current()
+        runs = self.runs.current()
+        self._mark_notices()
+        return runs
+
+    def _mark_notices(self) -> int:
+        """A notice is read once its background run really started, and unread again when that run failed. Never
+        cleared, and never a newer repeat (``Runs.mark``, ``Store.mark_run``)."""
+        def apply(run: dict, read: bool) -> bool:
+            with core.Store(self.store_path) as st:
+                st.db.execute("PRAGMA busy_timeout=2000")  # shorter than the wait for runs.db, which is held here
+                return st.mark_run(run["notice"], run["count"], run["since"], read)
+        return self.runs.mark(apply)
 
     @staticmethod
     def _run_of(row: dict, runs: list[dict]) -> dict:
@@ -665,7 +677,7 @@ class Hub:
         if handoff:
             return {"ok": True, "started": True, "run": runbook.public(run), "message":
                     f"Handed to Hermes Desktop, which starts it in {run['profile']} within a minute while the app is open. "
-                    f"The notice shows how it goes."}
+                    f"The notice is marked read when it starts, and shows how it goes."}
         message = f"Working on it in the background as {run['profile']}."
         if profile and (run["profile"], run["instructions"]) != (profile, said):
             message += " The gateway may still hold the last request, so it was repeated unchanged."
@@ -692,7 +704,8 @@ class Hub:
                    session_id: Optional[str] = None, admission_id: Optional[str] = None, sending: bool = False) -> dict:
         """The page says how a run is going. An admitted run ends only when Hermes' own store shows its admission
         ended, and then as the store says, whatever the page reported; until then the run stays open. The notice
-        itself never changes: a finished run is not a fixed problem."""
+        is marked read once the run was admitted, and unread again if it failed. It is never cleared or changed otherwise:
+        a finished run is not a fixed problem."""
         before = self.runs.get(run_id)
         if not before:
             return {"ok": False, "message": "Unknown run."}
@@ -704,7 +717,8 @@ class Hub:
         row = self.runs.report(run_id, state, detail, session_id, admission_id, sending=sending, receipt=end is not None)
         if not row:
             return {"ok": False, "message": "The run record could not be written."}
-        if (row["state"], row["detail"]) != (before["state"], before["detail"]):
+        marked = self._mark_notices()
+        if marked or (row["state"], row["detail"]) != (before["state"], before["detail"]):
             self.broadcast()  # not on every poll: only when what a window shows changed
         return {"ok": True, "run": runbook.public(row)}
 
