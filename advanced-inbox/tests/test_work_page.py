@@ -208,19 +208,20 @@ out.questionButtons = names(draw({ type: 'question', state: 'open', options: [] 
 const mixed = draw({ actions: [{ id: 'retry', label: 'Retry job' }, { id: 'review', label: 'Review now', kind: 'chat' }] })
 press(mixed(), 'Retry job'); out.fixAct = acts[0]
 conf.chat = { ok: true, profile: 'kitchen', prompt: 'Review these daily skill decisions.' }
+hang = false
 press(mixed(), 'Review now'); await settle(); out.chatButton = [front, acts.length]
 
 globalThis.__query = ['garden', 'kitchen']
 const form = (over, active = 'home') => mount(__t.WorkForm, { ctx, item: item(over), active, close: () => { out.closed = (out.closed || 0) + 1 } })
 const picked = t => all(t, n => n.type === __t.Select)[0].props.value
 out.pickOwn = picked(form()()); out.pickActive = picked(form({ profile: '' }, 'kitchen')()); out.pickGone = picked(form({ profile: 'removed' }, 'kitchen')())
-reset(); host.requestProfile = undefined
+reset(); host.requestProfile = undefined; hang = false
 const cannot = form(); press(cannot(), 'Run in background'); await settle()
 out.formSays = text(all(cannot(), n => n.props?.role === 'status')); out.formStill = names(cannot()); out.closedEarly = out.closed || 0
 press(cannot(), 'Open in new chat'); await settle(); out.formChat = front.map(f => f[0]); out.formClosed = out.closed
 // One click from the notice itself: its own profile, else default, else (no default there) the active one.
 const oneClick = async (over, known, active = 'home') => {
-   reset(); globalThis.__query = known
+   reset(); globalThis.__query = known; hang = false
    const t = draw(over, active); press(t(), names(t()).find(n => /^Open chat in /.test(n))); await settle()
    return [front, rest.map(r => r[0]), rpc.length]
  }
