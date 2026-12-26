@@ -1,7 +1,7 @@
 name: advanced-skill-review
 label: Advanced Skill Review
 kind: standalone
-version: 1.7.11
+version: 1.7.13
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-skill-review
 image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/main/advanced-skill-review/assets/catalog-banner.png
@@ -13,7 +13,7 @@ description: >
   that no longer apply. The owner gets one digest a day (Telegram and one Kanban card). Review all starts a
   normal agent turn: the agent inspects each proposed change against the live skill, recommends approve, reject
   or skip with a one-line reason, and asks the owner before applying anything through this plugin. Conflicting
-  changes to one skill are grouped. The first clarify choice is the agent's recommendation. Tools live in their
+  changes to one skill are grouped, and a new skill that replaces an old one is one Replace decision. The first clarify choice is the agent's recommendation. Tools live in their
   own advanced-skill-review toolset. No core patch.
 requires_hermes: ">=0.23.5"
 provides_tools:

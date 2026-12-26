@@ -29,7 +29,11 @@ def _ops(rec: dict) -> list[dict]:
 
 def skill_dir(home: Path, name: str) -> Optional[Path]:
     """The live skill folder called ``name`` under ``home/skills`` (any category depth), or None."""
-    base = Path(home) / "skills"
+    return skill_in(Path(home) / "skills", name)
+
+
+def skill_in(base: Path, name: str) -> Optional[Path]:
+    """The same lookup in one skills folder."""
     if not name or not base.is_dir():
         return None
     for depth in ("*", "*/*", "*/*/*"):

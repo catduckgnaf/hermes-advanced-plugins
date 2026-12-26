@@ -10,10 +10,14 @@ Inside a group, identical writes count once. Later writes are combined when repl
 earlier change: edits that give the same result in either order, edits built on an earlier one, or a later
 rewrite that still contains it. Anything else is a conflict the owner resolves. Nothing here writes: pending
 records and live files are only read.
+
+A new skill whose explanation names the skills it replaces (``_replaces``, read by ``store.pending``) joins the
+pending removal of each of them, whichever was staged first. The new skill always comes first in such a group.
 """
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -54,6 +58,27 @@ def targets(kind: str, rec: dict) -> set[tuple]:
         if _text(entry):
             out.add((owner, MEMORY, str(op.get("target") or "memory"), _text(entry)))
     return out or {(owner, kind, "id", rec["id"])}  # nothing identifiable: it stays its own decision
+
+
+def _own(rec: dict, action: str) -> list[str]:
+    """Skills of the owning profile this proposal runs *action* on."""
+    return list(dict.fromkeys(_name(op) for op in _ops(rec) if op.get("action") == action and _name(op)
+                              and str(op.get("target_profile") or rec["_profile"]) == rec["_profile"]))
+
+
+def created(rec: dict) -> list[str]:
+    return _own(rec, "create")
+
+
+def removed(rec: dict) -> set[tuple]:
+    """``(profile, skill)`` for every skill this proposal removes from its own profile."""
+    return {(rec["_profile"], name) for name in _own(rec, "delete")}
+
+
+def links(rec: dict) -> set[tuple]:
+    """``(profile, skill)`` for every skill this proposal's new skill replaces."""
+    names = rec.get("_replaces")
+    return {(rec["_profile"], name) for name in names} if names and created(rec) else set()
 
 
 # --------------------------------------------------------------------------- simulation
@@ -229,6 +254,8 @@ class Group:
     writes: list[dict] = field(default_factory=list)    # what approving replays, in order
     conflict: str = ""
     publish_repo: str = "skills-repo"
+    removals: list[dict] = field(default_factory=list)  # removals of a skill that a new one here replaces
+    replacement: bool = False            # only new skills and the removals of what they replace: offer Replace
 
     @property
     def leader(self) -> dict:
@@ -253,11 +280,50 @@ class Group:
 
     @property
     def hash(self) -> str:
-        """Identity of the content to be decided; identical duplicates do not change it."""
-        if not self.combined:
+        """Identity of the content to be decided, including what a new skill replaces; identical duplicates do
+        not change it."""
+        linked = self.replaces
+        if not self.combined and not linked:
             return ""
         joined = "|".join(store.payload_hash(r) for r in self.distinct)
+        if linked:
+            joined += "|replaces:" + json.dumps(linked)
         return hashlib.sha256(joined.encode()).hexdigest()[:10]
+
+    @property
+    def replaces(self) -> list[str]:
+        """Every skill the proposals here say they replace, with or without a pending removal."""
+        return sorted({name for r in self.members for _, name in links(r)})
+
+    @property
+    def new_names(self) -> list[str]:
+        return list(dict.fromkeys(n for r in self.members if r not in self.removals for n in created(r)))
+
+    @property
+    def old_names(self) -> list[str]:
+        return sorted({name for r in self.removals for _, name in removed(r)})
+
+    @property
+    def label(self) -> str:
+        """What the decision is about, for titles and lists."""
+        if self.replacement:
+            return f"{', '.join(self.new_names)} replaces {', '.join(n for n in self.old_names if n in self.replaces)}"
+        return store.skill_names(self.leader)
+
+    @property
+    def additions(self) -> list[dict]:
+        """The distinct writes without the removals of replaced skills."""
+        return [r for r in self.distinct if r not in self.removals]
+
+    def steps(self, action: str) -> list[tuple[dict, str]]:
+        """``(proposal, approve|reject)`` in the order to run them. ``keep_old`` adds the new skill and rejects
+        the removal of the old one."""
+        if action == "reject":
+            return [(r, "reject") for r in self.members]
+        if action == "keep_old":
+            return ([(r, "reject") for r in self.removals]
+                    + [(r, "approve") for r in self.writes if r not in self.removals])
+        return [(r, "approve") for r in self.writes]
 
     def targets(self) -> set[tuple]:
         return set().union(*(targets(self.kind, r) for r in self.members))
@@ -279,7 +345,7 @@ class Group:
         writes, why = compose(self.kind, ordered, self.publish_repo)
         hashes = {store.payload_hash(r) for r in kept}
         return Group(self.kind, [r for r in self.members if store.payload_hash(r) in hashes], ordered,
-                     writes, why, self.publish_repo)
+                     writes, why, self.publish_repo, [r for r in self.removals if r in ordered])
 
 
 def fit(head: list[str], blocks: list[str], limit: int) -> str:
@@ -292,8 +358,12 @@ def fit(head: list[str], blocks: list[str], limit: int) -> str:
 def groups(kind: str, recs: list[dict], publish_repo: str = "skills-repo") -> list[Group]:
     """Pending records as decisions, in the order their oldest proposal was staged."""
     buckets: list[tuple[set, list[int]]] = []
+    gone = [removed(rec) if kind == SKILL else set() for rec in recs]
     for index, rec in enumerate(recs):
         keys, members = targets(kind, rec), [index]
+        for owner, name in links(rec) if kind == SKILL else ():
+            if any((owner, name) in names for i, names in enumerate(gone) if i != index):
+                keys.add((owner, SKILL, owner, name))
         for bucket in [b for b in buckets if b[0] & keys]:
             keys |= bucket[0]
             members += bucket[1]
@@ -302,13 +372,38 @@ def groups(kind: str, recs: list[dict], publish_repo: str = "skills-repo") -> li
     out = []
     for _, indexes in sorted(buckets, key=lambda b: min(b[1])):
         members = [recs[i] for i in sorted(indexes)]
+        replaced = set().union(*(links(r) for r in members)) if kind == SKILL else set()
+        removals = [r for r in members if removed(r) & replaced and not links(r)]
+        members = [r for r in members if r not in removals] + removals  # the new skill first, however staged
         seen: dict[str, dict] = {}
         for rec in members:
             seen.setdefault(store.payload_hash(rec), rec)
         distinct = list(seen.values())
-        writes, why = compose(kind, distinct, publish_repo)
-        out.append(Group(kind, members, distinct, writes, why, publish_repo))
+        group = Group(kind, members, distinct, publish_repo=publish_repo, removals=removals)
+        if removals and _only_replaces(group):
+            group.writes, why = compose(kind, group.additions, publish_repo)
+            if not why:
+                group.writes = group.writes + [r for r in distinct if r in removals]
+                group.replacement = True
+        if not group.replacement:
+            group.writes, group.conflict = compose(kind, distinct, publish_repo)
+        out.append(group)
     return out
+
+
+def _only_replaces(group: Group) -> bool:
+    """The removals do nothing but remove skills, and nothing else in the group touches those skills."""
+    if any(op.get("action") != "delete" for r in group.removals for op in _ops(r)):
+        return False
+    gone = set().union(*(targets(SKILL, r) for r in group.removals))
+    return not any(targets(SKILL, r) & gone for r in group.additions)
+
+
+def joins(kind: str, rec: dict, group: Group) -> bool:
+    """Whether *rec* belongs to the same decision as *group*."""
+    if targets(kind, rec) & group.targets():
+        return True
+    return kind == SKILL and any(links(rec) & removed(r) or removed(rec) & links(r) for r in group.members)
 
 
 def replay_payloads(group: Group) -> dict[str, dict]:

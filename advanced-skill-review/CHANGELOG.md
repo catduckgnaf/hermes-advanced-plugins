@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.7.13
+
+- **A new skill that replaces an old one is one review.** `skill_proposal_explain` takes `replaces`: the names of the existing skills in the same profile that a new skill replaces. The new skill and the pending removal of the old one are then one decision in the Inbox, `/skill-review`, the daily review, the digest and the review and revision batches, whichever was staged first. The choices are Replace, Add new and keep old, Reject both and Skip for now, with Send back where it was offered before.
+- Replace adds the new skill first and removes the old one only once the new one is live. If adding fails, the removal is not run and stays pending. If removing fails, the new skill stays, the failure says so, and the removal can be retried.
+- A removal cannot be approved on its own while a pending new skill replaces what it removes. It waits while that new skill is sent back or failed to apply.
+- What a new skill replaces is part of the decision: adding, changing or removing it after a list or question asks for a new one.
+- With `replaces` set and no removal pending, the question shows a note and the usual choices.
+
 ## 1.7.11
 
 - Skill freshness checks now skip hidden directories such as `.archive`, matching core's live skill lookup so archived copies cannot make valid proposals appear stale.
