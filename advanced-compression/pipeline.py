@@ -84,6 +84,14 @@ def _text(resp: dict[str, Any]) -> str:
         return ""
 
 
+def _sections(resp: dict[str, Any], section_set: str) -> dict[str, str]:
+    """The reply's sections; one cut at the token cap loses its last, unfinished section."""
+    text = _text(resp)
+    if resp and resp["choices"][0].get("finish_reason") == "length":
+        text = text[:max(text.rfind("\n## "), 0)]
+    return hybrid.parse_sections(text, section_set)
+
+
 def summarize(messages: list[dict[str, Any]], *, call_local: Callable[..., dict[str, Any]],
               call_core: Callable[[], str], settings: dict[str, Any] | None = None,
               call_embed: Callable[[list[str]], list[list[float]]] | None = None,
@@ -126,7 +134,7 @@ def summarize(messages: list[dict[str, Any]], *, call_local: Callable[..., dict[
         t0 = time.monotonic()
         try:
             resp = call_local(hybrid.messages(req, s["hybrid_detail"], s["hybrid_sections"], key_records), int(s["hybrid_max_tokens"]), s["hybrid_temperature"])
-            sections = hybrid.parse_sections(_text(resp), s["hybrid_sections"])
+            sections = _sections(resp, s["hybrid_sections"])
         except Exception as exc:  # local model down, timeout, bad reply: core's route takes it
             sections, err = {}, f"{type(exc).__name__}: {exc}"[:200]
         else:
@@ -134,8 +142,8 @@ def summarize(messages: list[dict[str, Any]], *, call_local: Callable[..., dict[
         if not err and s["hybrid_verify"]:
             t1 = time.monotonic()
             try:
-                checked = hybrid.parse_sections(_text(call_local(hybrid.verify_messages(req, sections, s["hybrid_sections"]),
-                                                                 int(s["hybrid_max_tokens"]), 0.0)), s["hybrid_sections"])
+                checked = _sections(call_local(hybrid.verify_messages(req, sections, s["hybrid_sections"]),
+                                               int(s["hybrid_max_tokens"]), 0.0), s["hybrid_sections"])
                 # A section the checker dropped entirely keeps the draft: deleting a whole section is not a correction.
                 sections = {h: checked.get(h, v) for h, v in sections.items()}
                 note("verify", t1, True, "", sections=len(checked))
