@@ -517,6 +517,26 @@ def test_daily_fingerprint_covers_every_listed_kind(plugin, hermes, monkeypatch,
     assert pid in pending(root, "memory" if kind == "memory" else "skills")
 
 
+def test_memory_content_changed_during_decide_is_not_applied(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = stage_memory(monkeypatch, root, "Likes ferns.")
+    tick(plugin, root, 9, 8)
+    listed = next(x for x in json.loads(plugin.daily.review_tool({"operation": "list"}))["items"]
+                  if x["kind"] == "memory")
+    path = root / "pending" / "memory" / f"{pid}.json"
+    original_decide = plugin.daily.decide_memory
+
+    def change_before_apply(root, group, choice):
+        path.write_text(path.read_text().replace("Likes ferns.", "Likes herbs."))
+        return original_decide(root, group, choice)
+
+    monkeypatch.setattr(plugin.daily, "decide_memory", change_before_apply)
+    result = json.loads(plugin.daily.review_tool({"operation": "decide", "ids": listed["ids"],
+                                                   "fingerprint": listed["fingerprint"], "choice": "reject"}))
+    assert not result["ok"] and "changed" in result["message"]
+    assert pid in pending(root, "memory")
+
+
 def test_registered_daily_tool_returns_json_text(plugin, hermes, monkeypatch, daily):
     root, _ = hermes
     pid = stage_skill(monkeypatch, root, "tea-timer")
