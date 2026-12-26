@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.2
+
+- Chat actions now wait for new-session hydration and a composer render before submitting. The action payload can be a normal agent prompt, not only a slash command.
+
 ## 0.3.1
 
 - Chat actions create a visible session in the action's profile before opening it and submitting the slash command to that session, so a new-session transition cannot change the command's destination. The command is not submitted if the session cannot be opened.

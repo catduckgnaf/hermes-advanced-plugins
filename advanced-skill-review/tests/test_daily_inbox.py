@@ -52,6 +52,26 @@ def fail_approval(plugin, monkeypatch, root, home, name):
     return pid
 
 
+def run_review(plugin, monkeypatch, answers, arg=""):
+    from hermes_cli.plugin_choices import bind_asker
+    asked = []
+    def asker(question, labels):
+        asked.append((question, labels))
+        want = answers.pop(0) if answers else None
+        return next((label for label in labels if want and label.lower().startswith(want.lower())), None)
+    with bind_asker(asker):
+        return plugin.daily.review(plugin.store.root_home()), asked
+
+
+def test_daily_agent_tool_skips_without_applying_and_rejects_stale_ids(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    result = plugin.daily.review_tool({"operation": "decide", "ids": [pid], "choice": "skip"})
+    assert result["ok"] and pending(root) == [pid]
+    assert not plugin.daily.review_tool({"operation": "decide", "ids": ["not-current"], "choice": "approve"})["ok"]
+
+
 def test_nothing_before_the_hour_then_one_item_for_every_profile(plugin, hermes, monkeypatch, daily):
     root, prof = hermes
     stage_skill(monkeypatch, prof, "tea-timer")
@@ -459,11 +479,43 @@ def test_send_back_opens_a_revision(plugin, hermes, monkeypatch, daily):
     assert "Every decision" not in out
 
 
-def test_the_button_opens_the_review_in_the_digest_profile(plugin, hermes, monkeypatch, daily):
+def test_review_all_starts_a_normal_agent_turn_with_a_plain_prompt(plugin, hermes, monkeypatch, daily):
     root, _ = hermes
     stage_skill(monkeypatch, root, "tea-timer")
     tick(plugin, root, 9, 8)
-    assert plugin.inbox_chat(KEY, "review", {}) == {"ok": True, "command": "/skill-review daily", "profile": "default"}
+    result = plugin.inbox_chat(KEY, "review", {})
+    assert result == {"ok": True, "prompt": plugin.daily.CHAT_PROMPT, "profile": "default"}
+    assert "/skill-review daily" not in result["prompt"]
+    assert "skill_review_daily" in result["prompt"]
+
+
+def test_typed_daily_command_only_lists_and_points_to_review_all(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    out = plugin.ctx.commands["skill-review"]("daily")
+    assert "tea-timer" in out and "Review all" in out
+    assert daily["asks"] == []
+
+
+def test_daily_agent_tool_lists_then_applies_only_the_exact_current_decision(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    listed = plugin.daily.review_tool({"operation": "list"})
+    assert listed["ok"] is True and listed["items"][0]["ids"] == [pid]
+    result = plugin.daily.review_tool({"operation": "decide", "ids": [pid], "choice": "approve"})
+    assert result["ok"] is True and pid in result["message"]
+    assert pending(root) == []
+    assert daily["asks"] == []
+
+
+def test_button_opens_review_all_in_the_digest_profile(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    result = plugin.inbox_chat(KEY, "review", {})
+    assert result["ok"] and result["profile"] == "default"
     assert not plugin.inbox_chat("skill-review:other", "review", {})["ok"]
     assert not plugin.inbox_chat(KEY, "approve", {})["ok"]
     assert "0.2.0" in plugin.inbox_fix(KEY, "review", {})["message"]

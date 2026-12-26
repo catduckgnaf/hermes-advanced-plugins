@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.3
+
+- **Review all no longer runs `/skill-review daily` in a chat.** The Inbox action starts a normal agent turn with a review prompt. The agent lists the current daily snapshot, inspects each proposal against the live skill, gives a one-line recommendation, asks with the recommended choice first, then applies only Andrew's answers through this plugin. Skipped and unanswered decisions remain pending. A new `skill_review_daily` tool safely lists and applies one exact current decision; `/skill-review daily` is now a noninteractive list. No blocking choice waits inside `slash.exec`.
+
 ## 1.7.2
 
 - **Hermes 1.1.0: a proposal is no longer called stale because of spacing.** The check that a pending change still fits the live skill uses the same matcher as approve. Hermes 1.1.0 moved that matcher, so the check fell back to exact text and marked a change stale when its text was only re-wrapped or re-indented, although approving it would have worked. It finds the matcher in both places now.

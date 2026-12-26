@@ -159,15 +159,15 @@ await run({ draft: 'half a thought' }, () => __t.draftWork(ctx, item(), { profil
 out.draftNoBox = await run({ composerAfter: 999 }, () => __t.draftWork(ctx, item(), { profile: 'kitchen' })); out.draftNoBoxNotes = notes
 
 // ---- chat action
-out.chat = await run({ chat: { ok: true, profile: 'kitchen', command: '/feed-review daily' } }, () => __t.chatAction(ctx, item(), 'review'))
+out.chat = await run({ chat: { ok: true, profile: 'kitchen', prompt: 'Review these daily skill decisions.' } }, () => __t.chatAction(ctx, item(), 'review'))
 out.chatFront = front; out.chatRest = rest; out.chatRpc = rpc
 let releaseHydration
 const openGate = new Promise(resolve => { releaseHydration = resolve })
-reset({ chat: { ok: true, profile: 'kitchen', command: '/feed-review daily' }, openGate }); hang = false
+reset({ chat: { ok: true, profile: 'kitchen', prompt: 'Review these daily skill decisions.' }, openGate }); hang = false
 const waitingChat = __t.chatAction(ctx, item(), 'review')
 await settle(); out.chatBeforeHydration = front.slice()
 releaseHydration(); out.chatAfterHydration = await waitingChat; await settle(); hang = true
-out.chatOpenFail = await run({ chat: { ok: true, profile: 'kitchen', command: '/feed-review daily' }, openFails: true },
+out.chatOpenFail = await run({ chat: { ok: true, profile: 'kitchen', prompt: 'Review these daily skill decisions.' }, openFails: true },
   () => __t.chatAction(ctx, item(), 'review'))
 out.chatOpenFailFront = front; out.chatOpenFailRpc = rpc
 await run({ chat: { ok: false, message: 'Not enabled.' } }, () => __t.chatAction(ctx, item(), 'review')); out.chatRefused = [front, notes]
@@ -207,7 +207,7 @@ out.clearedButtons = names(draw({ cleared: true })())
 out.questionButtons = names(draw({ type: 'question', state: 'open', options: [] })())
 const mixed = draw({ actions: [{ id: 'retry', label: 'Retry job' }, { id: 'review', label: 'Review now', kind: 'chat' }] })
 press(mixed(), 'Retry job'); out.fixAct = acts[0]
-conf.chat = { ok: true, profile: 'kitchen', command: '/feed-review daily' }
+conf.chat = { ok: true, profile: 'kitchen', prompt: 'Review these daily skill decisions.' }
 press(mixed(), 'Review now'); await settle(); out.chatButton = [front, acts.length]
 
 globalThis.__query = ['garden', 'kitchen']
@@ -352,17 +352,18 @@ def test_a_chat_action_waits_for_session_hydration_before_submitting(page):
     opening = ["openSession", "visible-chat-1", "kitchen", {"profile": "kitchen", "awaitHydration": True, "expectHistory": False}]
     assert page["chatBeforeHydration"] == [opening]
     assert page["chatAfterHydration"] == {"ok": True}
+    assert page["chatFront"][-1] == ["submit", "visible-chat-1", "Review these daily skill decisions."]
 
 
 def test_a_chat_action_submits_once_to_its_created_profile_session(page):
-    front = [["openSession", "visible-chat-1", "kitchen", {"profile": "kitchen"}], ["submit", "visible-chat-1", "/feed-review daily"]]
+    front = [["openSession", "visible-chat-1", "kitchen", {"profile": "kitchen", "awaitHydration": True, "expectHistory": False}], ["submit", "visible-chat-1", "Review these daily skill decisions."]]
     assert page["chat"] == {"ok": True} and page["chatFront"] == front
     creates = [call for call in page["chatRpc"] if call[0] == "session.create"]
     assert creates == [["session.create", {"source": "tool", "hidden": False, "title": "Inbox: Feed Watch", "profile": "kitchen"}, "kitchen", "c1"]]
-    assert [call for call in page["chatFront"] if call[0] == "submit"] == [["submit", "visible-chat-1", "/feed-review daily"]]
+    assert [call for call in page["chatFront"] if call[0] == "submit"] == [["submit", "visible-chat-1", "Review these daily skill decisions."]]
     assert [call for call in page["chatFront"] if call[0] == "submit" and call[1] == "new"] == []
     assert page["chatRest"] == [["/chat-action", {"key": "cron:feed-watch", "count": 1, "action": "review"}]]
-    assert page["chatOpenFail"] == {"ok": False} and page["chatOpenFailFront"] == [["openSession", "visible-chat-1", "kitchen", {"profile": "kitchen"}]]
+    assert page["chatOpenFail"] == {"ok": False} and page["chatOpenFailFront"] == [["openSession", "visible-chat-1", "kitchen", {"profile": "kitchen", "awaitHydration": True, "expectHistory": False}]]
     assert not [call for call in page["chatOpenFailRpc"] if call[0] == "prompt.submit"]
     assert page["chatRefused"] == [[], ["Not enabled."]]
     assert page["chatButton"] == [front, 1]  # the button does not also run a fix

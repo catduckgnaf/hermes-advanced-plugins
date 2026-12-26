@@ -1563,7 +1563,7 @@ def _command(raw_args: str = "", source: Any = None, **_: Any) -> str:
         return ("/skill-review evaluate was removed in 1.5.2: the scan checks every proposal against the live skill "
                 "itself, without a model. /skill-review lists what is waiting.")
     if arg == "daily":
-        return daily.review(root)
+        return daily.desktop_list(root)
     recs = _proposals(root)
     if parts and parts[0] == "retry":
         return _retry(root, recs, parts[1:])
@@ -1685,6 +1685,8 @@ def register(ctx: Any) -> None:
     # Its own toolset: `hermes plugins disable` removes the plugin's toolset from every saved
     # platform_toolsets list, so registering into core's `skills` stripped that core toolset fleet-wide.
     ctx.register_tool(name="skill_proposal_explain", toolset="advanced-skill-review", schema=SCHEMA, handler=_explain)
+    ctx.register_tool(name="skill_review_daily", toolset="advanced-skill-review", schema=daily.TOOL_SCHEMA,
+                      handler=daily.review_tool)
     ctx.register_hook("transform_tool_result", _on_tool_result)
     ctx.register_hook("on_kanban_dispatch_tick", _on_tick)
     ctx.register_command("skill-review", _command, description="Review pending skill proposals", args_hint=USAGE)

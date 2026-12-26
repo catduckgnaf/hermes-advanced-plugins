@@ -484,9 +484,9 @@ async function inNewChat(ctx, profile, put) {
   return false
 }
 
-// A chat action: the backend asks the notice's own plugin for the slash command now. Create its visible session in
+// A chat action: ask the notice's own plugin for a prompt at click time, then submit it after the new session hydrates.
 // that profile first, then open and submit to the exact session so Desktop never resolves a moving `new` destination.
-async function inActionChat(ctx, profile, title, command) {
+async function inActionChat(ctx, profile, title, prompt) {
   if (typeof host.requestProfile !== 'function' || typeof host.openSession !== 'function' || !host.composer) {
     host.notify({ kind: 'error', message: 'This version of Hermes cannot open and submit a chat action.' })
     return false
@@ -497,10 +497,11 @@ async function inActionChat(ctx, profile, title, command) {
     const made = await ask(route, profile, 'session.create', { source: 'tool', hidden: false, title })
     const id = made?.session_id
     if (!id) throw new Error('the gateway did not return a session')
-    await host.openSession(id, { profile })
+    await host.openSession(id, { profile, awaitHydration: true, expectHistory: false })
+    await wait(ctx, 300)
     for (let n = 0; n < COMPOSER_TRIES; n++) {
       if (n) await wait(ctx, 150)
-      if (host.composer.submit(id, command)) return true
+      if (host.composer.submit(id, prompt)) return true
     }
     host.notify({ kind: 'error', message: `A chat is open in ${profile}, but its message box did not answer. Try again from the notice.` })
     return false
@@ -523,7 +524,7 @@ function draftWork(ctx, item, { profile, instructions = '' }) {
   })
 }
 
-// A chat action: the backend asks the notice's own plugin for the slash command now, and it is submitted in a new chat.
+// Chat actions submit the prompt the source plugin gives at click time, in a newly created visible chat.
 function chatAction(ctx, item, action) {
   return once(item, async () => {
     try {
@@ -532,7 +533,7 @@ function chatAction(ctx, item, action) {
         host.notify({ kind: 'info', message: res?.message || 'That is no longer offered.' })
         return { ok: false }
       }
-      return { ok: await inActionChat(ctx, res.profile, `Inbox: ${item.title || 'Notice'}`, res.command) }
+      return { ok: await inActionChat(ctx, res.profile, `Inbox: ${item.title || 'Notice'}`, res.prompt) }
     } catch (err) {
       host.notifyError(err, 'Could not open that chat')
       return { ok: false }
@@ -714,7 +715,7 @@ function Item({ ctx, item, act, busy, showSection, active }) {
       !question && item.note && jsx('div', { className: 'acl-item-status', children: item.note }),
       !question && !item.cleared && jsxs('div', { className: 'acl-actions', children: [
         // Fix actions run in the plugin that posted the notice (POST /act, action fix); one click, one notice. A chat
-        // action opens a new chat with the slash command that plugin gives at click time.
+        // action starts a new chat with the source plugin's prompt, resolved at click time.
         ...(item.actions || []).map((a, n) => jsx(Button, { key: `fix-${a.id}`, size: 'sm',
           variant: n === 0 ? 'default' : 'outline', disabled: busy || pending,
           onClick: () => (a.kind === 'chat' ? void during(() => chatAction(ctx, item, a.id)) : send('fix', { fix: a.id })),
