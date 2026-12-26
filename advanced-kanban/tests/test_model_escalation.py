@@ -311,6 +311,18 @@ def test_loop_guard_leaves_a_live_run_untouched(board):
     assert task.model_override is None and comments == []
 
 
+def test_loop_count_excludes_run_started_in_same_second_as_reset(board):
+    board.settings['loop_runs'] = 2
+    run(board, 'scheduled', 'advanced-kanban wait: CI on example/repo#1')
+    tied_second = board.clock + 1
+    run(board, 'scheduled', 'advanced-kanban wait: CI on example/repo#1', started=tied_second)
+    board.conn.execute("INSERT INTO task_events (task_id, kind, payload, created_at) VALUES (?, 'model_override_set', '{}', ?)",
+                       (board.task_id, tied_second))
+    board.conn.commit()
+    task = board.kb.get_task(board.conn, board.task_id)
+    assert ak._loop_run_count(board.conn, task, tied_second + 60)[0] == 0
+
+
 def test_loop_count_resets_on_unblock_and_triage_release(board):
     board.settings['loop_runs'] = 3
     for _ in range(2):

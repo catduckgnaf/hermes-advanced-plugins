@@ -905,7 +905,7 @@ def _loop_run_count(conn, task, now: int) -> tuple[int, int]:
     start = max(reset, now - ESCALATION_LOOKBACK_S)
     count = 0
     for run in conn.execute("SELECT id, outcome, summary, started_at FROM task_runs WHERE task_id = ? "
-                            "AND ended_at IS NOT NULL AND started_at >= ? ORDER BY started_at DESC, id DESC",
+                            "AND ended_at IS NOT NULL AND started_at > ? ORDER BY started_at DESC, id DESC",
                             (task.id, start)):
         outcome = str(run["outcome"] or "").lower()
         if outcome in NEUTRAL_OUTCOMES:
