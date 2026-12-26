@@ -579,7 +579,10 @@ def _answer_group(root: Path, group: consolidate.Group, choice: str,
         if not ok:
             return f"{', '.join(kept.ids)}: approve failed: {out[:400]}"
         for rec in losers:
-            _decide(root, rec, "reject", "The owner chose another version.")
+            ok, out = _decide(root, rec, "reject", "The owner chose another version.", validate=validate)
+            if not ok:
+                return (f"{', '.join(kept.ids)}: approved; remaining proposals left pending because "
+                        f"the group changed before rejection: {out[:300]}")
         return f"{', '.join(kept.ids)}: approved; {', '.join(r['id'] for r in losers) or 'nothing'} rejected."
     if choice == "approve":
         return _approve_group(root, group, validate)
