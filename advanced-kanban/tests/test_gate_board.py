@@ -209,3 +209,47 @@ def test_tool_has_its_own_toolset_and_core_kanban_gate(tmp_path, monkeypatch):
         assert gate() is True
     monkeypatch.setenv('HERMES_KANBAN_TASK', 't_x')
     assert gate() is True  # a dispatcher-spawned worker
+
+
+def test_a_replaced_worker_cannot_park_the_card_of_the_run_that_took_over(tmp_path, monkeypatch):
+    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
+    _fixture_board(tmp_path, monkeypatch)
+    conn = kbc.connect(board=None)
+    try:
+        task_id = kb.create_task(conn, title='Card', body='', assignee='fixture', created_by='fixture',
+                                 workspace_kind='scratch')
+        now = ak._now()
+        old, new = (conn.execute("INSERT INTO task_runs (task_id, profile, status, started_at) "
+                                 "VALUES (?, 'fixture', 'running', ?)", (task_id, now - 3600 + n)).lastrowid
+                    for n in (0, 1))
+        conn.execute("UPDATE tasks SET status = 'running', current_run_id = ? WHERE id = ?", (new, task_id))
+        conn.commit()
+        monkeypatch.setenv('HERMES_KANBAN_TASK', task_id)
+        args = {'wait_for': 'time', 'until': '+2h', 'then': 'Continue'}
+        monkeypatch.setenv('HERMES_KANBAN_RUN_ID', str(old))
+        assert json.loads(ak._wait_then(args))['ok'] is False
+        assert kb.get_task(conn, task_id).status == 'running'
+        monkeypatch.setenv('HERMES_KANBAN_RUN_ID', str(new))
+        assert json.loads(ak._wait_then(args))['ok'] is True
+        assert kb.get_task(conn, task_id).status == 'scheduled'
+    finally:
+        conn.close()
+
+
+def test_secrets_are_redacted_before_they_reach_a_card(tmp_path, monkeypatch):
+    """Core's own card tools redact what they store; text this plugin puts on a card gets the same."""
+    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
+    _fixture_board(tmp_path, monkeypatch)
+    token = 'ghp_' + 'a1B2' * 9
+    result = json.loads(ak._wait_then({'wait_for': 'time', 'until': '+2h', 'then': f'Continue with {token}',
+                                       'title': f'Use {token}', 'assignee': 'fixture'}))
+    assert result['ok'], result
+    card, _ = ak._open_verify_card(f'It used {token}.', f'Report: {token}', f'verify {token}')
+    conn = kbc.connect(board=None)
+    try:
+        for task_id in (result['task_id'], card):
+            task = kb.get_task(conn, task_id)
+            assert token not in f'{task.title} {task.body}'
+    finally:
+        conn.close()
+    assert token not in (tmp_path / 'waits.json').read_text()

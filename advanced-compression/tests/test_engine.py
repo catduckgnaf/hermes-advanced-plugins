@@ -130,3 +130,32 @@ def test_fall_through_posts_one_inbox_notice(engine_mod, monkeypatch, tmp_path):
     _patch(engine_mod, monkeypatch, cfg, "## Active State\nonly one", GOOD_SUMMARY, tmp_path)
     engine_mod.AdvancedCompressor.from_config(cfg)._call_summary_llm(typed_request(), 0.0)
     assert len(posted) == 1
+
+
+def test_a_pinned_stall_retry_skips_the_local_route(engine_mod, monkeypatch, tmp_path):
+    """After a silent stall core retries once with its fallback route pinned, to leave the stalled backend.
+    Asking the local model again spent that retry on the backend that had just stalled."""
+    from agent.context_compressor import pin_summary_route
+    seen = _patch(engine_mod, monkeypatch, CFG, HYBRID, GOOD_SUMMARY, tmp_path)
+    eng = engine_mod.AdvancedCompressor.from_config(CFG)
+    with pin_summary_route({"label": "fallback_chain[0](p)", "provider": "p", "model": "m"}):
+        out = eng._call_summary_llm(typed_request(), 0.0)
+    assert seen["local"] == [] and seen["core"] == 1 and out.startswith("## Historical")
+    eng._call_summary_llm(typed_request(), 0.0)
+    assert len(seen["local"]) == 1  # only the pinned call skips it
+
+
+def test_a_reply_cut_at_the_token_cap_loses_its_unfinished_section(engine_mod, monkeypatch, tmp_path):
+    cut = HYBRID.replace("- KeyError fixed", "- the fix was to never")
+    seen = _patch(engine_mod, monkeypatch, CFG, cut, GOOD_SUMMARY, tmp_path)
+    llm = engine_mod.plugin_llm()
+    complete = llm.complete
+    used = {"tokens": 1600}
+    monkeypatch.setattr(llm, "complete", lambda **kw: types.SimpleNamespace(
+        text=complete(**kw).text, usage=types.SimpleNamespace(output_tokens=used["tokens"])), raising=False)
+    eng = engine_mod.AdvancedCompressor.from_config(CFG)
+    out = eng._call_summary_llm(typed_request(), 0.0)
+    assert "the fix was to never" not in out and "## Errors & Fixes" in out  # the rules text stands in
+    assert "ask before main" in out and seen["core"] == 0  # finished sections are kept
+    used["tokens"] = 900
+    assert "the fix was to never" in eng._call_summary_llm(typed_request(), 0.0)

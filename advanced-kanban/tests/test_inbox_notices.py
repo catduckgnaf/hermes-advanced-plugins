@@ -202,3 +202,12 @@ def test_inbox_helper_gets_a_minimal_environment(monkeypatch, tmp_path):
     monkeypatch.setattr(ak.subprocess, "run", lambda *a, **kw: seen.append(kw["env"]))
     ak._inbox_notice("card-1", "default", "Card needs you", "text", "warning")
     assert seen == [{"HERMES_HOME": str(tmp_path), "HERMES_PROFILE": "coding"}]
+
+
+def test_a_triage_notice_that_could_not_be_stored_is_tried_again(monkeypatch, tmp_path, inbox):
+    board = _triage_board(tmp_path, monkeypatch)
+    answers, asked = iter([False, True]), []
+    monkeypatch.setattr(ak, "_inbox_notice", lambda *a, **kw: asked.append(kw["key"]) or next(answers))
+    for _ in range(3):  # fails, is stored, is not repeated
+        ak._notify_triage(board.conn, "default")
+    assert asked == ["kanban:triage:t_a"] * 2

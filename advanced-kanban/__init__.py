@@ -194,6 +194,18 @@ def _gh(*args: str, timeout: int = 30) -> Any:
     return json.loads(out.stdout) if out.stdout.strip() else None
 
 
+def _gh_all(path: str, key: str) -> list:
+    """Every item of a paged GitHub list. One page is at most 100, and a check past it can be the failing one."""
+    items: list = []
+    page = 1
+    while True:
+        batch = (_gh("api", f"{path}?per_page=100&page={page}") or {}).get(key) or []
+        items += batch
+        if len(batch) < 100:
+            return items
+        page += 1
+
+
 def _pr(repo: str, pr: int, fields: str) -> dict:
     return _gh("pr", "view", str(pr), "-R", repo, "--json", fields)
 
@@ -325,7 +337,7 @@ def _recent_releases(conn, task_id: str, now: int) -> int:
 
 def _budget_refusal(conn, task_id: str, now: int) -> Optional[str]:
     used = _recent_releases(conn, task_id, now)
-    if used < MAX_RELEASES:
+    if not MAX_RELEASES or used < MAX_RELEASES:  # 0 turns the limit off
         return None
     return (f"refused: advanced-kanban already released this card {used} times in the last "
             f"{RELEASE_WINDOW_S // 3600} h (limit {MAX_RELEASES}); each release starts a fresh full-context "
@@ -344,16 +356,42 @@ def _subscribe_caller(conn, task_id: str) -> None:
         log.debug("could not subscribe the caller to %s: %s", task_id, exc)
 
 
+def _redact(text: Any) -> str:
+    """Mask secrets the way core's own card tools do before they store text on a card."""
+    text = str(text or "")
+    try:
+        from agent.redact import redact_sensitive_text
+    except ImportError:  # pragma: no cover - every supported core has it
+        return text
+    return redact_sensitive_text(text, force=True)
+
+
+def _own_card() -> tuple[Optional[str], Optional[int]]:
+    """(card, run) this worker owns, or (None, None) in a chat. A ``delegate_task`` child runs in the worker's
+    process with the same HERMES_KANBAN_* variables but owns nothing: refused, as core's card tools refuse it."""
+    task_id = (os.environ.get("HERMES_KANBAN_TASK") or "").strip()
+    try:
+        from agent.delegation_context import is_delegated_child_process_context, owned_kanban_task
+    except ImportError:  # pragma: no cover - every supported core has it
+        pass
+    else:
+        if is_delegated_child_process_context():
+            raise ValueError("a delegated subagent cannot schedule cards; return your findings to the parent agent")
+        task_id = owned_kanban_task()
+    run_id = (os.environ.get("HERMES_KANBAN_RUN_ID") or "").strip()
+    return (task_id or None), (int(run_id) if task_id and run_id.isdigit() else None)
+
+
 def _wait_then(args: Any, **_: Any) -> str:
     try:
         args = args if isinstance(args, dict) else json.loads(args or "{}")
-        then = (args.get("then") or "").strip()
+        then = _redact(args.get("then")).strip()
         if not then:
             raise ValueError("then is required")
+        task_id, run_id = _own_card()
         spec = _build_spec(args)
         from hermes_cli import kanban_db as kb
         from hermes_cli import kanban_db_connect as kbc
-        task_id = (os.environ.get("HERMES_KANBAN_TASK") or "").strip() or None
         conn = kbc.connect(board=None)
         try:
             orig = kb.get_task(conn, task_id) if task_id else None
@@ -373,7 +411,7 @@ def _wait_then(args: Any, **_: Any) -> str:
             if orig:
                 waiting_id = task_id
             else:
-                title = (args.get("title") or f"After {desc}").strip()[:200]
+                title = _redact(args.get("title") or f"After {desc}").strip()[:200]
                 waiting_id = kb.create_task(conn, title=title,
                     body=then + chr(10) * 2 + f"Scheduled continuation after waiting for {desc}.",
                     assignee=assignee, created_by=created_by, workspace_kind="scratch")
@@ -386,9 +424,11 @@ def _wait_then(args: Any, **_: Any) -> str:
                       "deadline": spec["deadline"], "then": then, "created": spec["created"],
                       "created_by": created_by}
             scheduled = False
+            # A worker whose run was replaced must not park the card under the run that took over.
+            only_run = {"expected_run_id": run_id} if orig and run_id is not None else {}
             try:
                 if not kb.schedule_task(conn, waiting_id,
-                        reason=f"advanced-kanban wait: {desc} (deadline {_iso(spec['deadline'])})"):
+                        reason=f"advanced-kanban wait: {desc} (deadline {_iso(spec['deadline'])})", **only_run):
                     raise RuntimeError(f"could not schedule card {waiting_id}")
                 scheduled = True
                 _update_waits(lambda waits: [w for w in waits if w.get("task_id") != waiting_id] + [record])
@@ -437,9 +477,8 @@ def _check(spec: dict) -> Optional[str]:
             if p["headRefOid"] != sha:
                 return (f"Head of {repo}#{spec['pr']} moved from {sha[:7]} to {p['headRefOid'][:7]} before CI "
                         f"finished on the old head. Check CI on the new head. {p.get('url')}")
-        runs = _gh("api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100").get("check_runs", [])
-        status = _gh("api", f"repos/{repo}/commits/{sha}/status")
-        statuses = status.get("statuses") or []
+        runs = _gh_all(f"repos/{repo}/commits/{sha}/check-runs", "check_runs")
+        statuses = _gh_all(f"repos/{repo}/commits/{sha}/status", "statuses")
         if not runs and not statuses:
             if now - spec["created"] < NO_CHECKS_GRACE_S:
                 return None
@@ -947,9 +986,10 @@ def _process_waits(board: Optional[str]) -> None:
             if outcome is None:
                 continue
             try:
+                outcome = _redact(outcome)  # it can quote a review
                 if record.get("backoff"):
                     pass  # a rate-limit pause: nothing new for the next worker to read
-                elif _recent_releases(conn, task_id, now) >= MAX_RELEASES:
+                elif MAX_RELEASES and _recent_releases(conn, task_id, now) >= MAX_RELEASES:
                     _park_over_budget(kb, conn, task_id, outcome, record)
                     _update_waits(lambda current: [w for w in current if w.get("task_id") != task_id])
                     _last_gate_poll.pop(poll_key, None)
@@ -1014,12 +1054,12 @@ def _notify_triage(conn, board: Optional[str]) -> None:
                 continue
             who = row["assignee"] or "The worker"
             reason = _no_pr_urls(str(_payload(row["payload"]).get("reason") or "").strip())[:1200]
-            _inbox_notice(SimpleNamespace(id=row["id"], title=row["title"]), board, "Card needs you",
-                          f"{who} blocked on the same thing twice, so this card is in triage. Nothing runs it "
-                          "until someone answers on the card or moves it out of triage."
-                          + (f"\n\n{reason}" if reason else ""),
-                          "warning", key=f"kanban:triage:{row['id']}")
-            kept[key] = current[key]
+            if _inbox_notice(SimpleNamespace(id=row["id"], title=row["title"]), board, "Card needs you",
+                             f"{who} blocked on the same thing twice, so this card is in triage. Nothing runs it "
+                             "until someone answers on the card or moves it out of triage."
+                             + (f"\n\n{reason}" if reason else ""),
+                             "warning", key=f"kanban:triage:{row['id']}"):
+                kept[key] = current[key]  # a notice the helper could not store is tried again on the next pass
         if kept != seen:
             path.parent.mkdir(parents=True, exist_ok=True)
             fd, tmp_name = tempfile.mkstemp(prefix="triage.", suffix=".tmp", dir=path.parent)
@@ -1240,8 +1280,9 @@ def _open_verify_card(reply: str, report: str, why: str) -> Optional[tuple[str, 
     try:
         body = ("A delegated subagent reported a change that the session which asked for it could not verify. "
                 "Check the live state yourself, fix what is wrong, and say what you found.\n\n"
-                f"What the session told the user:\n{reply[:3000]}\n\nThe subagent's report:\n{report[:5000]}")
-        card = kb.create_task(conn, title=("Verify delegated change: " + " ".join(why.split()))[:200],
+                f"What the session told the user:\n{_redact(reply)[:3000]}\n\nThe subagent's report:\n"
+                f"{_redact(report)[:5000]}")
+        card = kb.create_task(conn, title=("Verify delegated change: " + " ".join(_redact(why).split()))[:200],
                               body=_no_pr_urls(body), assignee=assignee,
                               created_by=os.environ.get("HERMES_PROFILE") or "default", workspace_kind="scratch")
         if not card:
@@ -1261,8 +1302,9 @@ def _fix_ending(response_text: Any = "", session_id: Any = "", platform: Any = "
         state = _turns.get(str(session_id or ""))
     if not state:
         return None
-    if state["dispatched"] and not state["returned"]:
-        # A subagent this turn dispatched is still running, so the turn is waiting, whatever the reply says.
+    if state["dispatched"]:
+        # A subagent this turn dispatched is still running, so the turn is waiting, whatever the reply says. Its
+        # result starts a new turn; one that came back in this turn belongs to another batch.
         # Nothing in the reply is edited or interpreted: one true line is added, unless it already has one.
         if _WAITING_LINE_RE.search(text):
             return None
@@ -1287,10 +1329,10 @@ def _fix_ending(response_text: Any = "", session_id: Any = "", platform: Any = "
             return f"{text.rstrip()}\n\nOpened card `{opened[0]}` for `{opened[1]}` to verify and fix this."
         # No card. The reply always says so, and the Inbox keeps it whether or not a window is open, so the
         # gap is never silent. With no Inbox (not installed, or notices off) the reply is the notice.
-        stored = _inbox_notice(SimpleNamespace(id="", title=" ".join(why.split())[:80]), None,
+        stored = _inbox_notice(SimpleNamespace(id="", title=" ".join(_redact(why).split())[:80]), None,
                                "Unverified delegated change",
                                f"A subagent's change could not be verified and no verify card could be opened ({failure})."
-                               f"\n\n{_no_pr_urls(text)[:1500]}", "error", key=f"kanban:verify:{session_id}",
+                               f"\n\n{_no_pr_urls(_redact(text))[:1500]}", "error", key=f"kanban:verify:{session_id}",
                                always=True)
         return (f"{text.rstrip()}\n\nNo verify card could be opened ({failure[:200]}). "
                 + ("It is in the Advanced Inbox as an error; nobody has been assigned to check it yet."
