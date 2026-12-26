@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sqlite3
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -10,6 +11,14 @@ MODULE = Path(__file__).resolve().parents[1] / "__init__.py"
 spec = importlib.util.spec_from_file_location("advanced_kanban_wait_test", MODULE)
 ak = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ak)
+
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _isolate_stop_nudge_environment(monkeypatch):
+    monkeypatch.delenv("HERMES_KANBAN_STOP_NUDGE", raising=False)
 
 
 class _Conn(sqlite3.Connection):
@@ -92,9 +101,23 @@ def make_wait(monkeypatch, tmp_path, board):
     return path
 
 
+def test_chat_wait_creates_continuation_without_disabling_exit_nudge(monkeypatch, tmp_path):
+    board = FakeBoard()
+    install_fake_core(monkeypatch, board)
+    monkeypatch.setattr(ak, "_waits_path", lambda: tmp_path / "waits.json")
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+    monkeypatch.setattr(ak, "_subscribe_caller", lambda conn, task_id: None)
+    result = json.loads(ak._wait_then({"wait_for": "time", "until": "+2h", "then": "Continue",
+                                      "assignee": "coding", "title": "Continue later"}))
+    assert result["ok"] is True
+    assert board.created == 1
+    assert os.environ.get("HERMES_KANBAN_STOP_NUDGE") is None
+
+
 def test_worker_wait_schedules_current_card_without_creating_cards(monkeypatch, tmp_path):
     board = FakeBoard()
     path = make_wait(monkeypatch, tmp_path, board)
+    assert os.environ.get("HERMES_KANBAN_STOP_NUDGE") == "0"
     data = json.loads(path.read_text())
     assert board.created == 0
     assert len(board.tasks) == 1
@@ -212,6 +235,7 @@ def test_persistent_wait_storage_failure_returns_scheduled_card_to_ready(monkeyp
     result = json.loads(ak._wait_then({"wait_for": "ci", "repo": "owner/repo", "sha": "abcdef0",
                                       "then": "Continue after checks", "deadline_hours": .1}))
     assert result["ok"] is False and "disk full" in result["error"]
+    assert os.environ.get("HERMES_KANBAN_STOP_NUDGE") is None
     assert board.tasks["card-1"].status == "ready"  # never left parked without a wait record
     assert board.created == 0
 
@@ -299,6 +323,7 @@ def test_wait_is_refused_once_the_card_used_its_release_budget(monkeypatch, tmp_
     result = json.loads(ak._wait_then({"wait_for": "ci", "repo": "owner/repo", "sha": "abcdef0",
                                       "then": "Continue", "deadline_hours": .1}))
     assert result["ok"] is False and f"{ak.MAX_RELEASES} times" in result["error"]
+    assert os.environ.get("HERMES_KANBAN_STOP_NUDGE") is None
     assert board.tasks["card-1"].status == "running"
     assert not (tmp_path / "waits.json").exists()
 

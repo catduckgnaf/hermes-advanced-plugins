@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.8
+
+- A worker that successfully registers an in-place `kanban_wait_then` wait turns off core's exit-check nudge for its process, since its card is already scheduled. Refused waits and chat-created continuation cards do not change the setting.
+
 ## 1.2.7
 
 - **Worker loop guard.** `loop_runs` (off at 0) counts non-neutral runs in 24 hours on the current model, including scheduled CI/review waits but not plain time waits. At the limit, the next untried route is recorded for the next spawn; if switching is pinned off, the profile is excluded, or the chain is used up, the card is blocked `needs_input` with one comment and Inbox notice. `loop_switch_pinned` defaults true and is independent of `escalate_pinned_models`. Unblocking or releasing a card from triage starts a fresh count. Live runs are not interrupted.

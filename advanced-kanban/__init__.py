@@ -445,7 +445,10 @@ def _wait_then(args: Any, **_: Any) -> str:
                 elif not orig:
                     kb.archive_task(conn, waiting_id)
                 raise
-            if not orig:
+            if orig:
+                # The worker is parked; core's exit check must not nudge it to finish.
+                os.environ["HERMES_KANBAN_STOP_NUDGE"] = "0"
+            else:
                 _subscribe_caller(conn, waiting_id)
         finally:
             conn.close()
