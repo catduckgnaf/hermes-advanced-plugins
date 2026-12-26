@@ -121,6 +121,12 @@ def _own_profile(item: dict) -> str:
     return profile if core.PROFILE_RE.match(profile) else "default"
 
 
+def _profiles(item: dict) -> str:
+    """As the page shows it: a question can apply to several profiles (Advanced Clarify 1.2.2)."""
+    several = item.get("profiles") if item["type"] == "question" else None
+    return ", ".join(map(str, several)) if isinstance(several, list) and several else item.get("profile") or ""
+
+
 def _groupable(item: dict) -> bool:
     return item["type"] == "notice" and item["level"] == "success" and not item["actions"]
 
@@ -177,7 +183,7 @@ def _view(hub: Any, item: dict, limit: int = LIST_TEXT) -> dict:
             said[field] = _clean(item[field], 500)
     run = item.get("run") or {}
     out = {"key": item["key"], "count": item["count"], "type": item["type"], "section": item["section"],
-           "profile": item.get("profile") or "", "level": item.get("level") or "info", "time": _when(item),
+           "profile": _profiles(item), "level": item.get("level") or "info", "time": _when(item),
            "state": item.get("state"), "needs_you": bool(item.get("needs_you")), "read": bool(item.get("read")),
            "source": item.get("source") or "", "card": item.get("task") or "", "untrusted": said,
            "choices": [{"choice": c["value"], "label": c["label"], **({"about": c["description"]} if c.get("description") else {}),
@@ -305,7 +311,7 @@ def _question(items: list[dict], choices: list[dict], choice: str, reason: str, 
         return "\n".join(lines)
     item = items[0]
     kind = "Question for you" if item["type"] == "question" else LEVEL_NAMES.get(item["level"], "Notice")
-    facts = [core.SECTIONS.get(item["section"], item["section"]), kind, item.get("profile"),
+    facts = [core.SECTIONS.get(item["section"], item["section"]), kind, _profiles(item),
              f"card {item['task']}" if item.get("task") else "", f"seen {item['count']} times" if item["count"] > 1 else "",
              _when(item).replace("T", " ")[:16]]
     lines += ["", " · ".join(_line(f, 80) for f in facts if f), f"> {_line(item['title'], 200)}"]
@@ -416,8 +422,8 @@ def _ask(args: dict, scope: dict) -> dict:
         if res.get("ok"):
             applied += 1
         elif res.get("changed"):  # between the look above and the write
-            _, moved, left = _look(hub, scope, [(item["key"], item["count"])], asked=True)
-            changed, gone = changed + moved, gone + left
+            same, moved, left = _look(hub, scope, [(item["key"], item["count"])], asked=True)
+            changed, gone = changed + same + moved, gone + left
             continue
         else:
             failed = True

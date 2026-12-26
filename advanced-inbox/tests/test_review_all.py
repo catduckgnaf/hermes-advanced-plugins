@@ -420,6 +420,38 @@ def test_a_fix_runs_through_its_plugin(env, monkeypatch):
     assert out["ok"] and seam.fixed == [("cron:feed", "retry", {"job": "feed"})] and row()["level"] == "success"
 
 
+def _fixed_elsewhere():
+    with core.Store() as st:
+        st.fixed("cron:feed", "Retry job: done", "success", keep_actions=False)
+
+
+def _cleared():
+    with core.Store() as st:
+        st.clear(["cron:feed"])
+
+
+@pytest.mark.parametrize("meanwhile", [lambda: post(text="again", actions=RETRY), _cleared, _fixed_elsewhere])
+def test_a_fix_never_starts_on_a_notice_that_changed_after_the_last_check(env, monkeypatch, meanwhile):
+    seam = Seam()
+
+    def slow_lookup(name):  # runs after act() compared the versions and before the plugin is called
+        meanwhile()
+        return seam
+    monkeypatch.setattr(hub_mod, "find_fixer", slow_lookup)
+    post(actions=RETRY)
+    out, asked = decide("Run: Retry job", "fix:retry")
+    assert asked and seam.fixed == []
+    assert out["ok"] is False and out["changed_since"] and out["applied"] == 0
+    assert out["gone"] == ["cron:feed"] if row()["cleared_at"] else "cron:feed" in by_key(out)
+
+
+def test_a_question_for_several_profiles_names_them_all(env, clarify):
+    ask_question(clarify, profiles=["garden", "kitchen"])
+    assert by_key(listed())["backup:failed"]["profile"] == "garden, kitchen"
+    _, asked = decide("Leave", "leave", ["backup:failed"])
+    assert "garden, kitchen" in asked[0][0]["question"]
+
+
 def test_a_failed_change_is_not_reported_as_done(env):
     post(actions=RETRY)  # Advanced Cron is not enabled here
     out, _ = decide("Run: Retry job", "fix:retry")

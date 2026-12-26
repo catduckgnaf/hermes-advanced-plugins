@@ -27,6 +27,7 @@ CLARIFY = "advanced-clarify"
 _STANDALONE = "advanced_inbox_clarify_seam"
 _lock = threading.Lock()
 WAITING = ("open", "snoozed")
+CHANGED = {"ok": False, "changed": True, "message": "That notice changed since it was shown."}
 
 
 def _clarify_settings(config: Any) -> dict:
@@ -453,7 +454,7 @@ class Hub:
         with core.Store(self.store_path) as st:
             row = st.get(str(key or ""))
             if row is not None:
-                again = {"ok": False, "changed": True, "message": "That notice changed since it was shown."}
+                again = dict(CHANGED)
                 if seen is not None and ((row["count"], row["last_seen"]) != tuple(seen) or row["cleared_at"] is not None):
                     return again
                 if action == "fix":
@@ -483,7 +484,8 @@ class Hub:
         arguments come from the stored notice, and the plugin checks them again. The seam answers
         ``{ok, message, done}``: ``done`` resolves the notice (level success, no more actions); ``ok`` without
         ``done`` means the plugin is still working and will post the outcome under the same key; not ``ok`` keeps
-        it an error with the message, and its actions, so it can be tried again. Never raises."""
+        it an error with the message, and its actions, so it can be tried again. The notice is claimed right before
+        the plugin runs, so a fix chosen for ``row`` never starts on a newer post of it. Never raises."""
         found = next((a for a in core.load_actions(row.get("actions"))
                       if isinstance(a, dict) and a.get("id") == action_id), None)
         if row["cleared_at"] is not None or found is None:
@@ -495,6 +497,8 @@ class Hub:
         if mod is None:
             return {"ok": False, "message": f"{plugin or 'The plugin'} is not enabled in this profile, so it cannot "
                                             "run this fix here."}
+        if not st.claim_fix(row):
+            return dict(CHANGED)
         try:
             res = mod.inbox_fix(row["key"], action_id, dict(found.get("args") or {}))
             res = res if isinstance(res, dict) else {"ok": False, "message": "The plugin gave no answer."}
@@ -503,13 +507,13 @@ class Hub:
             res = {"ok": False, "message": f"{type(exc).__name__}: {exc}"}
         ok, done = bool(res.get("ok")), bool(res.get("done"))
         message = " ".join(str(res.get("message") or ("Done." if ok else "The fix failed.")).split())[:500]
-        now = st.get(row["key"]) or {}
-        if (now.get("count"), now.get("last_seen")) != (row["count"], row["last_seen"]):
-            pass  # the plugin already posted the outcome under this key (a fast background retry): it stands
-        elif ok:
-            st.fixed(row["key"], f"{found['label']}: {message}", "success" if done else "info", keep_actions=False)
+        # Only on the post that was fixed: an outcome the plugin already posted under this key (a fast background retry)
+        # or any other newer post stands.
+        seen = (row["count"], row["last_seen"])
+        if ok:
+            st.fixed(row["key"], f"{found['label']}: {message}", "success" if done else "info", keep_actions=False, seen=seen)
         else:
-            st.fixed(row["key"], f"{found['label']} failed: {message}", "error", keep_actions=True)
+            st.fixed(row["key"], f"{found['label']} failed: {message}", "error", keep_actions=True, seen=seen)
         self.broadcast()
         return {"ok": ok, "message": message, "item": self._notice(st.get(row["key"]))}
 

@@ -321,17 +321,27 @@ class Store:
                                "AND last_seen=? AND cleared_at IS NULL",
                                (now, now if clear else None, key, count, last_seen)).rowcount > 0
 
-    def fixed(self, key: str, note: str, level: Optional[str], keep_actions: bool) -> bool:
+    def claim_fix(self, row: dict) -> bool:
+        """Take one notice for a fix, in one write, only while it is still exactly the ``row`` the fix comes from: not
+        posted again, cleared, or fixed by someone else since. Marks it read, as every fix does. No lock is held while
+        the fix runs, because the plugin posts its outcome under the same key."""
+        return self.db.execute("UPDATE notice SET read_at=COALESCE(read_at, ?) WHERE key=? AND count=? AND last_seen=? "
+                               "AND actions IS ? AND cleared_at IS NULL",
+                               (self.clock(), row["key"], row["count"], row["last_seen"], row["actions"])).rowcount > 0
+
+    def fixed(self, key: str, note: str, level: Optional[str], keep_actions: bool, seen: Optional[tuple] = None) -> bool:
         """Record the outcome of a fix on one notice: ``note`` says what happened, ``level`` (if given) replaces
         the level, and the actions go unless ``keep_actions`` (a failed fix can be tried again). Read either way:
-        the owner just acted on it."""
+        the owner just acted on it. ``seen``: only while the notice is still at this ``(count, last_seen)``."""
         sets, values = ["note=?", "read_at=COALESCE(read_at, ?)"], [note[:500], self.clock()]
         if level in LEVELS:
             sets.append("level=?")
             values.append(level)
         if not keep_actions:
             sets.append("actions=NULL")
-        return self.db.execute(f"UPDATE notice SET {', '.join(sets)} WHERE key=?", (*values, key)).rowcount > 0
+        same = " AND count=? AND last_seen=?" if seen else ""
+        return self.db.execute(f"UPDATE notice SET {', '.join(sets)} WHERE key=?{same}",
+                               (*values, key, *(seen or ()))).rowcount > 0
 
     def purge(self) -> int:
         """Drop notices cleared, or read, more than ``KEEP_DAYS`` ago. A successful Wait released notice is hidden

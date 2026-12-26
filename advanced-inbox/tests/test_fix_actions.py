@@ -170,6 +170,16 @@ def test_an_outcome_the_plugin_posted_meanwhile_stands(env):
     assert out["ok"] and row()["level"] == "success" and row()["note"] is None
 
 
+def test_an_outcome_is_recorded_only_on_the_post_that_was_fixed(env):
+    failed()
+    old = row()
+    failed()
+    with core.Store() as st:
+        assert not st.fixed(KEY, "Retry: done", "success", keep_actions=False, seen=(old["count"], old["last_seen"]))
+        assert row()["note"] is None and row()["level"] == "error" and not st.claim_fix(old) and row()["read_at"] is None
+        assert st.claim_fix(row())
+
+
 def test_only_offered_fixes_run(env):
     failed()
     seam = Seam()
