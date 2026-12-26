@@ -158,7 +158,8 @@ def _fate(ents: dict, unit: set, failed: bool = False) -> str:
     return next(f for f in ("decided", "sent_back", "elsewhere", "retired") if f in fates)
 
 
-def decide_memory(root: Path, group: consolidate.Group, choice: str) -> tuple[bool, str]:
+def decide_memory(root: Path, group: consolidate.Group, choice: str,
+                  validate: Optional[Callable[[], bool]] = None) -> tuple[bool, str]:
     """Apply the owner's answer and note it for the item: memory proposals have no record of their own. Noted first,
     so a gateway that looks while it is being applied does not take it for a withdrawn one."""
     def note(made: bool) -> None:
@@ -170,7 +171,7 @@ def decide_memory(root: Path, group: consolidate.Group, choice: str) -> tuple[bo
     ok = False
     note(True)
     try:
-        ok, out = _sr()._decide_memory(root, group, choice)
+        ok, out = _sr()._decide_memory(root, group, choice, validate=validate)
         return ok, out
     finally:
         if not ok:
@@ -533,7 +534,7 @@ def review_tool(args: dict, **_: Any) -> str:
                 return encoded({"ok": True, "message": message})
             if not validate():
                 return encoded({"ok": False, "message": "That decision changed. List again before deciding."})
-            ok, out = decide_memory(root, group, owner_choice)
+            ok, out = decide_memory(root, group, owner_choice, validate=validate)
             return encoded({"ok": ok, "message": out})
     rec = next((r for r in w.failed if ids == [r["id"]]), None)
     if rec:
@@ -552,10 +553,11 @@ def review_tool(args: dict, **_: Any) -> str:
             return encoded({"ok": True, "message": f"{rec['id']} left pending; no owner choice was recorded."})
         if _fingerprint(root, "failed", [rec]) != fingerprint:
             return encoded({"ok": False, "message": "That decision changed. List again before deciding."})
+        validate = lambda: _fingerprint(root, "failed", [rec]) == fingerprint
         if owner_choice == "skip":
             return encoded({"ok": True, "message": f"{rec['id']} skipped; still pending."})
         if owner_choice == "retry":
-            return encoded({"ok": True, "message": _sr()._approve_in_background(root, rec)})
+            return encoded({"ok": True, "message": _sr()._approve_in_background(root, rec, validate=validate)})
         ok, out = _sr()._decide(root, rec, "reject")
         return encoded({"ok": ok, "message": f"{rec['id']}: rejected." if ok else f"Reject failed: {out[:300]}"})
     return encoded({"ok": False, "message": "That decision changed or is no longer in this daily review. List again before asking."})

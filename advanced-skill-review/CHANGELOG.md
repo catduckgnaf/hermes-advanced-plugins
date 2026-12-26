@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.7
+
+- Revalidate a failed approval's listed payload inside the apply lock before retrying it.
+
 ## 1.7.6
 
 - The daily decision tool asks the owner to confirm each recommended choice and applies only the answer returned by that prompt. A model supplied choice alone cannot approve, reject or skip a proposal.

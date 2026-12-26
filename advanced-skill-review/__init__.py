@@ -1116,9 +1116,12 @@ def _inbox_memory_answer(root: Path, group: consolidate.Group, key: str, picked:
         _tell_owner(root, f"Memory {choice} failed for {rec['_key']}: {' '.join(out.split())[:300]}", level="error")
 
 
-def _decide_memory(root: Path, group: consolidate.Group, choice: str) -> tuple[bool, str]:
+def _decide_memory(root: Path, group: consolidate.Group, choice: str,
+                   validate: Optional[Callable[[], bool]] = None) -> tuple[bool, str]:
     home = Path(group.leader["_home"])
     with store.apply_lock(root):
+        if validate is not None and not validate():
+            return False, "Not applied, the content was edited after it was shown."
         if choice == "reject":
             why = _changed(root, group)
             if why:
@@ -1253,7 +1256,7 @@ def _record_decision(state: dict, rec: dict, action: str, by: str, now: float) -
         state.setdefault("decided", {})[phash] = {"action": action, "key": rec["_key"], "at": int(now)}
 
 
-def _approve_in_background(root: Path, rec: dict) -> str:
+def _approve_in_background(root: Path, rec: dict, *, validate: Optional[Callable[[], bool]] = None) -> str:
     """Approve without making the owner wait for the commit, push and fleet sync. The decision is recorded
     first, so nothing re-asks about the proposal while (or if) the apply fails."""
     now = int(time.time())
@@ -1277,7 +1280,7 @@ def _approve_in_background(root: Path, rec: dict) -> str:
     def run() -> None:
         with _apply_lock:  # _decide takes store.apply_lock (cross-gateway)
             try:
-                ok, out = _decide(root, rec, "approve")
+                ok, out = _decide(root, rec, "approve", validate=validate)
             except Exception as exc:
                 ok, out = False, f"{type(exc).__name__}: {exc}"
             try:
@@ -1300,7 +1303,8 @@ def _approve_in_background(root: Path, rec: dict) -> str:
 
 
 def _decide(root: Path, rec: dict, action: str, result_note: str = "", *, close_review: bool = True,
-            by: str = "owner", locked: bool = False) -> tuple[bool, str]:
+            by: str = "owner", locked: bool = False,
+            validate: Optional[Callable[[], bool]] = None) -> tuple[bool, str]:
     """Every approve or reject goes through here, under the cross-gateway apply lock: applies share the
     skills repo's worktrees, pushes and syncs. ``by`` is owner, auto (deterministic retire) or supersede. It is noted
     as ``deciding`` first: the record can be gone from ``pending/`` well before a slow apply script returns."""
@@ -1309,6 +1313,8 @@ def _decide(root: Path, rec: dict, action: str, result_note: str = "", *, close_
             state["proposals"][rec["_key"]]["deciding"] = by
     try:
         with nullcontext() if locked else store.apply_lock(root):
+            if validate is not None and not validate():
+                return False, "Not applied, the content changed after the owner confirmed it."
             ok, out = actions.apply_decision(root, rec["_profile"], Path(rec["_home"]), action, rec["id"],
                                              _setting("apply_script") or None)
     except Exception as exc:
