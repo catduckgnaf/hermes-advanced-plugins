@@ -246,15 +246,32 @@ function ask(route, profile, method, params) {
   return host.requestProfile(route, method, { ...params, profile })
 }
 
-// Whether this profile's gateway can run work in the background, from its own capability list. runtime.describe
-// takes no params (the gateway refuses any key), so this one call names no profile; the route already does.
+// The capability list of the gateway that serves this route. runtime.describe takes no params, but Desktop adds
+// `profile` to every call for a profile that shares the window's socket, and the gateway refuses that. Only then the
+// window's own socket is asked, without a profile: it must be on the route's connection, and it must take a read that
+// names the profile (a gateway refuses a profile it does not serve), so another gateway's answer never counts.
+async function describe(route, profile) {
+  try {
+    return await host.requestProfile(route, 'runtime.describe', {})
+  } catch (err) {
+    const added = err?.data?.reason === 'invalid_params' && err.data.fields?.includes?.('profile')
+    const here = host.state?.connectionId?.get?.() === route.connectionId
+    const socket = added && here && typeof host.getGateway === 'function' ? host.getGateway() : null
+    if (!socket) throw err
+    const info = await socket.request('runtime.describe', {})
+    await socket.request('session.list', { limit: 1, profile })
+    return info
+  }
+}
+
+// Whether this profile's gateway can run work in the background. A refused or failed check is never support.
 async function backgroundRoute(profile) {
   const route = await routeFor(profile)
   let info
   try {
-    info = await host.requestProfile(route, 'runtime.describe', {})
-  } catch {
-    throw new Unsupported('The gateway did not describe its capabilities, so nothing was started.')
+    info = await describe(route, profile)
+  } catch (err) {
+    throw new Unsupported(`The gateway did not describe its capabilities, so nothing was started (${err?.message || 'no answer'}).`)
   }
   if (!Array.isArray(info?.capabilities) || !info.capabilities.includes(CAPABILITY)) {
     throw new Unsupported('This gateway cannot run work in the background (no durable admission), so nothing was started.')
