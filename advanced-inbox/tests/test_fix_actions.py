@@ -213,6 +213,41 @@ def test_a_request_from_before_a_failed_fix_does_not_run_it_again(env):
     assert late["changed"] and len(seam.calls) == 1 and first[0]["message"] == "Skill still missing"
 
 
+@pytest.mark.parametrize("second", ["retry", "reject"])
+@pytest.mark.parametrize("answer", [{"ok": False, "message": "Skill still missing"}, {"ok": True, "done": True}])
+def test_a_repost_while_a_fix_runs_does_not_let_a_second_one_start(env, second, answer):
+    failed()
+    seam, late = Seam(answer), []
+
+    def repost_then_another_request():  # the plugin posts the notice again, buttons included, before it returns
+        if not late:
+            late.append(None)
+            failed()
+            late[0] = hub(seam).act(KEY, "fix", fix=second)
+    seam.post = repost_then_another_request
+    hub(seam).act(KEY, "fix", fix="retry")
+    assert seam.calls == [(KEY, "retry", ARGS)]
+    assert not late[0]["ok"] and "already running" in late[0]["message"]
+    # The newer post stands as posted, and it can be fixed once the first fix has returned.
+    now = row()
+    assert (now["count"], now["level"], now["note"], json.loads(now["actions"])) == (2, "error", None, ACTIONS)
+    hub(seam).act(KEY, "fix", fix="retry")
+    assert len(seam.calls) == 2
+
+
+def test_ending_a_claim_leaves_a_newer_claim_alone(env):
+    failed()
+    now = [1000.0]
+    with core.Store(clock=lambda: now[0]) as st:
+        dead = st.claim_fix(st.get(KEY))
+        now[0] += core.CLAIM_SECONDS + 1
+        claim = st.claim_fix(st.get(KEY))
+        st.end_fix(KEY, dead)
+        assert row()["fix_claim"] == claim
+        st.end_fix(KEY, claim)
+        assert row()["fix_claim"] == -claim
+
+
 def test_a_claim_left_by_a_dead_process_expires(env):
     failed()
     now = [1000.0]

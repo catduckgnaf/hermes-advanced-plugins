@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS notice(
   read_at REAL, cleared_at REAL, actions TEXT, note TEXT, fix_claim REAL);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 """
-# Columns added after 0.1.5; an older inbox.db gets them on open. ``fix_claim``: when the last fix on this post started,
+# Columns added after 0.1.5; an older inbox.db gets them on open. ``fix_claim``: when the last fix on this notice started,
 # negative once it ended, NULL when none ran.
 LATER_COLUMNS = {"actions": "TEXT", "note": "TEXT", "fix_claim": "REAL"}
 
@@ -270,7 +270,8 @@ class Store:
 
     def post(self, ev: dict) -> str:
         """new | repeat. A repeat updates the notice in place, unread and back out of the cleared ones; its
-        actions are the new post's (none when it carries none), and the last fix note is dropped."""
+        actions are the new post's (none when it carries none), and the last fix note is dropped. A fix claim stays:
+        a plugin may post while its fix still runs, and that must not let a second one start."""
         ev = clean(ev)
         fields = {k: ev[k] for k in ("section", "level", "title", "text", "profile", "source", "task", "board",
                                      "actions")}
@@ -279,7 +280,7 @@ class Store:
             if self.db.execute("SELECT 1 FROM notice WHERE key=?", (ev["key"],)).fetchone():
                 sets = ", ".join(f"{k}=?" for k in fields)
                 self.db.execute(f"UPDATE notice SET {sets}, count=count+1, last_seen=?, read_at=NULL, "
-                                "cleared_at=NULL, note=NULL, fix_claim=NULL WHERE key=?", (*fields.values(), ev["ts"], ev["key"]))
+                                "cleared_at=NULL, note=NULL WHERE key=?", (*fields.values(), ev["ts"], ev["key"]))
                 how = "repeat"
             else:
                 cols = ", ".join(fields)
@@ -351,6 +352,11 @@ class Store:
         same = (" AND count=? AND last_seen=?" if seen else "") + (" AND fix_claim=?" if claim is not None else "")
         return self.db.execute(f"UPDATE notice SET {', '.join(sets)} WHERE key=?{same}",
                                (*values, key, *(seen or ()), *(() if claim is None else (claim,)))).rowcount > 0
+
+    def end_fix(self, key: str, claim: float) -> None:
+        """End a claim whose outcome ``fixed`` did not record, because the notice was posted again while the fix ran.
+        Nothing else on the newer post changes, and a claim taken over by another fix is left alone."""
+        self.db.execute("UPDATE notice SET fix_claim=-ABS(fix_claim) WHERE key=? AND fix_claim=?", (key, claim))
 
     def purge(self) -> int:
         """Drop notices cleared, or read, more than ``KEEP_DAYS`` ago. A successful Wait released notice is hidden

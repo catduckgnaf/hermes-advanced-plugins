@@ -521,6 +521,7 @@ class Hub:
         else:
             st.fixed(row["key"], f"{found['label']} failed: {message}", "error", keep_actions=True, seen=seen,
                      claim=claim)
+        st.end_fix(row["key"], claim)  # the plugin has returned: a newer post can be fixed now
         self.broadcast()
         return {"ok": ok, "message": message, "item": self._notice(st.get(row["key"]))}
 
