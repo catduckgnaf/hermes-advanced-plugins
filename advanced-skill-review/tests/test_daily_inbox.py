@@ -66,7 +66,8 @@ def run_review(plugin, monkeypatch, answers, arg=""):
 def tool_decide(plugin, args, answer):
     from hermes_cli.plugin_choices import bind_asker
     with bind_asker(lambda question, choices: next(
-            (label for label in choices if answer and label.lower().startswith(answer.lower())), None)):
+            (choice["value"] for choice in choices
+             if answer and choice["label"].lower().startswith(answer.lower())), None)):
         return json.loads(plugin.daily.review_tool(args))
 
 
@@ -563,6 +564,27 @@ def test_failed_approval_retry_revalidates_under_apply_lock(plugin, hermes, monk
     assert result["ok"] and "approved" in result["message"]
     assert pid in pending(root)
     assert saved(root)["proposals"][f"default:{pid}"].get("apply_failure")
+
+
+def test_failed_approval_reject_revalidates_under_apply_lock(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = fail_approval(plugin, monkeypatch, root, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    listed = next(x for x in json.loads(plugin.daily.review_tool({"operation": "list"}))["items"]
+                  if x["kind"] == "failed")
+    path = root / "pending" / "skills" / f"{pid}.json"
+    original_decide = plugin._decide
+
+    def change_before_apply(root, rec, action, **kwargs):
+        if action == "reject":
+            path.write_text(path.read_text().replace("Do the thing.", "Changed after confirmation."))
+        return original_decide(root, rec, action, **kwargs)
+
+    monkeypatch.setattr(plugin, "_decide", change_before_apply)
+    result = tool_decide(plugin, {"operation": "decide", "ids": listed["ids"],
+                                  "fingerprint": listed["fingerprint"], "choice": "reject"}, "reject")
+    assert not result["ok"] and "changed" in result["message"].lower()
+    assert pid in pending(root)
 
 
 def test_skill_content_changed_during_decide_is_not_applied(plugin, hermes, monkeypatch, daily):

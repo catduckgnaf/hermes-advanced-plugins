@@ -442,6 +442,18 @@ def _fingerprint(root: Path, kind: str, records: list[dict]) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def _current_fingerprint(root: Path, kind: str, ids: list[str]) -> Optional[str]:
+    """Rebuild the fingerprint from current pending files, not the snapshot shown to the owner."""
+    waiting, _, _ = _look(root)
+    if kind == "skill":
+        records = next((g.members for g in waiting.skills if g.ids == ids), None)
+    elif kind == "memory":
+        records = next((g.members for g in waiting.memory if g.ids == ids), None)
+    else:
+        records = next(([r] for r in waiting.failed if ids == [r["id"]]), None)
+    return _fingerprint(root, kind, records) if records else None
+
+
 def listing(root: Path) -> dict:
     """A noninteractive view of the current snapshot, including exact IDs for the decision tool."""
     w, fresh, d = _look(root)
@@ -511,7 +523,7 @@ def review_tool(args: dict, **_: Any) -> str:
         for group in groups:
             if group.ids != ids:
                 continue
-            if _fingerprint(root, kind, group.members) != fingerprint:
+            if _current_fingerprint(root, kind, ids) != fingerprint:
                 return encoded({"ok": False, "message": "That decision changed. List again before deciding."})
             available = _sr()._group_choices(group)
             if choice not in [option["value"] for option in available]:
@@ -528,7 +540,7 @@ def review_tool(args: dict, **_: Any) -> str:
             )
             if owner_choice not in [option["value"] for option in choices]:
                 return encoded({"ok": True, "message": f"{', '.join(ids)} left pending; no owner choice was recorded."})
-            validate = lambda: _fingerprint(root, kind, group.members) == fingerprint
+            validate = lambda: _current_fingerprint(root, kind, ids) == fingerprint
             if kind == "skill":
                 message = _sr()._answer_group(root, group, owner_choice, validate=validate)
                 return encoded({"ok": True, "message": message})
@@ -538,7 +550,7 @@ def review_tool(args: dict, **_: Any) -> str:
             return encoded({"ok": ok, "message": out})
     rec = next((r for r in w.failed if ids == [r["id"]]), None)
     if rec:
-        if _fingerprint(root, "failed", [rec]) != fingerprint:
+        if _current_fingerprint(root, "failed", ids) != fingerprint:
             return encoded({"ok": False, "message": "That decision changed. List again before deciding."})
         choices = [{"value": value, "label": label} for value, label in
                    (("retry", "Retry"), ("reject", "Reject"), ("skip", "Skip for now"))]
@@ -551,14 +563,14 @@ def review_tool(args: dict, **_: Any) -> str:
         )
         if owner_choice not in [option["value"] for option in choices]:
             return encoded({"ok": True, "message": f"{rec['id']} left pending; no owner choice was recorded."})
-        if _fingerprint(root, "failed", [rec]) != fingerprint:
+        if _current_fingerprint(root, "failed", ids) != fingerprint:
             return encoded({"ok": False, "message": "That decision changed. List again before deciding."})
-        validate = lambda: _fingerprint(root, "failed", [rec]) == fingerprint
+        validate = lambda: _current_fingerprint(root, "failed", ids) == fingerprint
         if owner_choice == "skip":
             return encoded({"ok": True, "message": f"{rec['id']} skipped; still pending."})
         if owner_choice == "retry":
             return encoded({"ok": True, "message": _sr()._approve_in_background(root, rec, validate=validate)})
-        ok, out = _sr()._decide(root, rec, "reject")
+        ok, out = _sr()._decide(root, rec, "reject", validate=validate)
         return encoded({"ok": ok, "message": f"{rec['id']}: rejected." if ok else f"Reject failed: {out[:300]}"})
     return encoded({"ok": False, "message": "That decision changed or is no longer in this daily review. List again before asking."})
 

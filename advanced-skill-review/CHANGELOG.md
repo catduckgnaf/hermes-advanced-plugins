@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.8
+
+- Rebuild listed fingerprints from the live pending proposals before applying owner decisions, and revalidate failed-approval rejections under the apply lock.
+
 ## 1.7.7
 
 - Revalidate a failed approval's listed payload inside the apply lock before retrying it.
