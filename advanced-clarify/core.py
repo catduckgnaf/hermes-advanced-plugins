@@ -63,7 +63,7 @@ def clean_event(ev: dict) -> dict:
                          ("profile", 64), ("source", 16), ("task", 64), ("board", 64)):
         value = str(ev.get(field) or "").strip()
         out[field] = value[:limit] or None
-    profiles = ev.get("profiles") or [out["profile"]]
+    profiles = ev.get("profiles") or [out["profile"] or ""]
     if isinstance(profiles, str):
         try:
             decoded = json.loads(profiles)
@@ -173,6 +173,15 @@ def _hm(ts: Optional[float]) -> str:
     return time.strftime("%H:%M", time.localtime(ts)) if ts else "?"
 
 
+def profiles_of(row: dict) -> list[str]:
+    """The profiles a question applies to; a row stored before 1.2.2 has only the one that asked."""
+    try:
+        profiles = json.loads(row.get("profiles") or "[]")
+    except (TypeError, ValueError):
+        profiles = []
+    return profiles or ([row["profile"]] if row.get("profile") else [])
+
+
 def render(row: dict, v: dict) -> tuple[str, list[list[tuple[str, str]]]]:
     """Message text and button rows ``[(label, callback_data)]`` for the row's current state."""
     state = row["state"]
@@ -183,12 +192,7 @@ def render(row: dict, v: dict) -> tuple[str, list[list[tuple[str, str]]]]:
         lines.append(f"Why: {v['why']}")
     if v["need"]:
         lines.append(f"Needed: {v['need']}")
-    profiles = row.get("profiles")
-    try:
-        profiles = json.loads(profiles or "[]") if isinstance(profiles, str) else profiles
-    except (TypeError, ValueError):
-        profiles = []
-    if profiles:
+    if profiles := profiles_of(row):
         lines.append("Applies to: " + ", ".join(profiles))
     origin = " / ".join(x for x in (row.get("profile"), row.get("source")) if x)
     seen = f"Seen {row['count']}x, last {_hm(row['last_seen'])}" if row["count"] > 1 else f"Seen {_hm(row['last_seen'])}"

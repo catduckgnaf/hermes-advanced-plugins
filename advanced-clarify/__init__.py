@@ -220,7 +220,7 @@ def apply(st: core.Store, row: dict, action: str) -> str:
         owner = v["owner"] or _S["profile"]
         ok, out = _hermes("kanban", "create", f"{v['title']}: {opt['label']}"[:200], "--assignee", owner,
                           "--body", f"{opt.get('text') or opt['label']}\n\nFrom Advanced Clarify question "
-                          f"{row['key']}:\n{v['text']}\n\nApplies to: {', '.join(_profiles(row))}",
+                          f"{row['key']}:\n{v['text']}\n\nApplies to: {', '.join(core.profiles_of(row))}",
                           "--idempotency-key", f"acl:{row['key']}:{row['count']}")
         if not ok:
             return f"Could not create the card: {out}"
@@ -249,7 +249,7 @@ def revise(st: core.Store, row: dict, text: str) -> str:
                           f"The owner revised this ({row['key']}):\n{revision}\n\n"
                           f"Runbook plan it replaces: {plan.get('text') or plan['label']}\n\n"
                           f"Question:\n{v['text'] or v['title']}\n\n"
-                          f"Applies to: {', '.join(_profiles(row))}",
+                          f"Applies to: {', '.join(core.profiles_of(row))}",
                           "--idempotency-key", f"acl:{row['key']}:{row['count']}:revise")
         note = f"card for {owner}" if ok else f"card failed: {out[:120]}"
         said = f"Revision saved; card created for {owner}." if ok else f"Revision saved, but no card: {out}"
@@ -429,7 +429,7 @@ def _kanban_followup(st: core.Store, row: dict) -> None:
     state = row["kanban"]
     if state == "pending":
         answer = f"Owner answered via Advanced Clarify ({row['key']}): {row['answer'] or row['state']}"
-        if profiles := _profiles(row):
+        if profiles := core.profiles_of(row):
             answer += f"\nApplies to: {', '.join(profiles)}"
         ok, out = _hermes("kanban", *board, "comment", row["task"], "--author", "advanced-clarify", answer)
         state = "commented" if ok else state
@@ -628,14 +628,6 @@ def telegram_for_questions() -> bool:
     return not _INBOX["active"]
 
 
-def _profiles(row: dict) -> list:
-    try:
-        profiles = json.loads(row.get("profiles") or "[]")
-    except (TypeError, ValueError):
-        profiles = []
-    return profiles or ([row["profile"]] if row.get("profile") else [])
-
-
 def _question(row: dict, books: dict) -> dict:
     v = core.view(row, core.match_runbook(books, row["key"]))
     answer = row.get("answer") or ""
@@ -644,7 +636,7 @@ def _question(row: dict, books: dict) -> dict:
             row["key"], row.get("section") or ("kanban" if row.get("task") else None)),
         "state": row["state"], "count": row["count"], "level": "info", "needs_you": row["state"] == "open",
         "read": row.get("read_at") is not None, "cleared": False, "profile": row.get("profile") or "",
-        "profiles": _profiles(row),
+        "profiles": core.profiles_of(row),
         "source": row.get("source") or "", "task": row.get("task") or "", "board": row.get("board") or "",
         "first_seen": row.get("first_seen"), "last_seen": row.get("last_seen"), "title": v["title"],
         "text": v["text"] if v["text"] != v["title"] else "", "why": v["why"], "need": v["need"],

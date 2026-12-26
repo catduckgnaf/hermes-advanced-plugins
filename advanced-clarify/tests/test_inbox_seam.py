@@ -86,6 +86,24 @@ def test_profiles_default_to_asking_profile(env):
     assert item["profiles"] == ["coding"]
 
 
+def test_a_question_from_before_the_upgrade_still_names_its_profile(env):
+    ask("q-old", profile="coding")
+    st = acl.store()
+    try:
+        st.db.execute("UPDATE q SET profiles=NULL WHERE key='q-old'")
+        st.db.commit()
+    finally:
+        st.close()
+    text, _buttons = core.render(row("q-old"), core.view(row("q-old"), {}))
+    assert "Applies to: coding" in text
+    assert next(i for i in acl.inbox_questions()["items"] if i["key"] == "q-old")["profiles"] == ["coding"]
+
+
+def test_a_question_without_a_profile_names_none(env):
+    ask("q-anon")
+    assert core.profiles_of(row("q-anon")) == []
+
+
 def test_fast_path_ask_takes_profiles(env):
     spec = importlib.util.spec_from_file_location("acl_fast", Path(acl.__file__).with_name("clarify_spool.py"))
     fast = importlib.util.module_from_spec(spec)
