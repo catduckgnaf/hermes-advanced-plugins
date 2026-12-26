@@ -45,7 +45,7 @@ const reset = (over = {}) => {
     if (conf.fail[method]) throw new Error(conf.fail[method])
     if (conf.failTimes[method] > 0) { conf.failTimes[method]--; throw new Error('socket closed') }
     if (method === 'runtime.describe') return { capabilities: conf.caps }
-    if (method === 'session.create') return { session_id: params.source === 'plugin' ? 'visible-chat-1' : 'hidden-1' }
+    if (method === 'session.create') return { session_id: params.hidden === false ? 'visible-chat-1' : 'hidden-1' }
     if (method === 'prompt.submit') { conf.onSubmit?.(); return { admission_id: 'adm-1' } }
     if (method === 'prompt.receipt') { polls++; return conf.receipts.length > 1 ? conf.receipts.shift() : conf.receipts[0] }
     return {}
