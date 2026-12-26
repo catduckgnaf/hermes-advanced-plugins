@@ -525,7 +525,7 @@ def _approve_group(root: Path, group: consolidate.Group,
     if why:
         return f"{ids}: not applied, {why}."
     if len(group.members) == 1:
-        return _approve_in_background(root, group.leader)
+        return _approve_in_background(root, group.leader, validate=validate)
     now = int(time.time())
     with store.locked_state(root) as state:
         ents = [state["proposals"].setdefault(r["_key"], {"first_seen": now, "home": r["_home"]})

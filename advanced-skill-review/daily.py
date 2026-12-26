@@ -560,10 +560,16 @@ def _review_tool(args: dict, **_: Any) -> str:
                 return encoded({"ok": True, "message": f"{', '.join(ids)} left pending; no owner choice was recorded."})
             if owner_choice == "skip":
                 return encoded({"ok": True, "message": f"{', '.join(ids)} left pending; skipped by the owner."})
-            validate = lambda: _current_fingerprint(root, kind, ids) == fingerprint
             if kind == "skill":
+                # Approvals are recorded before the background apply, so _look no longer lists them.
+                # Re-read each listed payload instead of relying on the waiting list at apply time.
+                def validate():
+                    current = [store.find(root, rec["_key"], all_profiles=True) for rec in group.members]
+                    return (all(current) and _fingerprint(root, kind, current) == fingerprint
+                            and not _sr()._changed(root, group))
                 ok, message = _sr()._answer_group(root, group, owner_choice, validate=validate)
                 return encoded({"ok": ok, "message": message})
+            validate = lambda: _current_fingerprint(root, kind, ids) == fingerprint
             if not validate():
                 return encoded({"ok": False, "message": "That decision changed. List again before deciding."})
             ok, out = decide_memory(root, group, owner_choice, validate=validate)

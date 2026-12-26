@@ -662,6 +662,24 @@ def test_failed_approval_reject_revalidates_under_apply_lock(plugin, hermes, mon
     assert pid in pending(root)
 
 
+def test_skill_approval_revalidates_under_apply_lock(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    item = plugin.daily.listing(root)["items"][0]
+    path = root / "pending" / "skills" / f"{pid}.json"
+    original = plugin._decide
+    def change_before_apply(root, rec, action, **kwargs):
+        if action == "approve":
+            path.write_text(path.read_text().replace("Do the thing.", "Changed after confirmation."))
+        return original(root, rec, action, **kwargs)
+    monkeypatch.setattr(plugin, "_decide", change_before_apply)
+    result = tool_decide(plugin, {"operation": "decide", "ids": item["ids"],
+                         "fingerprint": item["fingerprint"], "choice": "approve"}, "approve")
+    assert result["ok"] and pid in pending(root)
+    assert saved(root)["proposals"][f"default:{pid}"].get("apply_failure")
+
+
 def test_skill_content_changed_during_decide_is_not_applied(plugin, hermes, monkeypatch, daily):
     root, _ = hermes
     pid = stage_skill(monkeypatch, root, "tea-timer")
