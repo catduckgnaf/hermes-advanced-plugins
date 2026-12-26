@@ -60,6 +60,20 @@ def test_check_reports_current_applied_and_stale(plugin, hermes, monkeypatch):
     assert plugin.freshness.check(rec) == ("stale", "skill 'demo-s' no longer exists")
 
 
+def test_check_uses_live_skill_instead_of_archived_copy(plugin, tmp_path):
+    home = tmp_path / "profiles" / "coding"
+    live = home / "skills" / "ops" / "demo-s"
+    archived = home / "skills" / ".archive" / "demo-s"
+    live.mkdir(parents=True)
+    archived.mkdir(parents=True)
+    (live / "SKILL.md").write_text(LIVE)
+    (archived / "SKILL.md").write_text(LIVE.replace(OLD, "Archived wording."))
+    rec = {"_home": str(home), "payload": {"action": "patch", "name": "demo-s",
+           "old_string": OLD, "new_string": NEW}}
+
+    assert plugin.freshness.check(rec) == ("current", "")
+
+
 def test_configured_shared_repo_is_checked_for_missing_skill(plugin, tmp_path):
     root = tmp_path / "hermes"
     prof = root / "profiles" / "coding"

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.11
+
+- Skill freshness checks now skip hidden directories such as `.archive`, matching core's live skill lookup so archived copies cannot make valid proposals appear stale.
+
 ## 1.7.10
 
 - Bridge agent form input to the review tool, show recommendations and reasons once, and fail closed when input is unavailable.
