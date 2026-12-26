@@ -27,7 +27,11 @@ const reset = (over = {}) => {
   host.notify = m => notes.push(m.message)
   host.notifyError = (e, m) => notes.push(m)
   host.navigate = p => front.push(['navigate', p])
-  host.openSession = async (id, o) => { front.push(['openSession', id, o.profile]); if (conf.openFails) throw new Error('session could not open') }
+  host.openSession = async (id, o) => {
+    front.push(['openSession', id, o.profile, o])
+    if (conf.openFails) throw new Error('session could not open')
+    if (o.awaitHydration) await conf.openGate
+  }
   host.newChat = async p => { front.push(['newChat', p]) }
   let asked = 0
   const ready = () => ++asked > conf.composerAfter
@@ -157,6 +161,12 @@ out.draftNoBox = await run({ composerAfter: 999 }, () => __t.draftWork(ctx, item
 // ---- chat action
 out.chat = await run({ chat: { ok: true, profile: 'kitchen', command: '/feed-review daily' } }, () => __t.chatAction(ctx, item(), 'review'))
 out.chatFront = front; out.chatRest = rest; out.chatRpc = rpc
+let releaseHydration
+const openGate = new Promise(resolve => { releaseHydration = resolve })
+reset({ chat: { ok: true, profile: 'kitchen', command: '/feed-review daily' }, openGate }); hang = false
+const waitingChat = __t.chatAction(ctx, item(), 'review')
+await settle(); out.chatBeforeHydration = front.slice()
+releaseHydration(); out.chatAfterHydration = await waitingChat; await settle(); hang = true
 out.chatOpenFail = await run({ chat: { ok: true, profile: 'kitchen', command: '/feed-review daily' }, openFails: true },
   () => __t.chatAction(ctx, item(), 'review'))
 out.chatOpenFailFront = front; out.chatOpenFailRpc = rpc
@@ -338,15 +348,21 @@ def test_open_in_new_chat_leaves_a_draft_and_sends_nothing(page):
     assert page["draftNoBox"] == {"ok": False} and "did not answer" in page["draftNoBoxNotes"][0]
 
 
+def test_a_chat_action_waits_for_session_hydration_before_submitting(page):
+    opening = ["openSession", "visible-chat-1", "kitchen", {"profile": "kitchen", "awaitHydration": True, "expectHistory": False}]
+    assert page["chatBeforeHydration"] == [opening]
+    assert page["chatAfterHydration"] == {"ok": True}
+
+
 def test_a_chat_action_submits_once_to_its_created_profile_session(page):
-    front = [["openSession", "visible-chat-1", "kitchen"], ["submit", "visible-chat-1", "/feed-review daily"]]
+    front = [["openSession", "visible-chat-1", "kitchen", {"profile": "kitchen"}], ["submit", "visible-chat-1", "/feed-review daily"]]
     assert page["chat"] == {"ok": True} and page["chatFront"] == front
     creates = [call for call in page["chatRpc"] if call[0] == "session.create"]
     assert creates == [["session.create", {"source": "tool", "hidden": False, "title": "Inbox: Feed Watch", "profile": "kitchen"}, "kitchen", "c1"]]
     assert [call for call in page["chatFront"] if call[0] == "submit"] == [["submit", "visible-chat-1", "/feed-review daily"]]
     assert [call for call in page["chatFront"] if call[0] == "submit" and call[1] == "new"] == []
     assert page["chatRest"] == [["/chat-action", {"key": "cron:feed-watch", "count": 1, "action": "review"}]]
-    assert page["chatOpenFail"] == {"ok": False} and page["chatOpenFailFront"] == [["openSession", "visible-chat-1", "kitchen"]]
+    assert page["chatOpenFail"] == {"ok": False} and page["chatOpenFailFront"] == [["openSession", "visible-chat-1", "kitchen", {"profile": "kitchen"}]]
     assert not [call for call in page["chatOpenFailRpc"] if call[0] == "prompt.submit"]
     assert page["chatRefused"] == [[], ["Not enabled."]]
     assert page["chatButton"] == [front, 1]  # the button does not also run a fix
@@ -373,7 +389,7 @@ def test_the_status_line(page):
                              "completed": ["Finished", ["Open result"]], "failed": ["Failed", ["Open result", "Retry"]],
                              "cancelled": ["Cancelled", ["Open result", "Retry"]]}
     assert page["unsentLine"] == ["Retry"] and page["askedLine"] == []
-    assert page["result"] == [["openSession", "s", "garden"]]
+    assert page["result"] == [["openSession", "s", "garden", {"profile": "garden"}]]
 
 
 def test_json_is_readable_and_the_raw_text_stays_available(page):
