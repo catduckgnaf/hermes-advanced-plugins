@@ -27,7 +27,7 @@ const reset = (over = {}) => {
   host.notify = m => notes.push(m.message)
   host.notifyError = (e, m) => notes.push(m)
   host.navigate = p => front.push(['navigate', p])
-  host.openSession = async (id, o) => { front.push(['openSession', id, o.profile]) }
+  host.openSession = async (id, o) => { front.push(['openSession', id, o.profile]); if (conf.openFails) throw new Error('session could not open') }
   host.newChat = async p => { front.push(['newChat', p]) }
   let asked = 0
   const ready = () => ++asked > conf.composerAfter
@@ -157,6 +157,9 @@ out.draftNoBox = await run({ composerAfter: 999 }, () => __t.draftWork(ctx, item
 // ---- chat action
 out.chat = await run({ chat: { ok: true, profile: 'kitchen', command: '/feed-review daily' } }, () => __t.chatAction(ctx, item(), 'review'))
 out.chatFront = front; out.chatRest = rest; out.chatRpc = rpc
+out.chatOpenFail = await run({ chat: { ok: true, profile: 'kitchen', command: '/feed-review daily' }, openFails: true },
+  () => __t.chatAction(ctx, item(), 'review'))
+out.chatOpenFailFront = front; out.chatOpenFailRpc = rpc
 await run({ chat: { ok: false, message: 'Not enabled.' } }, () => __t.chatAction(ctx, item(), 'review')); out.chatRefused = [front, notes]
 
 // ---- the notice and the form as drawn
@@ -339,10 +342,12 @@ def test_a_chat_action_submits_once_to_its_created_profile_session(page):
     front = [["openSession", "visible-chat-1", "kitchen"], ["submit", "visible-chat-1", "/feed-review daily"]]
     assert page["chat"] == {"ok": True} and page["chatFront"] == front
     creates = [call for call in page["chatRpc"] if call[0] == "session.create"]
-    assert creates == [["session.create", {"source": "plugin", "hidden": False, "title": "Inbox: Feed Watch", "profile": "kitchen"}, "kitchen", "c1"]]
+    assert creates == [["session.create", {"source": "tool", "hidden": False, "title": "Inbox: Feed Watch", "profile": "kitchen"}, "kitchen", "c1"]]
     assert [call for call in page["chatFront"] if call[0] == "submit"] == [["submit", "visible-chat-1", "/feed-review daily"]]
     assert [call for call in page["chatFront"] if call[0] == "submit" and call[1] == "new"] == []
     assert page["chatRest"] == [["/chat-action", {"key": "cron:feed-watch", "count": 1, "action": "review"}]]
+    assert page["chatOpenFail"] == {"ok": False} and page["chatOpenFailFront"] == [["openSession", "visible-chat-1", "kitchen"]]
+    assert not [call for call in page["chatOpenFailRpc"] if call[0] == "prompt.submit"]
     assert page["chatRefused"] == [[], ["Not enabled."]]
     assert page["chatButton"] == [front, 1]  # the button does not also run a fix
     assert page["fixAct"] == {"key": "cron:feed-watch", "action": "fix", "count": 1, "fix": "retry"}

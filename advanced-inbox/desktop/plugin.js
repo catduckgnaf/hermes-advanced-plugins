@@ -484,6 +484,31 @@ async function inNewChat(ctx, profile, put) {
   return false
 }
 
+// A chat action: the backend asks the notice's own plugin for the slash command now. Create its visible session in
+// that profile first, then open and submit to the exact session so Desktop never resolves a moving `new` destination.
+async function inActionChat(ctx, profile, title, command) {
+  if (typeof host.requestProfile !== 'function' || typeof host.openSession !== 'function' || !host.composer) {
+    host.notify({ kind: 'error', message: 'This version of Hermes cannot open and submit a chat action.' })
+    return false
+  }
+  const route = await routeFor(profile)
+  const release = await hold(route)
+  try {
+    const made = await ask(route, profile, 'session.create', { source: 'tool', hidden: false, title })
+    const id = made?.session_id
+    if (!id) throw new Error('the gateway did not return a session')
+    await host.openSession(id, { profile })
+    for (let n = 0; n < COMPOSER_TRIES; n++) {
+      if (n) await wait(ctx, 150)
+      if (host.composer.submit(id, command)) return true
+    }
+    host.notify({ kind: 'error', message: `A chat is open in ${profile}, but its message box did not answer. Try again from the notice.` })
+    return false
+  } finally {
+    release()
+  }
+}
+
 // Open in new chat: the prompt as a draft to edit and send. Text already waiting in the new chat is kept.
 function draftWork(ctx, item, { profile, instructions = '' }) {
   return once(item, async () => {
@@ -507,7 +532,7 @@ function chatAction(ctx, item, action) {
         host.notify({ kind: 'info', message: res?.message || 'That is no longer offered.' })
         return { ok: false }
       }
-      return { ok: await inNewChat(ctx, res.profile, box => box.submit('new', res.command)) }
+      return { ok: await inActionChat(ctx, res.profile, `Inbox: ${item.title || 'Notice'}`, res.command) }
     } catch (err) {
       host.notifyError(err, 'Could not open that chat')
       return { ok: false }

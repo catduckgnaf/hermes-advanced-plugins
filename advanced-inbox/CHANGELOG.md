@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- Chat actions create a visible session in the action's profile before opening it and submitting the slash command to that session, so a new-session transition cannot change the command's destination. The command is not submitted if the session cannot be opened.
+
 ## 0.3.0
 
 - **Open chat in <profile>.** One click on a notice opens a new chat in the profile the notice came from, with the request as a draft. A notice without a profile, or from one the app cannot reach, opens in `default`.
