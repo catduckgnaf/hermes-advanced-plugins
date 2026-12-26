@@ -9,6 +9,8 @@ them, and the Inbox shows them through Clarify's seam.
 """
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import os
 import re
@@ -16,7 +18,7 @@ import secrets
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 PLUGIN = "advanced-inbox"
 KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,119}$")
@@ -33,7 +35,6 @@ WAIT_KEY_PREFIX = "kanban:wait:"   # Advanced Kanban's wait notice key, one per 
 # its ``inbox_fix`` seam. Alerts, Custom and Questions have no plugin behind them to run a fix.
 FIX_PLUGINS = {"skill-review": "advanced-skill-review", "cron": "advanced-cron", "kanban": "advanced-kanban"}
 MAX_ACTIONS = 4
-CLAIM_SECONDS = 600   # a fix whose process died frees its notice after this long
 ACTION_ID_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 # ``fix`` (the default) runs in the plugin; ``chat`` opens a new chat and submits the normal-turn prompt the plugin's
 # ``inbox_chat`` seam gives at click time. The prompt is never stored on the notice or taken from the page.
@@ -271,7 +272,7 @@ class Store:
     def post(self, ev: dict) -> str:
         """new | repeat. A repeat updates the notice in place, unread and back out of the cleared ones; its
         actions are the new post's (none when it carries none), and the last fix note is dropped. A fix claim stays:
-        a plugin may post while its fix still runs, and that must not let a second one start."""
+        a plugin may post while its fix still runs."""
         ev = clean(ev)
         fields = {k: ev[k] for k in ("section", "level", "title", "text", "profile", "source", "task", "board",
                                      "actions")}
@@ -324,17 +325,37 @@ class Store:
                                "AND last_seen=? AND cleared_at IS NULL",
                                (now, now if clear else None, key, count, last_seen)).rowcount > 0
 
+    @contextlib.contextmanager
+    def fix_lock(self, key: str) -> Iterator[bool]:
+        """Hold one notice's fix lock for as long as its plugin runs; yields False when another request holds it. It
+        is SQLite's own lock on an empty file per notice, so it works on every platform, never expires under a slow
+        fix, and the system drops it when the process dies. The file stays: removing it could split the lock."""
+        folder = self.path.parent / "fix-locks"
+        folder.mkdir(exist_ok=True)
+        name = hashlib.sha256(key.encode()).hexdigest()[:32]
+        lock = sqlite3.connect(str(folder / f"{name}.lock"), timeout=0, isolation_level=None)
+        try:
+            try:
+                lock.execute("BEGIN EXCLUSIVE")
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc):
+                    raise
+                yield False
+                return
+            yield True
+        finally:
+            lock.close()
+
     def claim_fix(self, row: dict) -> Optional[float]:
         """Take one notice for a fix, in one write, only while it is still exactly the ``row`` the fix comes from: not
-        posted again, cleared, or claimed by another fix since, whether that one still runs or already ended. Answers
-        the claim to give ``fixed``, or None. Marks it read, as every fix does. No lock is held while the fix runs,
-        because the plugin posts its outcome under the same key; ``fix_claim`` keeps a second request out instead."""
+        posted again, cleared, or fixed by another request since. Answers the claim to give ``fixed``, or None. Marks
+        it read, as every fix does. Call it holding ``fix_lock``: a claim still open then was left by a process that
+        died, and is taken over."""
         now = self.clock()
         got = self.db.execute("UPDATE notice SET read_at=COALESCE(read_at, ?), fix_claim=? WHERE key=? AND count=? AND "
-                              "last_seen=? AND actions IS ? AND cleared_at IS NULL AND fix_claim IS ? AND "
-                              "(fix_claim IS NULL OR fix_claim<?)",  # an ended claim is negative, so below any cutoff
-                              (now, now, row["key"], row["count"], row["last_seen"], row["actions"], row["fix_claim"],
-                               now - CLAIM_SECONDS)).rowcount
+                              "last_seen=? AND actions IS ? AND cleared_at IS NULL AND fix_claim IS ?",
+                              (now, now, row["key"], row["count"], row["last_seen"], row["actions"],
+                               row["fix_claim"])).rowcount
         return now if got else None
 
     def fixed(self, key: str, note: str, level: Optional[str], keep_actions: bool, seen: Optional[tuple] = None,

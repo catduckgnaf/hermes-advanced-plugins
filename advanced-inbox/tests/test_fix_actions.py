@@ -5,6 +5,7 @@ import importlib
 import importlib.util
 import json
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -240,7 +241,7 @@ def test_ending_a_claim_leaves_a_newer_claim_alone(env):
     now = [1000.0]
     with core.Store(clock=lambda: now[0]) as st:
         dead = st.claim_fix(st.get(KEY))
-        now[0] += core.CLAIM_SECONDS + 1
+        now[0] += 1
         claim = st.claim_fix(st.get(KEY))
         st.end_fix(KEY, dead)
         assert row()["fix_claim"] == claim
@@ -248,19 +249,49 @@ def test_ending_a_claim_leaves_a_newer_claim_alone(env):
         assert row()["fix_claim"] == -claim
 
 
-def test_a_claim_left_by_a_dead_process_expires(env):
+def test_a_slow_fix_keeps_its_notice_however_long_it_runs(env, monkeypatch):
     failed()
-    now = [1000.0]
-    with core.Store(clock=lambda: now[0]) as st:
-        dead = st.claim_fix(st.get(KEY))
-        assert dead == 1000.0
-        now[0] += core.CLAIM_SECONDS
-        assert st.claim_fix(st.get(KEY)) is None
-        now[0] += 1
-        claim = st.claim_fix(st.get(KEY))
-        assert claim == now[0]
-        assert not st.fixed(KEY, "late", "success", keep_actions=False, claim=dead)
-        assert st.fixed(KEY, "done", "success", keep_actions=False, claim=claim)
+    seam, late, real = Seam({"ok": False, "message": "Skill still missing"}), [], core.time.time
+
+    def days_later():
+        if not late:
+            late.append(None)
+            monkeypatch.setattr(core.Store.__init__, "__defaults__", (None, lambda: real() + 5 * core.DAY))
+            late[0] = hub(seam).act(KEY, "fix", fix="retry")
+    seam.post = days_later
+    hub(seam).act(KEY, "fix", fix="retry")
+    assert len(seam.calls) == 1 and "already running" in late[0]["message"]
+
+
+def test_the_lock_is_per_notice(env):
+    with core.Store() as st, st.fix_lock("a") as a, st.fix_lock("a") as again, st.fix_lock("b") as b:
+        assert (a, again, b) == (True, False, True)
+    with core.Store() as st, st.fix_lock("a") as a:
+        assert a
+
+
+def test_another_process_keeps_the_fix_until_it_dies(env):
+    failed()
+    code = ("import importlib.util, sys, time\n"
+            "spec = importlib.util.spec_from_file_location('inbox_core', sys.argv[1])\n"
+            "core = importlib.util.module_from_spec(spec); sys.modules['inbox_core'] = core\n"
+            "spec.loader.exec_module(core)\n"
+            "st = core.Store()\n"
+            "with st.fix_lock(sys.argv[2]) as free:\n"
+            "    print(free, bool(st.claim_fix(st.get(sys.argv[2]))), flush=True)\n"
+            "    time.sleep(120)\n")
+    other = subprocess.Popen([sys.executable, "-c", code, str(ROOT / "core.py"), KEY], stdout=subprocess.PIPE, text=True)
+    seam = Seam()
+    try:
+        assert other.stdout.readline().split() == ["True", "True"]
+        out = hub(seam).act(KEY, "fix", fix="retry")
+        assert not out["ok"] and "already running" in out["message"] and seam.calls == []
+    finally:
+        other.kill()
+        other.wait()
+        other.stdout.close()
+    assert row()["fix_claim"] > 0  # the dead process never ended its claim
+    assert hub(seam).act(KEY, "fix", fix="retry")["ok"] and len(seam.calls) == 1
 
 
 def test_only_offered_fixes_run(env):

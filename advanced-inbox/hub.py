@@ -498,11 +498,16 @@ class Hub:
         if mod is None:
             return {"ok": False, "message": f"{plugin or 'The plugin'} is not enabled in this profile, so it cannot "
                                             "run this fix here."}
+        with st.fix_lock(row["key"]) as free:
+            if not free:
+                return {"ok": False, "message": "A fix is already running on this notice."}
+            return self._run_fix(st, row, found, mod)
+
+    def _run_fix(self, st: "core.Store", row: dict, found: dict, mod: Any) -> dict:
+        """The part of ``_fix`` that runs under the notice's fix lock."""
+        action_id = found["id"]
         claim = st.claim_fix(row)
         if claim is None:
-            now = st.get(row["key"])
-            if now and (now["count"], now["last_seen"]) == (row["count"], row["last_seen"]) and (now["fix_claim"] or 0) > 0:
-                return {"ok": False, "message": "A fix is already running on this notice."}
             return dict(CHANGED)
         try:
             res = mod.inbox_fix(row["key"], action_id, dict(found.get("args") or {}))
