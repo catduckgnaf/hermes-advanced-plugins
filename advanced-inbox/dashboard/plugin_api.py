@@ -92,6 +92,13 @@ class RunCancel(BaseModel):
     run: str = Field(min_length=1, max_length=64)
 
 
+class ReviewAll(BaseModel):
+    """What the page shows. The hub checks both names against its own lists; the prompt is built there."""
+    section: Optional[str] = Field(default=None, max_length=32)
+    filter: str = Field(default="any", max_length=16)
+    wait_released: bool = False
+
+
 class ChatAction(BaseModel):
     key: str = Field(min_length=1, max_length=120)
     count: int
@@ -142,6 +149,12 @@ def run_start(body: RunStart) -> dict:
     return _hub().run_start(body.key, body.count, body.profile, body.instructions, retry=body.retry)
 
 
+@router.post("/run-claim")
+def run_claim(body: RunCancel) -> dict:
+    """Take a run the review tool handed off, to start it from this window."""
+    return _hub().run_claim(body.run)
+
+
 @router.post("/run-report")
 def run_report(body: RunReport) -> dict:
     return _hub().run_report(body.run, body.state, body.detail, body.session_id, body.admission_id, body.sending)
@@ -150,6 +163,12 @@ def run_report(body: RunReport) -> dict:
 @router.post("/run-cancel")
 def run_cancel(body: RunCancel) -> dict:
     return _hub().run_cancel(body.run)
+
+
+@router.post("/review-all")
+def review_all(body: ReviewAll) -> dict:
+    """The profile and normal-turn prompt Review all opens for the section and filter the page shows."""
+    return _hub(body.wait_released).review_all(body.section, body.filter)
 
 
 @router.post("/chat-action")

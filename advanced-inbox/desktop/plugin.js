@@ -50,6 +50,7 @@ const CSS = `
 .acl-inbox-sub{font-size:12px;color:var(--ui-text-tertiary);flex:1;min-width:120px}
 .acl-inbox-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .acl-inbox-bar-fill{flex:1}
+.acl-inbox-bulk{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .acl-inbox-list{display:flex;flex-direction:column}
 .acl-item{position:relative;padding:12px 0 12px 16px;border-top:1px solid var(--ui-stroke-secondary);display:flex;flex-direction:column;gap:5px}
 .acl-item:first-child{border-top:none;padding-top:4px}
@@ -444,6 +445,29 @@ function startWork(ctx, item, { profile, instructions = '', retry = false, repea
   })
 }
 
+// A run you picked in a Review all chat: the tool there records it, and one open window starts it. The backend gives the
+// plan to the first window that asks, so a second window or a second poll starts nothing.
+const claiming = new Set()
+async function pickUp(ctx, run) {
+  if (claiming.has(run.id)) return
+  claiming.add(run.id)
+  try {
+    const res = await ctx.rest('/run-claim', { method: 'POST', body: { run: run.id } })
+    if (!res?.ok) return
+    let route
+    try {
+      route = await backgroundRoute(res.run.profile)
+    } catch (err) {
+      await report(ctx, run.id, { state: 'failed', detail: err?.message || 'The gateway did not answer.' })
+      refresh()
+      return
+    }
+    await launch(ctx, route, res.run, res.plan)
+  } catch { /* the backend did not answer: the next poll asks again, until the run expires */ } finally {
+    claiming.delete(run.id)
+  }
+}
+
 // Retry from the status line repeats the last attempt: its profile and instructions, which the backend kept.
 const retryWork = (ctx, item) => startWork(ctx, item, { profile: item.run.profile, repeat: true })
 
@@ -503,12 +527,33 @@ async function inActionChat(ctx, profile, title, prompt) {
       if (n) await wait(ctx, 150)
       if (host.composer.submit(id, prompt)) return true
     }
-    host.notify({ kind: 'error', message: `A chat is open in ${profile}, but its message box did not answer. Try again from the notice.` })
+    host.notify({ kind: 'error', message: `A chat is open in ${profile}, but its message box did not answer. Close it and try again.` })
     return false
   } finally {
     release()
   }
 }
+
+// Review all: the backend builds the prompt for the section and filter this page shows; the chat opens like a chat action.
+function reviewAll(ctx, body) {
+  return once({ key: 'review-all', count: 0 }, async () => {
+    try {
+      const res = await ctx.rest('/review-all', { method: 'POST', body })
+      if (!res?.ok) {
+        host.notify({ kind: 'info', message: res?.message || 'Nothing here to review.' })
+        return { ok: false }
+      }
+      return { ok: await inActionChat(ctx, res.profile, res.title, res.prompt) }
+    } catch (err) {
+      host.notifyError(err, 'Could not open the review')
+      return { ok: false }
+    }
+  })
+}
+
+// The daily skill review notice while it has something to decide: the one item Review all covers on Skills & memory.
+const isSkillReview = item => item.type === 'notice' && item.section === 'skill-review' && !item.cleared &&
+  (item.actions || []).some(a => a.kind === 'chat')
 
 // Open in new chat: the prompt as a draft to edit and send. Text already waiting in the new chat is kept.
 function draftWork(ctx, item, { profile, instructions = '' }) {
@@ -635,7 +680,7 @@ function Meta({ item, showSection }) {
   ] })
 }
 
-function Item({ ctx, item, act, busy, showSection, active }) {
+function Item({ ctx, item, act, busy, showSection, active, reviewInBar }) {
   const profileQuery = useProfiles()
   const from = sourceProfile(item, profileQuery.profiles, active)
   const [working, setWorking] = useState(false)
@@ -646,6 +691,8 @@ function Item({ ctx, item, act, busy, showSection, active }) {
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
   const question = item.type === 'question'
+  // One Review all: with the button in the top bar, the skill review notice does not repeat it.
+  const actions = (item.actions || []).filter(a => !(reviewInBar && a.kind === 'chat' && isSkillReview(item)))
   const answerable = question && (item.state === 'open' || item.state === 'snoozed')
   const send = (action, extra) => act({ key: item.key, action, count: item.count, ...extra })
   const options = question ? [...item.options].sort((a, b) => Number(b.recommended) - Number(a.recommended)) : []
@@ -716,11 +763,11 @@ function Item({ ctx, item, act, busy, showSection, active }) {
       !question && !item.cleared && jsxs('div', { className: 'acl-actions', children: [
         // Fix actions run in the plugin that posted the notice (POST /act, action fix); one click, one notice. A chat
         // action starts a new chat with the source plugin's prompt, resolved at click time.
-        ...(item.actions || []).map((a, n) => jsx(Button, { key: `fix-${a.id}`, size: 'sm',
+        ...actions.map((a, n) => jsx(Button, { key: `fix-${a.id}`, size: 'sm',
           variant: n === 0 ? 'default' : 'outline', disabled: busy || pending,
           onClick: () => (a.kind === 'chat' ? void during(() => chatAction(ctx, item, a.id)) : send('fix', { fix: a.id })),
           children: a.label })),
-        (item.actions || []).length > 0 && jsx('span', { className: 'acl-actions-sep', 'aria-hidden': true }),
+        actions.length > 0 && jsx('span', { className: 'acl-actions-sep', 'aria-hidden': true }),
         jsx(Button, { size: 'sm', variant: 'outline', disabled: pending || !profileQuery.ready,
           title: 'A new chat with this notice as a draft. Nothing is sent until you send it.',
           onClick: () => void openChat(), children: `Open chat in ${from}` }),
@@ -777,6 +824,15 @@ function InboxPage({ ctx }) {
   }
   const unreadHere = items.filter(i => !i.read).length
   const readNotices = items.filter(i => i.type === 'notice' && i.read && !i.cleared).length
+  // Review all covers what the page shows. On Skills & memory that is the skill review, which decides every proposal in it.
+  const [reviewing, setReviewing] = useState(false)
+  const reviewInBar = data?.review_all === true && view === 'waiting'
+  const toReview = section === 'skill-review' ? items.filter(isSkillReview).length : items.length
+  const review = async () => {
+    setReviewing(true)
+    await reviewAll(ctx, { section: scope, filter, wait_released: revealed })
+    setReviewing(false)
+  }
 
   const head = jsxs('header', { className: 'acl-inbox-head', children: [
     jsx('h2', { className: 'acl-inbox-title', children: 'Advanced Inbox' }),
@@ -796,11 +852,18 @@ function InboxPage({ ctx }) {
     jsx(SegmentedControl, { value: filter, onChange: pickFilter, options: FILTERS }),
     jsx('span', { className: 'acl-inbox-bar-fill' }),
     // Bulk actions work on the whole section; under Errors they would reach notices the filter hides.
-    view === 'waiting' && filter !== 'errors' && jsx(Button, { size: 'sm', variant: 'ghost', disabled: bulk.isPending || !unreadHere,
-      onClick: () => bulk.mutate({ action: 'read', section: scope }), children: 'Mark all read' }),
-    view === 'waiting' && filter !== 'errors' && jsx(Button, { size: 'sm', variant: 'ghost', disabled: bulk.isPending || !readNotices,
-      title: 'Clear the notices already read. Questions are never cleared in bulk.',
-      onClick: () => bulk.mutate({ action: 'clear', section: scope }), children: 'Clear read' })
+    view === 'waiting' && jsxs('div', { className: 'acl-inbox-bulk', children: [
+      reviewInBar && jsx(Button, { size: 'sm', disabled: reviewing || !toReview, onClick: () => void review(),
+        title: section === 'skill-review'
+          ? 'Opens a chat that goes through the waiting skill review and asks you before each decision. Proposals asked one by one are answered below.'
+          : `Opens a chat that goes through the ${toReview === 1 ? 'item' : `${toReview} items`} shown here and asks you before each change.`,
+        children: toReview ? `Review all ${toReview}` : 'Review all' }),
+      filter !== 'errors' && jsx(Button, { size: 'sm', variant: 'ghost', disabled: bulk.isPending || !unreadHere,
+        onClick: () => bulk.mutate({ action: 'read', section: scope }), children: 'Mark all read' }),
+      filter !== 'errors' && jsx(Button, { size: 'sm', variant: 'ghost', disabled: bulk.isPending || !readNotices,
+        title: 'Clear the notices already read. Questions are never cleared in bulk.',
+        onClick: () => bulk.mutate({ action: 'clear', section: scope }), children: 'Clear read' })
+    ] })
   ] })
 
   let body
@@ -818,7 +881,7 @@ function InboxPage({ ctx }) {
         description: 'Questions, skill and memory proposals, cron failures, Kanban waits, alerts and custom notices show up here.' })
   } else {
     body = jsx('div', { className: 'acl-inbox-list', children: items.map(item =>
-      jsx(Item, { ctx, item, active: data.active_profile, busy: act.isPending, showSection: section === 'all', act: b => act.mutate(b) },
+      jsx(Item, { ctx, item, active: data.active_profile, busy: act.isPending, showSection: section === 'all', reviewInBar, act: b => act.mutate(b) },
         `${item.key}:${item.count}`)) })
   }
 
@@ -870,7 +933,9 @@ function SettingsPage({ ctx, inPage, onHideInbox = setHideInbox }) {
       jsx(ListRow, { title: 'Shared Inbox', description: 'One Inbox under the root home for every profile that turns this on.',
         action: jsx(Badge, { children: s.shared_inbox ? 'On' : 'Off' }) }),
       jsx(ListRow, { title: 'Questions', description: 'Advanced Clarify questions appear here only when Clarify is enabled in this profile.',
-        action: jsx(Badge, { children: s.clarify ? 'Clarify on' : 'Clarify off' }) })
+        action: jsx(Badge, { children: s.clarify ? 'Clarify on' : 'Clarify off' }) }),
+      jsx(ListRow, { title: 'Review all', description: `A button in the top bar that opens a chat in ${s.review_profile}, goes through the items shown and asks you before each change. Skills & memory opens in the skill review's own profile.`,
+        action: jsx(Badge, { children: s.review_all_button ? 'On' : 'Off' }) })
     ] }) : jsx('p', { children: query.isError || (s && !s.ok) ? (s?.message || 'Settings unavailable for this profile.') : 'Loading…' }),
     inPage && jsx('div', { children: jsx(Button, { size: 'sm', onClick: () => host.navigate(pluginSettingsHref(ID)),
       children: 'Edit in Settings' }) }),
@@ -953,7 +1018,10 @@ export default {
         return // backend off for this agent: no count, no badges, no pop-ups
       }
       nav(res?.unread || 0)
-      for (const run of res?.active_runs || []) if (run.admission_id) void follow(ctx, run) // also after a reload
+      for (const run of res?.active_runs || []) {
+        if (run.admission_id) void follow(ctx, run) // also after a reload
+        else if (run.handoff) void pickUp(ctx, run)
+      }
       const next = new Set(res?.tasks || [])
       if (next.size !== tasks.size || [...next].some(t => !tasks.has(t))) {
         tasks = next

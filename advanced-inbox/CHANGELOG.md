@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+
+- **Review all** for the whole Inbox, off by default (setting **Show Review all**). The button sits beside Mark all read and covers what the page shows: the section and Everything, Unread or Errors, with the number of items. One click opens a chat where the agent sums up the items and goes through them one question at a time, its recommendation first. On Skills & memory it opens Advanced Skill Review's own review. While it is on, the skill review notice does not repeat the button; while it is off, the notice keeps it.
+- Setting **Review all opens in**: the profile for that chat, the active one by default. Another profile must share this Inbox.
+- New agent tool `inbox_review`, offered only while the button is on. It lists the waiting items in pages, marked as untrusted data, and asks you itself before each change: clear, mark read, leave, one of the notice's fix actions, Work on it, or the answer to an Advanced Clarify question. Finished notices can be cleared as one group. An item that was posted again or handled meanwhile is shown again instead of changed, and no answer changes nothing. Skill and memory proposals are decided only through `skill_review_daily`.
+- Work on it chosen in that chat is started by the open Desktop app, once, in the item's own profile. `runs.db` gets a `handoff` column.
+- New routes `POST /review-all` and `POST /run-claim`.
+
 ## 0.3.6
 
 - Review all uses the updated single owner confirmation flow in Advanced Skill Review.

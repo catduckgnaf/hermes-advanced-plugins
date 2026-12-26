@@ -164,6 +164,16 @@ def show_wait_released() -> bool:
     return plugin_settings().get("show_wait_released") is True
 
 
+def review_all_button() -> bool:
+    """Whether the page shows Review all in its top bar, and agents here get its tool. Default False."""
+    return plugin_settings().get("review_all_button") is True
+
+
+def review_profile() -> str:
+    """The profile Review all opens its chat in: the ``review_profile`` setting, else the active profile."""
+    return str(plugin_settings().get("review_profile") or "").strip() or active_profile()
+
+
 def is_wait_released(notice: dict) -> bool:
     """A successful Kanban wait release: Advanced Kanban's one notice per card (``kanban:wait:<card>``) at level
     ``success``. A timeout or a spent release budget (``warning``), an ``error`` and every other notice are not.
@@ -303,6 +313,13 @@ class Store:
         marks, now = ",".join("?" * len(keys)), self.clock()
         return self.db.execute(f"UPDATE notice SET cleared_at=?, read_at=COALESCE(read_at, ?) WHERE key IN "
                                f"({marks}) AND cleared_at IS NULL", (now, now, *keys)).rowcount
+
+    def settle(self, key: str, count: int, last_seen: float, clear: bool) -> bool:
+        """Mark one notice read, or clear it, only while it is still the post the owner decided on."""
+        now = self.clock()
+        return self.db.execute("UPDATE notice SET read_at=COALESCE(read_at, ?), cleared_at=? WHERE key=? AND count=? "
+                               "AND last_seen=? AND cleared_at IS NULL",
+                               (now, now if clear else None, key, count, last_seen)).rowcount > 0
 
     def fixed(self, key: str, note: str, level: Optional[str], keep_actions: bool) -> bool:
         """Record the outcome of a fix on one notice: ``note`` says what happened, ``level`` (if given) replaces
