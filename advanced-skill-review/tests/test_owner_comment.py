@@ -162,12 +162,25 @@ def test_inbox_and_command_questions_name_their_profile(plugin, hermes, monkeypa
     plugin.scan(root)
     plugin.inbox_pass(root)
     assert len(inbox["asks"]) == 3
+    assert all(kw["profiles"] == ["coding"] for _, kw in inbox["asks"])
     assert all(kw["text"].startswith("Applies to profile: coding.") and len(kw["text"]) <= 2000
                for _, kw in inbox["asks"])
     _, asked = run_command(plugin, monkeypatch, ["Skip", "Skip"])
     assert len(asked) == 2 and all("Applies to profile: coding." in q for q, _ in asked)
     _, asked = run_command(plugin, monkeypatch, ["No"], "reject all")
     assert "Applies to profile: coding." in asked[0][0]
+
+
+def test_ask_passes_its_profiles_and_an_older_clarify_still_gets_the_question(plugin, tmp_path, monkeypatch):
+    calls, replies = [], []
+    monkeypatch.setattr(plugin.asker, "_run", lambda root, args, *a, **k: calls.append(args) or replies.pop(0))
+    replies[:] = [(0, "spooled")]
+    assert plugin.asker.ask(tmp_path, "k", title="T", text="Q", profiles=["coding", "lawfirm"]) == (True, "spooled")
+    assert calls[0][-6:] == ["--profile", "coding", "--profile", "lawfirm", "--", "Q"]
+    calls.clear()
+    replies[:] = [(2, "error: unrecognized arguments: --profile coding"), (0, "spooled")]
+    assert plugin.asker.ask(tmp_path, "k", title="T", text="Q", profiles=["coding"]) == (True, "spooled")
+    assert len(calls) == 2 and "--profile" not in calls[1] and calls[1][-2:] == ["--", "Q"]
 
 
 def test_a_shared_skill_names_the_other_profiles_that_take_it(plugin, hermes, monkeypatch):

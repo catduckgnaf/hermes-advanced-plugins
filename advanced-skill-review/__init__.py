@@ -448,15 +448,19 @@ def _changed(root: Path, group: consolidate.Group) -> str:
     return ""
 
 
+def _owners(recs: list[dict]) -> list[str]:
+    """The profiles whose skills or memory these proposals change."""
+    return list(dict.fromkeys(str(op.get("target_profile") or rec["_profile"])
+                              for rec in recs for op in consolidate._ops(rec) or [{}]))
+
+
 def _applies(root: Path, recs: list[dict], shared: bool = True) -> str:
     """The line every question carries: the profiles whose skills or memory these proposals change, and with
     ``shared`` the ones a published skill change reaches afterwards."""
-    owners, later = [], set()
+    owners, later = _owners(recs), set()
     for rec in recs:
-        owners += [str(op.get("target_profile") or rec["_profile"]) for op in consolidate._ops(rec) or [{}]]
         if shared and publish.enabled(root, _publish_cfg()):
             later.update(publish.shared_with(root, rec["_profile"], publish.skill_names(rec)))
-    owners = list(dict.fromkeys(owners))
     line = f"Applies to profile{'' if len(owners) == 1 else 's'}: {', '.join(owners)}."
     also = sorted(later - set(owners))
     return line + (f" Once published, also: {', '.join(also)}." if also else "")
@@ -1078,7 +1082,7 @@ def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
         if group.conflict:
             title = f"Needs resolution: {title}"[:120]
         ok, out = asker.ask(root, key, title=title, text=text, options=_options(group, kind == "skill"),
-                            inbox_only=True, profile=rec["_profile"])
+                            inbox_only=True, profile=rec["_profile"], profiles=_owners(group.members))
         if not ok:
             log.warning("inbox ask %s failed: %s", key, out[:200])
     for kind, group, key in reads:

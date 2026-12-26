@@ -2,7 +2,8 @@
 
 ## 1.2.2
 
-- A question that was answered, or cleared by its source, is marked read in the Advanced Inbox whichever way that happened.
+- Every question shows the profiles it applies to, in the Advanced Inbox, Telegram and Kanban. `clarify_later` takes `profiles`, and `hermes clarify ask` and `clarify_spool.py ask` take a repeatable `--profile`; the default is the asking profile.
+- A question that was answered, acknowledged, or cleared by its source is marked read in the Advanced Inbox whichever way that happened.
 
 ## 1.2.1
 

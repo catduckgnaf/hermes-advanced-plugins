@@ -68,9 +68,10 @@ def _run(root: Path, args: list[str], profile: str = "default", home: Optional[P
 
 
 def ask(root: Path, key: str, *, title: str, text: str = "", why: str = "", options: list[str] = (),
-        recommended: str = "", profile: str = "default", inbox_only: bool = False) -> tuple[bool, str]:
+        recommended: str = "", profile: str = "default", inbox_only: bool = False,
+        profiles: list[str] = ()) -> tuple[bool, str]:
     """``inbox_only``: answered in the Desktop Inbox only, never a Telegram message (the digest stays the
-    one Telegram prompt)."""
+    one Telegram prompt). ``profiles``: whom it applies to; a Clarify older than 1.2.2 gets it without them."""
     args = ["ask", "--key", key, "--title", title[:120]]
     if why:
         args += ["--why", why]
@@ -80,7 +81,10 @@ def ask(root: Path, key: str, *, title: str, text: str = "", why: str = "", opti
         args += ["--recommended", recommended]
     if inbox_only:
         args.append("--inbox-only")
-    code, out = _run(root, args + ["--", text], profile)
+    applies = [a for name in profiles for a in ("--profile", name)]
+    code, out = _run(root, args + applies + ["--", text], profile)
+    if applies and code == 2 and "--profile" in out:
+        code, out = _run(root, args + ["--", text], profile)
     return code == 0, out
 
 
