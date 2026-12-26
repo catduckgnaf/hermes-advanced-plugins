@@ -19,7 +19,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from . import core, ledger, work
+from . import core, ledger, review, work
 from . import runs as runbook
 
 log = logging.getLogger("advanced-inbox")
@@ -27,6 +27,7 @@ CLARIFY = "advanced-clarify"
 _STANDALONE = "advanced_inbox_clarify_seam"
 _lock = threading.Lock()
 WAITING = ("open", "snoozed")
+CHANGED = {"ok": False, "changed": True, "message": "That notice changed since it was shown."}
 
 
 def _clarify_settings(config: Any) -> dict:
@@ -35,13 +36,17 @@ def _clarify_settings(config: Any) -> dict:
 
 
 def _root_config() -> dict:
-    """The root's config through Hermes' own reader, scoped to the root home for this call only."""
+    return _config_of(core.root_home())
+
+
+def _config_of(home: Path) -> dict:
+    """A home's config through Hermes' own reader, scoped to that home for this call only."""
     try:
         from hermes_cli.config import load_config_readonly
         from hermes_constants import reset_hermes_home_override, set_hermes_home_override
     except Exception:
         return {}
-    token = set_hermes_home_override(str(core.root_home()))
+    token = set_hermes_home_override(str(home))
     try:
         return load_config_readonly() or {}
     except Exception:
@@ -81,9 +86,13 @@ def enabled_plugins() -> list[str]:
     Empty when the config cannot be read."""
     try:
         from hermes_cli.config import load_config_readonly
-        enabled = ((load_config_readonly() or {}).get("plugins") or {}).get("enabled") or []
+        return _enabled_in(load_config_readonly())
     except Exception:
         return []
+
+
+def _enabled_in(config: Any) -> list[str]:
+    enabled = ((config or {}).get("plugins") or {}).get("enabled") or []
     if isinstance(enabled, dict):
         return [str(k) for k, on in enabled.items() if on]
     return [str(n) for n in enabled] if isinstance(enabled, (list, tuple)) else []
@@ -91,6 +100,39 @@ def enabled_plugins() -> list[str]:
 
 def _clarify_enabled() -> bool:
     return CLARIFY in enabled_plugins()
+
+
+def review_elsewhere(profile: str) -> str:
+    """Why a chat in ``profile`` could not review this Inbox, or "". Its agent reads the Inbox of its own profile, so
+    that must be this one: the same notices, the same questions, and the review tool turned on there."""
+    here = core.active_profile()
+    if profile == here:
+        return ""
+    if not core.PROFILE_RE.match(profile):
+        return "The Review all profile in the settings is not a profile name."
+    root = core.root_home()
+    home = root if profile == "default" else root / "profiles" / profile
+    if not home.is_dir():
+        return f"Review all is set to open in {profile}, but there is no such profile."
+    config = _config_of(home)
+    enabled, entries = _enabled_in(config), ((config.get("plugins") or {}).get("entries") or {})
+    theirs = (entries.get(core.PLUGIN) or {}).get("settings") or {}
+    if core.PLUGIN not in enabled or theirs.get("review_all_button") is not True:
+        return f"Review all is set to open in {profile}. Enable Advanced Inbox and its Review all setting there too."
+
+    def place(name: str, settings: dict) -> str:
+        return "default" if settings.get("shared_inbox") else name
+    if place(profile, theirs) != place(here, core.plugin_settings()):
+        return f"Review all is set to open in {profile}, which has an Inbox of its own. Share one Inbox, or change the profile."
+    if _clarify_enabled():
+        try:
+            from hermes_cli.config import load_config_readonly
+            mine = _clarify_settings(load_config_readonly())
+        except Exception:
+            mine = {}
+        if CLARIFY not in enabled or place(profile, _clarify_settings(config)) != place(here, mine):
+            return f"Review all is set to open in {profile}, which does not have this Inbox's questions (Advanced Clarify)."
+    return ""
 
 
 class _PluginSettings:
@@ -204,7 +246,8 @@ def settings_view() -> dict:
     questions come through. Editing happens in Hermes' own Settings ▸ Plugins form."""
     try:
         return {"ok": True, "shared_inbox": core.shared_inbox(), "store": str(core.data_dir()),
-                "clarify": _clarify_enabled()}
+                "clarify": _clarify_enabled(), "review_all_button": core.review_all_button(),
+                "review_profile": core.review_profile()}
     except Exception as exc:
         return {"ok": False, "message": f"settings unavailable: {exc}"}
 
@@ -397,21 +440,30 @@ class Hub:
                 "hidden_wait_released": hidden, "active_profile": core.active_profile(),
                 # Every unfinished run, whatever the list shows, so the page can follow it (also after a reload).
                 "active_runs": [runbook.public(r) for r in runs if r["state"] in runbook.ACTIVE],
+                "review_all": core.review_all_button(),
                 "clarify": self.clarify is not None, "spooled": q.get("spooled", 0),
                 "delivering": q.get("delivering", False), "telegram": q.get("telegram", True)}
 
     # ------------------------------------------------------------------ acting
 
     def act(self, key: str, action: str, count: Optional[int] = None, text: Optional[str] = None,
-            fix: Optional[str] = None) -> dict:
+            fix: Optional[str] = None, seen: Optional[tuple] = None) -> dict:
         """A notice: ``read``, ``unread``, ``clear`` or ``fix`` (one of its fix actions, by id). Anything else
-        is a question for Advanced Clarify."""
+        is a question for Advanced Clarify. ``seen``: the ``(count, last_seen)`` of the notice this was decided on
+        (Review all); one posted again or cleared since is left alone and answered with ``changed``."""
         with core.Store(self.store_path) as st:
             row = st.get(str(key or ""))
             if row is not None:
+                again = dict(CHANGED)
+                if seen is not None and ((row["count"], row["last_seen"]) != tuple(seen) or row["cleared_at"] is not None):
+                    return again
                 if action == "fix":
                     return self._fix(st, row, str(fix or ""))
-                if action == "read":
+                if seen is not None and action in ("read", "clear"):
+                    if not st.settle(row["key"], *seen, clear=action == "clear"):
+                        return again
+                    ok, said = True, "Marked read." if action == "read" else "Cleared."
+                elif action == "read":
                     ok, said = st.mark_read([row["key"]]) > 0, "Marked read."
                 elif action == "unread":
                     ok, said = st.mark_read([row["key"]], read=False) > 0, "Marked unread."
@@ -432,7 +484,9 @@ class Hub:
         arguments come from the stored notice, and the plugin checks them again. The seam answers
         ``{ok, message, done}``: ``done`` resolves the notice (level success, no more actions); ``ok`` without
         ``done`` means the plugin is still working and will post the outcome under the same key; not ``ok`` keeps
-        it an error with the message, and its actions, so it can be tried again. Never raises."""
+        it an error with the message, and its actions, so it can be tried again. The notice is claimed right before
+        the plugin runs, so a fix chosen for ``row`` never starts on a newer post of it, and two requests for the
+        same post run it once. Never raises."""
         found = next((a for a in core.load_actions(row.get("actions"))
                       if isinstance(a, dict) and a.get("id") == action_id), None)
         if row["cleared_at"] is not None or found is None:
@@ -444,6 +498,17 @@ class Hub:
         if mod is None:
             return {"ok": False, "message": f"{plugin or 'The plugin'} is not enabled in this profile, so it cannot "
                                             "run this fix here."}
+        with st.fix_lock(row["key"]) as free:
+            if not free:
+                return {"ok": False, "message": "A fix is already running on this notice."}
+            return self._run_fix(st, row, found, mod)
+
+    def _run_fix(self, st: "core.Store", row: dict, found: dict, mod: Any) -> dict:
+        """The part of ``_fix`` that runs under the notice's fix lock."""
+        action_id = found["id"]
+        claim = st.claim_fix(row)
+        if claim is None:
+            return dict(CHANGED)
         try:
             res = mod.inbox_fix(row["key"], action_id, dict(found.get("args") or {}))
             res = res if isinstance(res, dict) else {"ok": False, "message": "The plugin gave no answer."}
@@ -452,13 +517,16 @@ class Hub:
             res = {"ok": False, "message": f"{type(exc).__name__}: {exc}"}
         ok, done = bool(res.get("ok")), bool(res.get("done"))
         message = " ".join(str(res.get("message") or ("Done." if ok else "The fix failed.")).split())[:500]
-        now = st.get(row["key"]) or {}
-        if (now.get("count"), now.get("last_seen")) != (row["count"], row["last_seen"]):
-            pass  # the plugin already posted the outcome under this key (a fast background retry): it stands
-        elif ok:
-            st.fixed(row["key"], f"{found['label']}: {message}", "success" if done else "info", keep_actions=False)
+        # Only on the post that was fixed: an outcome the plugin already posted under this key (a fast background retry)
+        # or any other newer post stands.
+        seen = (row["count"], row["last_seen"])
+        if ok:
+            st.fixed(row["key"], f"{found['label']}: {message}", "success" if done else "info", keep_actions=False,
+                     seen=seen, claim=claim)
         else:
-            st.fixed(row["key"], f"{found['label']} failed: {message}", "error", keep_actions=True)
+            st.fixed(row["key"], f"{found['label']} failed: {message}", "error", keep_actions=True, seen=seen,
+                     claim=claim)
+        st.end_fix(row["key"], claim)  # the plugin has returned: a newer post can be fixed now
         self.broadcast()
         return {"ok": ok, "message": message, "item": self._notice(st.get(row["key"]))}
 
@@ -501,6 +569,34 @@ class Hub:
             return {"ok": False, "message": f"{plugin} did not give a usable prompt to open."}
         return {"ok": True, "profile": profile, "prompt": prompt}
 
+    def review_all(self, section: Optional[str] = None, filter: str = "any") -> dict:
+        """What the page's Review all opens for the section and filter it shows: ``{ok, profile, prompt, title, count}``.
+        Skills & memory is Advanced Skill Review's own review, in its own profile, exactly as the button on its
+        notice opens it. Everything else is this plugin's prompt for the ``inbox_review`` tool, with the id of the scope
+        recorded here, which that tool enforces. No item changes."""
+        if not core.review_all_button():
+            return {"ok": False, "message": "Review all is off. Turn it on in the Advanced Inbox plugin settings."}
+        if (section is not None and section not in core.SECTIONS) or filter not in review.FILTERS:
+            return {"ok": False, "message": "Unknown section or filter."}
+        shown = [i for i in self.items(**review.FILTERS[filter])["items"] if section in (None, i["section"])]
+        if section == review.SKILLS:
+            shown = [i for i in shown if review.is_skill_review(i)]
+        if not shown:
+            return {"ok": False, "message": "Nothing here to review."}
+        if section == review.SKILLS:
+            action = next(a["id"] for a in shown[0]["actions"] if a.get("kind") == "chat")
+            res = self.chat_action(shown[0]["key"], action, count=shown[0]["count"])
+        else:
+            profile = core.review_profile()
+            why = review_elsewhere(profile)
+            revealed = self.show_wait_released and not core.show_wait_released()
+            if why:
+                return {"ok": False, "message": why}
+            with core.Store(self.store_path) as st:
+                rid = st.open_review(section, filter, revealed)
+            res = {"ok": True, "profile": profile, "prompt": review.build_prompt(len(shown), section, filter, revealed, rid)}
+        return {**res, "title": "Inbox: Review all", "count": len(shown)} if res["ok"] else res
+
     # ------------------------------------------------------------------ Work on it
 
     @staticmethod
@@ -517,12 +613,24 @@ class Hub:
 
     def _current_runs(self) -> list[dict]:
         """The last run per notice and count. A run that went quiet (the app was closed while it worked) is settled
-        from Hermes' own record first, so it is not closed as silent when it really finished."""
+        from Hermes' own record first, so it is not closed as silent when it really finished. Their notices' read state
+        follows, so it is right even when no window reported the end."""
         for run in self.runs.quiet():
             end = ledger.verified_end(run, read=self.read_admission)
             if end:
                 self.runs.report(run["id"], *end, receipt=True)
-        return self.runs.current()
+        runs = self.runs.current()
+        self._mark_notices()
+        return runs
+
+    def _mark_notices(self) -> int:
+        """A notice is read once its background run really started, and unread again when that run failed. Never
+        cleared, and never a newer repeat (``Runs.mark``, ``Store.mark_run``)."""
+        def apply(run: dict, read: bool) -> bool:
+            with core.Store(self.store_path) as st:
+                st.db.execute("PRAGMA busy_timeout=2000")  # shorter than the wait for runs.db, which is held here
+                return st.mark_run(run["notice"], run["count"], run["since"], read)
+        return self.runs.mark(apply)
 
     @staticmethod
     def _run_of(row: dict, runs: list[dict]) -> dict:
@@ -543,10 +651,11 @@ class Hub:
         return {"ok": True, "profile": profile, "prompt": work.build_prompt(row, instructions)}
 
     def run_start(self, key: str, count: int, profile: Optional[str] = None, instructions: str = "",
-                  retry: bool = False) -> dict:
+                  retry: bool = False, handoff: bool = False) -> dict:
         """Open this notice's background run. ``started`` is true only for a new run: that caller sends the returned
         plan. An active run, or one already finished for this count, answers with that run and nothing to send. A
-        failed or cancelled run starts again only with ``retry``; without a profile it repeats the last attempt."""
+        failed or cancelled run starts again only with ``retry``; without a profile it repeats the last attempt.
+        ``handoff``: leave the start to an open Desktop window (``run_claim``) and return no plan."""
         if (profile or not retry) and not core.PROFILE_RE.match(str(profile or "")):
             return {"ok": False, "message": "Choose a profile."}
         with core.Store(self.store_path) as st:
@@ -556,7 +665,7 @@ class Hub:
         self._current_runs()
         said = str(instructions or "").strip()[:work.MAX_INSTRUCTIONS]
         how, run = self.runs.start(row["key"], row["count"], row["first_seen"], profile or None,
-                                   said, retry=retry is True)
+                                   said, retry=retry is True, handoff=handoff)
         if how == "error" or not run:
             return {"ok": False, "message": "The run record could not be written, so nothing was started."}
         if how != "started":
@@ -565,17 +674,38 @@ class Hub:
                     "retry": "That run did not finish. Use Retry to start it again."}[how]
             return {"ok": how != "retry", "started": False, "run": runbook.public(run), "message": note}
         self.broadcast()
+        if handoff:
+            return {"ok": True, "started": True, "run": runbook.public(run), "message":
+                    f"Handed to Hermes Desktop, which starts it in {run['profile']} within a minute while the app is open. "
+                    f"The notice is marked read when it starts, and shows how it goes."}
         message = f"Working on it in the background as {run['profile']}."
         if profile and (run["profile"], run["instructions"]) != (profile, said):
             message += " The gateway may still hold the last request, so it was repeated unchanged."
         return {"ok": True, "started": True, "run": runbook.public(run), "message": message,
                 "plan": {"title": work.session_title(row), "prompt": work.build_prompt(row, run["instructions"])}}
 
+    def run_claim(self, run_id: str) -> dict:
+        """A Desktop window takes a run the review tool handed off. The first one gets the plan to send, once; a run whose
+        notice was posted again or cleared before that is cancelled instead."""
+        run = self.runs.claim(run_id)
+        if not run:
+            return {"ok": False, "message": "That run is already being started."}
+        with core.Store(self.store_path) as st:
+            row, why = self._workable(st, run["notice"], run["count"])
+        if row is None or row["first_seen"] != run["since"]:
+            why = why or "That notice is no longer here."
+            self.runs.report(run_id, "cancelled", why)
+            self.broadcast()
+            return {"ok": False, "message": why}
+        return {"ok": True, "run": runbook.public(run),
+                "plan": {"title": work.session_title(row), "prompt": work.build_prompt(row, run["instructions"])}}
+
     def run_report(self, run_id: str, state: Optional[str] = None, detail: Optional[str] = None,
                    session_id: Optional[str] = None, admission_id: Optional[str] = None, sending: bool = False) -> dict:
         """The page says how a run is going. An admitted run ends only when Hermes' own store shows its admission
         ended, and then as the store says, whatever the page reported; until then the run stays open. The notice
-        itself never changes: a finished run is not a fixed problem."""
+        is marked read once the run was admitted, and unread again if it failed. It is never cleared or changed otherwise:
+        a finished run is not a fixed problem."""
         before = self.runs.get(run_id)
         if not before:
             return {"ok": False, "message": "Unknown run."}
@@ -587,7 +717,8 @@ class Hub:
         row = self.runs.report(run_id, state, detail, session_id, admission_id, sending=sending, receipt=end is not None)
         if not row:
             return {"ok": False, "message": "The run record could not be written."}
-        if (row["state"], row["detail"]) != (before["state"], before["detail"]):
+        marked = self._mark_notices()
+        if marked or (row["state"], row["detail"]) != (before["state"], before["detail"]):
             self.broadcast()  # not on every poll: only when what a window shows changed
         return {"ok": True, "run": runbook.public(row)}
 

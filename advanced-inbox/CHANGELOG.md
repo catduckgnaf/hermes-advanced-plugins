@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0
+
+- **Review all** for the whole Inbox, off by default (setting **Show Review all**). The button sits beside Mark all read and covers what the page shows: the section and Everything, Unread or Errors, with the number of items. One click opens a chat where the agent sums up the items and goes through them one question at a time, its recommendation first. On Skills & memory it opens Advanced Skill Review's own review. While it is on, the skill review notice does not repeat the button; while it is off, the notice keeps it.
+- Setting **Review all opens in**: the profile for that chat, the active one by default. Another profile must share this Inbox.
+- New agent tool `inbox_review`, offered only while the button is on. It covers only the section and filter Review all was opened for, which the Inbox records itself. It lists the waiting items in pages, marked as untrusted data, and asks you itself before each change: clear, mark read, leave, one of the notice's fix actions, Work on it, or the answer to an Advanced Clarify question. Finished notices can be cleared as one group. An item that was posted again or handled meanwhile is shown again instead of changed, and no answer changes nothing. Skill and memory proposals are decided only through `skill_review_daily`.
+- Work on it chosen in that chat is started by the open Desktop app, once, in the item's own profile. `runs.db` gets a `handoff` column.
+- New routes `POST /review-all` and `POST /run-claim`.
+- A background run marks its notice read once the gateway has accepted it, so the notice leaves the unread count. It is not cleared: it still shows Working, Finished and Open result. A start that fails leaves it unread, and a run that fails later makes it unread again, unless you cleared it. A repeat posted meanwhile stays unread. The same goes for Retry and for runs chosen in a Review all chat. `runs.db` gets a `marked` column.
+- Run in background works for a profile that shares the Desktop window's gateway connection with others. Desktop adds the profile to the capability check there and the gateway refuses it, so nothing started. The message for a failed check now includes the gateway's error.
+- A fix action, from the page or a review, is claimed in one write right before its plugin runs. It no longer starts on a notice that was posted again, cleared or fixed since, and its outcome is not written on a newer post. Two requests for the same fix at the same time run it once; the second is told that a fix is already running, also when the plugin posts the notice again before its fix returns. A slow fix keeps its notice for as long as it runs, and a crashed one frees it at once. `inbox.db` gets a `fix_claim` column, and `fix-locks/` beside it holds one empty lock file per notice that was fixed.
+
 ## 0.3.7
 
 - `inbox_spool.py read --key KEY` marks notices read, so a plugin can settle a notice once what it was about is decided.

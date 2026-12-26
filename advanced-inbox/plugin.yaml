@@ -1,7 +1,7 @@
 name: advanced-inbox
 label: Advanced Inbox
 kind: standalone
-version: 0.3.7
+version: 0.4.0
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-inbox
 image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/main/advanced-inbox/assets/catalog-banner.png
@@ -11,9 +11,11 @@ description: >
   clear or work on any notice: Work on it starts an agent run in the background (it uses that profile's model) or drafts
   the request in a new chat. Plugins, host scripts and watchdogs post notices with `hermes advanced-inbox notify` or the
   stdlib inbox_spool.py, routed to the Inbox while a Desktop window uses it (else Telegram). Optional pop-ups,
-  an unread count and a Needs you badge on Kanban cards. One CLI command, one hook (purge and refresh).
+  an unread count and a Needs you badge on Kanban cards. An optional Review all button (off by default) opens a chat where
+  the agent goes through the waiting items and asks before each change. One tool for that chat, one CLI command, one hook.
 requires_hermes: ">=1.0.0"
-provides_tools: []
+provides_tools:
+  - inbox_review
 hooks:
   - on_kanban_dispatch_tick
 provides_hooks:
@@ -26,6 +28,16 @@ config_schema:
     label: Show successful Wait released notices
     description: Off (the default) hides the Kanban notice for a wait that released normally, and leaves it out of the unread count, badges and pop-ups. Timeouts, spent release budgets and errors always show. The notice is kept either way; turning this on shows it again.
     default: false
+  review_all_button:
+    type: boolean
+    label: Show Review all
+    description: Off by default. On puts Review all in the top bar of the page. It opens a chat where the agent goes through the items the page shows and asks you before each change. It uses the model of the profile it opens in, and gives agents in this profile the inbox_review tool.
+    default: false
+  review_profile:
+    type: string
+    label: Review all opens in
+    description: Profile name for the Review all chat. Empty uses the active profile. Another profile must share this Inbox and have Show Review all on. Skills & memory always opens in the skill review's own profile.
+    default: ""
   shared_inbox:
     type: boolean
     label: Share one Inbox across profiles

@@ -14,15 +14,17 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node not a
 HARNESS = r"""
 import { __t } from './plugin.mjs'
 import { host } from './sdk.mjs'
+import { connect } from './desktop_gateway.mjs'
 const out = {}
 const tick = () => new Promise(r => setImmediate(r))
 const settle = async () => { for (let i = 0; i < 30; i++) await tick() }
-let rpc, rest, notes, front, record, conf, polls
+let rpc, sock, rest, notes, front, record, conf, polls
 let runs = 0  // ids differ across scenarios: the page follows a run id once
 
 const reset = (over = {}) => {
-  rpc = []; rest = []; notes = []; front = []; record = null; polls = 0
+  rpc = []; sock = []; rest = []; notes = []; front = []; record = null; polls = 0
   conf = { caps: ['durable-admission-v1'], receipts: [{ status: 'started' }], fail: {}, failTimes: {}, draft: '', composerAfter: 0,
+    connection: 'c1', primary: 'base', own: [], served: ['base', 'garden', 'kitchen'],
     routes: ['garden', 'kitchen'].map(p => ({ connectionId: 'c1', mode: 'local', profile: p, targetProfile: p })), ...over }
   host.notify = m => notes.push(m.message)
   host.notifyError = (e, m) => notes.push(m)
@@ -41,18 +43,21 @@ const reset = (over = {}) => {
     insertText: async (id, text) => ready() && (front.push(['insertText', id, text]), true),
     submit: (id, text) => ready() && (front.push(['submit', id, text]), true)
   }
-  host.state = { connectionId: { get: () => 'c1' } }
+  host.state = { connectionId: { get: () => conf.connection } }
   host.profileRoutes = async () => conf.routes
   host.retainProfile = async () => { rpc.push(['retain']); return () => rpc.push(['release']) }
-  host.requestProfile = async (route, method, params) => {
-    rpc.push([method, params, route.targetProfile, route.connectionId])
-    if (conf.fail[method]) throw new Error(conf.fail[method])
-    if (conf.failTimes[method] > 0) { conf.failTimes[method]--; throw new Error('socket closed') }
-    if (method === 'runtime.describe') return { capabilities: conf.caps }
+  connect(host, conf, sock, (method, params) => {
     if (method === 'session.create') return { session_id: params.hidden === false ? 'visible-chat-1' : 'hidden-1' }
     if (method === 'prompt.submit') { conf.onSubmit?.(); return { admission_id: 'adm-1' } }
     if (method === 'prompt.receipt') { polls++; return conf.receipts.length > 1 ? conf.receipts.shift() : conf.receipts[0] }
     return {}
+  })
+  const desktop = host.requestProfile
+  host.requestProfile = async (route, method, params) => {
+    rpc.push([method, params, route.targetProfile, route.connectionId])
+    if (conf.fail[method]) throw new Error(conf.fail[method])
+    if (conf.failTimes[method] > 0) { conf.failTimes[method]--; throw new Error('socket closed') }
+    try { return await desktop(route, method, params) } finally { conf.after?.(method) }
   }
 }
 // The backend's rules in small: one open run, cancel settles only an unclaimed run, an end sticks.
@@ -100,6 +105,11 @@ Object.assign(out, { startRpc: rpc.filter(c => ['runtime.describe', 'session.cre
   startStates: states(), startUnscoped: rpc.filter(c => /^(session|prompt)\./.test(c[0]) && c[1].profile !== c[2]).length,
   startHeld: [rpc.filter(c => c[0] === 'retain').length, rpc.filter(c => c[0] === 'release').length] })
 
+// ---- who answers the capability check: the profile's own socket, or the window's socket when the profile shares it
+out.startSock = sock
+out.own = await run({ own: ['garden'], receipts: END }, () => __t.startWork(ctx, item(), { profile: 'garden' })); out.ownSock = sock
+out.primary = await run({ primary: 'garden', receipts: END }, () => __t.startWork(ctx, item(), { profile: 'garden' })); out.primarySock = sock
+
 // ---- double click, then a second window (its own page, same backend)
 reset()
 out.double = await Promise.all([1, 2].map(() => __t.startWork(ctx, item(), { profile: 'garden' })))
@@ -110,14 +120,16 @@ await settle()  // let the open follow loop reach its timer and park there
 
 // ---- hosts that cannot
 for (const [name, over, prep] of [['noApi', {}, () => { host.requestProfile = undefined }], ['noCap', { caps: ['event-replay-v1'] }],
-  ['describeFails', { fail: { 'runtime.describe': 'boom' } }], ['noRoute', { routes: [] }]]) {
+  ['describeFails', { fail: { 'runtime.describe': 'boom' } }], ['noRoute', { routes: [] }],
+  ['otherProcess', { windowServes: ['base'] }], ['noSocket', {}, () => { host.getGateway = () => null }],
+  ['moved', { after: () => { conf.connection = 'c2' } }]]) {
   reset(over); prep?.()
   const res = await __t.startWork(ctx, item(), { profile: 'garden' })
-  out[name] = { unsupported: res.unsupported, why: res.why, rest: rest.length, front: front.length, sent: methods().filter(m => m !== 'runtime.describe') }
+  out[name] = { unsupported: res.unsupported, why: res.why, rest: rest.length, front: front.length, sock: sock.length, sent: methods().filter(m => m !== 'runtime.describe') }
 }
 
 // ---- another machine has the same profile name: the connection the backend is on is used
-await run({ receipts: END, routes: [{ connectionId: 'c2', mode: 'local', profile: 'garden', targetProfile: 'garden' },
+await run({ receipts: END, own: ['home'], routes: [{ connectionId: 'c2', mode: 'local', profile: 'garden', targetProfile: 'garden' },
   { connectionId: 'c1', mode: 'remote', profile: 'home', targetProfile: 'garden' }] }, () => __t.startWork(ctx, item(), { profile: 'garden' }))
 out.connection = [...new Set(rpc.filter(c => c[3]).map(c => c[3]))]
 
@@ -214,6 +226,8 @@ press(mixed(), 'Review now'); await settle(); out.chatButton = [front, acts.leng
 globalThis.__query = ['garden', 'kitchen']
 const form = (over, active = 'home') => mount(__t.WorkForm, { ctx, item: item(over), active, close: () => { out.closed = (out.closed || 0) + 1 } })
 const picked = t => all(t, n => n.type === __t.Select)[0].props.value
+const hint = over => text(all(form(over)(), n => n.props?.className === 'acl-work-note'))
+out.formHint = [hint(), hint({ run: { state: 'running', active: true } })]
 out.pickOwn = picked(form()()); out.pickActive = picked(form({ profile: '' }, 'kitchen')()); out.pickGone = picked(form({ profile: 'removed' }, 'kitchen')())
 reset(); host.requestProfile = undefined; hang = false
 const cannot = form(); press(cannot(), 'Run in background'); await settle()
@@ -277,6 +291,7 @@ def page(tmp_path_factory):
               .replace("'react/jsx-runtime'", "'./jsx.mjs'"))
     (tmp / "plugin.mjs").write_text(source + "\nexport const __t = { startWork, retryWork, draftWork, chatAction, cancelRun, "
                                     "parseJson, JsonView, RunStatus, WorkForm, Item, Button, Badge, Select }\n", encoding="utf-8")
+    shutil.copy(Path(__file__).with_name("desktop_gateway.mjs"), tmp)
     (tmp / "run.mjs").write_text(HARNESS, encoding="utf-8")
     done = subprocess.run(["node", "run.mjs"], cwd=tmp, text=True, capture_output=True, timeout=60)
     assert done.returncode == 0, done.stderr
@@ -296,17 +311,31 @@ def test_background_start_is_detached_and_names_its_profile(page):
                                                 "instructions": "be brief", "retry": False}]
 
 
+def test_a_profile_on_the_shared_socket_is_checked_on_that_socket(page):
+    # Desktop adds the profile to the first ask and the gateway refuses it, so the window's socket is asked without one;
+    # it must also serve the profile, or its answer says nothing about the run's gateway.
+    assert page["startSock"] == [["runtime.describe", {}], ["session.list", {"limit": 1, "profile": "garden"}]]
+    assert page["own"]["ok"] and page["ownSock"] == [] and page["primary"]["ok"] and page["primarySock"] == []
+
+
 def test_a_double_click_or_second_window_starts_nothing_more(page):
     assert [r["ok"] for r in page["double"]] == [True, False] and page["doubleSubmits"] == 1
     assert page["second"] == {"ok": True, "started": False} and page["secondSubmits"] == 1
     assert "Already working on this notice." in page["secondNotes"]
 
 
-@pytest.mark.parametrize("name", ["noApi", "noCap", "describeFails", "noRoute"])
+@pytest.mark.parametrize("name", ["noApi", "noCap", "describeFails", "noRoute", "otherProcess", "noSocket", "moved"])
 def test_a_host_that_cannot_run_in_the_background_says_so_and_leaves_no_run(page, name):
     got = page[name]
     assert got["unsupported"] is True and got["why"]
     assert (got["rest"], got["front"], got["sent"]) == (0, 0, [])
+
+
+@pytest.mark.parametrize("name, error", [("describeFails", "boom"), ("otherProcess", "profile_mismatch"),
+                                         ("noSocket", "invalid_params"), ("moved", "invalid_params")])
+def test_a_failed_check_names_the_real_error(page, name, error):
+    assert page[name]["why"] == f"The gateway did not describe its capabilities, so nothing was started ({error})."
+    assert name != "moved" or page[name]["sock"] == 0  # another connection is never asked
 
 
 def test_the_form_offers_a_new_chat_when_the_background_is_missing(page):
@@ -376,6 +405,7 @@ def test_every_uncleared_notice_offers_it(page):
     assert page["clearedButtons"] == [] and "Work on it" not in page["questionButtons"]
     assert (page["pickOwn"], page["pickActive"], page["pickGone"]) == ("garden", "kitchen", "kitchen")
     assert page["runDisabled"] == [False, True, True, False]
+    assert "marked read when the background run starts" in page["formHint"][0] and page["formHint"][1] == "Already working on this notice."
 
 
 def test_one_click_opens_a_chat_where_the_notice_came_from(page):

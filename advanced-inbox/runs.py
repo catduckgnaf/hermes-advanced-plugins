@@ -31,9 +31,11 @@ ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,159}\Z")
 # Anything that looks like a credential is removed from a reason before it is stored or shown.
 SECRET_RE = re.compile(r"(?i)(gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|sk-[A-Za-z0-9_-]{8,}|"
                        r"authorization[=:\s]+(?:bearer\s+)?\S+|bearer\s+\S+|(?:token|password|secret)[=:\s]+\S+)")
-# What the page gets. ``instructions``, ``sending`` and ``settled_by`` stay in the file.
+# ``marked``: what this run did to its notice's read state. 0 nothing yet, 1 marked it read, 2 nothing more to do (also
+# every run from before the column, so an update changes no notice).
+# What the page gets. ``instructions``, ``sending``, ``settled_by`` and ``marked`` stay in the file.
 COLUMNS = ("id", "notice", "count", "attempt", "state", "detail", "profile", "session_id", "admission_id",
-           "request_id", "submission_id", "cancel_requested", "created_at", "updated_at")
+           "request_id", "submission_id", "cancel_requested", "handoff", "created_at", "updated_at")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS run(
   id TEXT PRIMARY KEY, notice TEXT NOT NULL, count INTEGER NOT NULL, since REAL NOT NULL, attempt INTEGER NOT NULL,
@@ -41,6 +43,8 @@ CREATE TABLE IF NOT EXISTS run(
   session_id TEXT NOT NULL DEFAULT '', admission_id TEXT NOT NULL DEFAULT '', request_id TEXT NOT NULL,
   submission_id TEXT NOT NULL, sending INTEGER NOT NULL DEFAULT 0, settled_by TEXT NOT NULL DEFAULT '',
   cancel_requested INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, updated_at REAL NOT NULL,
+  handoff INTEGER NOT NULL DEFAULT 0,
+  marked INTEGER NOT NULL DEFAULT 2,
   UNIQUE(notice, count, since, attempt));
 """
 
@@ -54,6 +58,7 @@ def public(row: Optional[dict]) -> Optional[dict]:
         return None
     out = {k: row[k] for k in COLUMNS}
     out["cancel_requested"] = bool(out["cancel_requested"])
+    out["handoff"] = bool(out["handoff"])
     out["active"] = out["state"] in ACTIVE
     return out
 
@@ -69,6 +74,13 @@ class Runs:
         db = sqlite3.connect(str(self.path), timeout=5, isolation_level=None)
         db.row_factory = sqlite3.Row
         db.executescript(SCHEMA)
+        have = {r[1] for r in db.execute("PRAGMA table_info(run)")}
+        for col, default in (("handoff", 0), ("marked", 2)):  # a file from before 0.4.0
+            if col not in have:
+                try:
+                    db.execute(f"ALTER TABLE run ADD COLUMN {col} INTEGER NOT NULL DEFAULT {default}")
+                except sqlite3.OperationalError:  # another process added it first
+                    pass
         return db
 
     def _write(self, fn: Any) -> Any:
@@ -86,7 +98,7 @@ class Runs:
     # ------------------------------------------------------------------ starting
 
     def start(self, notice: str, count: int, since: float, profile: Optional[str] = None, instructions: str = "",
-              retry: bool = False, now: Optional[float] = None) -> tuple[str, Optional[dict]]:
+              retry: bool = False, now: Optional[float] = None, handoff: bool = False) -> tuple[str, Optional[dict]]:
         """Open a run for this notice and count, unless one exists. Answers ``("started", run)`` for a new run,
         ``("active", run)`` while an earlier one is queued or running (a double click, a second window, a reload or a
         restart lands here), ``("done", run)`` when one already finished for this count, ``("retry", run)`` when the
@@ -94,7 +106,8 @@ class Runs:
         be used: nothing is started without a record. ``since`` is the notice's first_seen, so a notice that was
         dropped and posted again later, counting from 1, is not taken for the old one.
 
-        A retry without a profile repeats the last attempt's profile and instructions."""
+        A retry without a profile repeats the last attempt's profile and instructions. ``handoff``: the caller cannot
+        reach the gateway's session API itself (the review tool), so an open Desktop window takes the run (``claim``)."""
         now = time.time() if now is None else now
 
         def go(db: sqlite3.Connection) -> tuple[str, dict]:
@@ -118,10 +131,12 @@ class Runs:
                 who, what = last["profile"], last["instructions"]
             rid = f"r{uuid.uuid4().hex[:16]}"
             db.execute("INSERT INTO run(id, notice, count, since, attempt, state, detail, profile, instructions, "
-                       "request_id, submission_id, created_at, updated_at) VALUES(?,?,?,?,?,'queued','Starting.',?,?,?,?,?,?)",
-                       (rid, notice, count, since, (last["attempt"] if last else 0) + 1, who, what,
+                       "request_id, submission_id, handoff, marked, created_at, updated_at) "
+                       "VALUES(?,?,?,?,?,'queued',?,?,?,?,?,?,0,?,?)",
+                       (rid, notice, count, since, (last["attempt"] if last else 0) + 1,
+                        "Waiting for Hermes Desktop to start it." if handoff else "Starting.", who, what,
                         last["request_id"] if carry else uuid.uuid4().hex,
-                        last["submission_id"] if carry else uuid.uuid4().hex, now, now))
+                        last["submission_id"] if carry else uuid.uuid4().hex, int(handoff), now, now))
             over = "state IN ('completed','failed','cancelled')"
             db.execute(f"DELETE FROM run WHERE {over} AND updated_at < ?", (now - KEEP,))
             db.execute(f"DELETE FROM run WHERE {over} AND id NOT IN (SELECT id FROM run ORDER BY updated_at DESC LIMIT ?)",
@@ -132,6 +147,21 @@ class Runs:
             return self._write(go)
         except (sqlite3.Error, OSError):
             return "error", None
+
+    def claim(self, rid: Any, now: Optional[float] = None) -> Optional[dict]:
+        """Take a handed off run to start it. Only one window gets it; None for every other caller."""
+        now = time.time() if now is None else now
+
+        def go(db: sqlite3.Connection) -> Optional[dict]:
+            self._expire(db, now)
+            took = db.execute("UPDATE run SET handoff=0, detail='Starting.', updated_at=? WHERE id=? AND handoff=1 AND "
+                              "state='queued'", (now, str(rid))).rowcount
+            return self._row(db, rid) if took else None
+
+        try:
+            return self._write(go)
+        except (sqlite3.Error, OSError):
+            return None
 
     # ------------------------------------------------------------------ reporting
 
@@ -229,6 +259,29 @@ class Runs:
             return self._write(go)
         except (sqlite3.Error, OSError):
             return None
+
+    def mark(self, apply: Any) -> int:
+        """Carry each run over to its notice's read state, once per change: read when the gateway has admitted the run,
+        unread again when an admitted run failed. ``apply(run, read)`` writes the notice and says whether it changed.
+        It runs inside this file's write transaction, so two windows never apply one change twice (the owner may have
+        changed the notice in between), and a notice that could not be written is tried again on the next call. Answers how
+        many notices changed. A run that was never admitted changes nothing."""
+        if not self.path.exists():
+            return 0
+
+        def go(db: sqlite3.Connection) -> int:
+            changed = 0
+            for r in db.execute("SELECT * FROM run WHERE admission_id<>'' AND (marked=0 OR (marked=1 AND state='failed')) "
+                                "ORDER BY created_at, attempt").fetchall():
+                read = r["state"] != "failed"
+                changed += bool(apply(dict(r), read))
+                db.execute("UPDATE run SET marked=? WHERE id=?", (1 if read else 2, r["id"]))
+            return changed
+
+        try:
+            return self._write(go)
+        except (sqlite3.Error, OSError):
+            return 0
 
     # ------------------------------------------------------------------ reading
 

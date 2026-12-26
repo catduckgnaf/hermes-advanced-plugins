@@ -9,6 +9,8 @@ them, and the Inbox shows them through Clarify's seam.
 """
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import os
 import re
@@ -16,7 +18,7 @@ import secrets
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 PLUGIN = "advanced-inbox"
 KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,119}$")
@@ -47,11 +49,12 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS notice(
   key TEXT PRIMARY KEY, section TEXT NOT NULL, level TEXT NOT NULL, title TEXT, text TEXT, profile TEXT,
   source TEXT, task TEXT, board TEXT, count INTEGER NOT NULL DEFAULT 1, first_seen REAL, last_seen REAL,
-  read_at REAL, cleared_at REAL, actions TEXT, note TEXT);
+  read_at REAL, cleared_at REAL, actions TEXT, note TEXT, fix_claim REAL);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 """
-# Columns added after 0.1.5; an older inbox.db gets them on open.
-LATER_COLUMNS = {"actions": "TEXT", "note": "TEXT"}
+# Columns added after 0.1.5; an older inbox.db gets them on open. ``fix_claim``: when the last fix on this notice started,
+# negative once it ended, NULL when none ran.
+LATER_COLUMNS = {"actions": "TEXT", "note": "TEXT", "fix_claim": "REAL"}
 
 
 def clean_actions(raw: Any, section: str) -> Optional[str]:
@@ -164,6 +167,16 @@ def show_wait_released() -> bool:
     return plugin_settings().get("show_wait_released") is True
 
 
+def review_all_button() -> bool:
+    """Whether the page shows Review all in its top bar, and agents here get its tool. Default False."""
+    return plugin_settings().get("review_all_button") is True
+
+
+def review_profile() -> str:
+    """The profile Review all opens its chat in: the ``review_profile`` setting, else the active profile."""
+    return str(plugin_settings().get("review_profile") or "").strip() or active_profile()
+
+
 def is_wait_released(notice: dict) -> bool:
     """A successful Kanban wait release: Advanced Kanban's one notice per card (``kanban:wait:<card>``) at level
     ``success``. A timeout or a spent release budget (``warning``), an ``error`` and every other notice are not.
@@ -258,7 +271,8 @@ class Store:
 
     def post(self, ev: dict) -> str:
         """new | repeat. A repeat updates the notice in place, unread and back out of the cleared ones; its
-        actions are the new post's (none when it carries none), and the last fix note is dropped."""
+        actions are the new post's (none when it carries none), and the last fix note is dropped. A fix claim stays:
+        a plugin may post while its fix still runs."""
         ev = clean(ev)
         fields = {k: ev[k] for k in ("section", "level", "title", "text", "profile", "source", "task", "board",
                                      "actions")}
@@ -297,6 +311,13 @@ class Store:
         return self.db.execute(f"UPDATE notice SET read_at=? WHERE key IN ({marks}) AND {cond}",
                                (self.clock() if read else None, *keys)).rowcount
 
+    def mark_run(self, key: str, count: int, first_seen: float, read: bool) -> bool:
+        """Mark one notice read or unread for its background run, only while it is still the post the run was started
+        for: a newer repeat, a notice dropped and posted again, and a cleared one are left alone."""
+        return self.db.execute(f"UPDATE notice SET read_at=? WHERE key=? AND count=? AND first_seen=? AND cleared_at IS NULL "
+                               f"AND read_at IS {'NULL' if read else 'NOT NULL'}",
+                               (self.clock() if read else None, key, count, first_seen)).rowcount > 0
+
     def clear(self, keys: list) -> int:
         if not keys:
             return 0
@@ -304,17 +325,66 @@ class Store:
         return self.db.execute(f"UPDATE notice SET cleared_at=?, read_at=COALESCE(read_at, ?) WHERE key IN "
                                f"({marks}) AND cleared_at IS NULL", (now, now, *keys)).rowcount
 
-    def fixed(self, key: str, note: str, level: Optional[str], keep_actions: bool) -> bool:
+    def settle(self, key: str, count: int, last_seen: float, clear: bool) -> bool:
+        """Mark one notice read, or clear it, only while it is still the post the owner decided on."""
+        now = self.clock()
+        return self.db.execute("UPDATE notice SET read_at=COALESCE(read_at, ?), cleared_at=? WHERE key=? AND count=? "
+                               "AND last_seen=? AND cleared_at IS NULL",
+                               (now, now if clear else None, key, count, last_seen)).rowcount > 0
+
+    @contextlib.contextmanager
+    def fix_lock(self, key: str) -> Iterator[bool]:
+        """Hold one notice's fix lock for as long as its plugin runs; yields False when another request holds it. It
+        is SQLite's own lock on an empty file per notice, so it works on every platform, never expires under a slow
+        fix, and the system drops it when the process dies. The file stays: removing it could split the lock."""
+        folder = self.path.parent / "fix-locks"
+        folder.mkdir(exist_ok=True)
+        name = hashlib.sha256(key.encode()).hexdigest()[:32]
+        lock = sqlite3.connect(str(folder / f"{name}.lock"), timeout=0, isolation_level=None)
+        try:
+            try:
+                lock.execute("BEGIN EXCLUSIVE")
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc):
+                    raise
+                yield False
+                return
+            yield True
+        finally:
+            lock.close()
+
+    def claim_fix(self, row: dict) -> Optional[float]:
+        """Take one notice for a fix, in one write, only while it is still exactly the ``row`` the fix comes from: not
+        posted again, cleared, or fixed by another request since. Answers the claim to give ``fixed``, or None. Marks
+        it read, as every fix does. Call it holding ``fix_lock``: a claim still open then was left by a process that
+        died, and is taken over."""
+        now = self.clock()
+        got = self.db.execute("UPDATE notice SET read_at=COALESCE(read_at, ?), fix_claim=? WHERE key=? AND count=? AND "
+                              "last_seen=? AND actions IS ? AND cleared_at IS NULL AND fix_claim IS ?",
+                              (now, now, row["key"], row["count"], row["last_seen"], row["actions"],
+                               row["fix_claim"])).rowcount
+        return now if got else None
+
+    def fixed(self, key: str, note: str, level: Optional[str], keep_actions: bool, seen: Optional[tuple] = None,
+              claim: Optional[float] = None) -> bool:
         """Record the outcome of a fix on one notice: ``note`` says what happened, ``level`` (if given) replaces
         the level, and the actions go unless ``keep_actions`` (a failed fix can be tried again). Read either way:
-        the owner just acted on it."""
-        sets, values = ["note=?", "read_at=COALESCE(read_at, ?)"], [note[:500], self.clock()]
+        the owner just acted on it. ``seen``: only while the notice is still at this ``(count, last_seen)``. ``claim``: only while
+        that ``claim_fix`` still holds it. The claim ends here."""
+        sets, values = ["note=?", "read_at=COALESCE(read_at, ?)", "fix_claim=-ABS(fix_claim)"], [note[:500], self.clock()]
         if level in LEVELS:
             sets.append("level=?")
             values.append(level)
         if not keep_actions:
             sets.append("actions=NULL")
-        return self.db.execute(f"UPDATE notice SET {', '.join(sets)} WHERE key=?", (*values, key)).rowcount > 0
+        same = (" AND count=? AND last_seen=?" if seen else "") + (" AND fix_claim=?" if claim is not None else "")
+        return self.db.execute(f"UPDATE notice SET {', '.join(sets)} WHERE key=?{same}",
+                               (*values, key, *(seen or ()), *(() if claim is None else (claim,)))).rowcount > 0
+
+    def end_fix(self, key: str, claim: float) -> None:
+        """End a claim whose outcome ``fixed`` did not record, because the notice was posted again while the fix ran.
+        Nothing else on the newer post changes, and a claim taken over by another fix is left alone."""
+        self.db.execute("UPDATE notice SET fix_claim=-ABS(fix_claim) WHERE key=? AND fix_claim=?", (key, claim))
 
     def purge(self) -> int:
         """Drop notices cleared, or read, more than ``KEEP_DAYS`` ago. A successful Wait released notice is hidden
@@ -342,6 +412,26 @@ class Store:
 
     def set_meta(self, key: str, value: str) -> None:
         self.db.execute("INSERT OR REPLACE INTO meta VALUES(?, ?)", (key, value))
+
+    def open_review(self, section: Optional[str], filter: str, wait_released: bool) -> str:
+        """Record what one Review all covers and answer its id. The review tool reads the scope from here, so the agent
+        cannot widen it. Records older than ``KEEP_DAYS`` are dropped."""
+        now, rid = self.clock(), secrets.token_hex(8)
+        for r in self.db.execute("SELECT k FROM meta WHERE substr(k, 1, 7)='review:'").fetchall():
+            old = self.review(r[0][7:])
+            if old is None or old["at"] < now - KEEP_DAYS * DAY:
+                self.db.execute("DELETE FROM meta WHERE k=?", (r[0],))
+        self.set_meta(f"review:{rid}", json.dumps({"section": section, "filter": filter, "wait_released": bool(wait_released),
+                                                   "at": now}))
+        return rid
+
+    def review(self, rid: Any) -> Optional[dict]:
+        """``{section, filter, wait_released, at}`` of an opened review, or None."""
+        try:
+            got = json.loads(self.meta(f"review:{rid}") or "") if isinstance(rid, str) else None
+            return got if isinstance(got, dict) and {"section", "filter", "wait_released", "at"} <= set(got) else None
+        except ValueError:
+            return None
 
 
 def notify(ev: dict, route_setting: Any = "auto", path: Optional[Path] = None) -> str:

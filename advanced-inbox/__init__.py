@@ -18,7 +18,7 @@ import threading
 import time
 from typing import Any
 
-from . import core
+from . import core, review
 from .inbox_spool import add_notify_arguments, notice_event
 
 log = logging.getLogger("advanced-inbox")
@@ -102,6 +102,9 @@ def _cli(args: Any) -> None:
 def register(ctx: Any) -> None:
     _S["ctx"] = ctx
     ctx.register_hook("on_kanban_dispatch_tick", _on_tick)
+    # The review tool costs a schema in every session, so it is offered only where Review all is turned on.
+    ctx.register_tool(name=review.TOOL, toolset=core.PLUGIN, schema=review.SCHEMA, handler=review.tool,
+                      check_fn=lambda: ctx.get_config("review_all_button", False) is True)
     # Not `hermes inbox`: core owns the word for its own Inbox; a namespaced command cannot collide later.
     ctx.register_cli_command(name="advanced-inbox", help="The Advanced Inbox: post notices, check whether it is read",
                              setup_fn=_cli_setup, handler_fn=_cli)
