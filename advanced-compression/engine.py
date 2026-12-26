@@ -171,6 +171,10 @@ class AdvancedCompressor(_core.ContextCompressor):
             reset_refill = getattr(getattr(self, "_refill_watch", None), "reset", None)
             if callable(reset_refill):
                 reset_refill()
+            # Same for the ineffective-compaction strikes, which core also voids in update_model.
+            reset_strikes = getattr(self, "_record_ineffective_compression_verdict", None)
+            if callable(reset_strikes):
+                reset_strikes(0)
         self._ac_core_kwargs = deepcopy(kw)
         self._ac_live_edited = True
         self._ac_live_runtime = runtime
@@ -196,6 +200,10 @@ class AdvancedCompressor(_core.ContextCompressor):
         settings = plugin_settings(cfg)
         if settings.get("mode", "hybrid") in ("hybrid", "full") and not local_route_configured(cfg):
             settings["mode"] = "validate"  # no local model configured: never fall onto an "auto" route silently
+        pin = getattr(_core, "_SUMMARY_ROUTE_PIN", None)
+        if settings.get("mode", "hybrid") in ("hybrid", "full") and pin is not None and pin.get() is not None:
+            # Core's one retry after a silent stall, pinned to its fallback route to leave the stalled backend.
+            settings["mode"] = "validate"
         # rules_fallback "last" (default): rules replace core's deterministic fallback only on the final
         # LLM attempt, core's main-model retry, so that retry still runs first.
         if str(settings.get("rules_fallback", "last")).lower() == "last":
@@ -218,7 +226,10 @@ class AdvancedCompressor(_core.ContextCompressor):
             cancelled = getattr(self, "_compression_cancelled", None)
             if callable(cancelled) and cancelled():
                 raise getattr(_core, "AuxiliaryExplicitCancellation", RuntimeError)()
-            return {"choices": [{"finish_reason": "stop", "message": {"content": getattr(result, "text", "") or ""}}]}
+            # The plugin LLM lane reports no finish reason; a reply that used the whole allowance was cut there.
+            used = getattr(getattr(result, "usage", None), "output_tokens", 0) or 0
+            finish = "length" if max_tokens and used >= max_tokens else "stop"
+            return {"choices": [{"finish_reason": finish, "message": {"content": getattr(result, "text", "") or ""}}]}
 
         t0 = time.monotonic()
         home, profile = _hermes_home(), os.environ.get("HERMES_PROFILE") or "default"

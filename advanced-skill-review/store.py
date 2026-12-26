@@ -61,7 +61,8 @@ def pending(root: Path, *, profile: Optional[str] = None, all_profiles: bool = F
             except (OSError, ValueError):
                 continue
             if isinstance(rec, dict) and rec.get("id") == f.stem:
-                out.append({**rec, "_profile": owner, "_home": str(home), "_key": f"{owner}:{f.stem}"})
+                out.append({**rec, "_profile": owner, "_home": str(home), "_key": f"{owner}:{f.stem}",
+                            "_replaces": replaces(load_explanation(root, f"{owner}:{f.stem}"))})
     out.sort(key=lambda r: r.get("created_at") or 0)
     return out
 
@@ -211,6 +212,14 @@ def explanation_parts(exp: Optional[dict]) -> tuple[dict, dict]:
     if "author" in exp or "review" in exp:
         return exp.get("author") or {}, exp.get("review") or {}
     return ({}, exp) if exp.get("reviewed_by") else (exp, {})
+
+
+def replaces(exp: Optional[dict]) -> list[str]:
+    """The existing skills this proposal's new skill replaces. A reviewer who names them (or none) overrides the
+    author; one who says nothing about it leaves the author's link."""
+    author, review = explanation_parts(exp)
+    names = (review if "replaces" in review else author).get("replaces")
+    return sorted({str(n) for n in names if n}) if isinstance(names, list) else []
 
 
 def decision_record(exp: Optional[dict]) -> dict:

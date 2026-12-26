@@ -12,6 +12,8 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+from . import freshness
+
 CREATED_BY = "advanced-skill-review"
 
 
@@ -251,6 +253,24 @@ def revision_card(key: str, profile: str, title: str, body: str, *, board: Optio
 
 
 # --------------------------------------------------------------------------- approve / reject
+
+def skill_live(home: Path, name: str) -> bool:
+    """Whether the profile at *home* has the skill now: in its own skills folder, or in another folder core loads
+    skills from (``skills.create_dir``, ``skills.external_dirs``)."""
+    if freshness.skill_dir(home, name):
+        return True
+    try:
+        from agent.skill_utils import get_all_skills_dirs
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+        token = set_hermes_home_override(str(home))
+        try:
+            dirs = [Path(d) for d in get_all_skills_dirs()]
+        finally:
+            reset_hermes_home_override(token)
+    except Exception:
+        return False
+    return any(freshness.skill_in(d, name) for d in dirs)
+
 
 def apply_decision(root: Path, profile: str, home: Path, action: str, pid: str,
                    script: Optional[str]) -> tuple[bool, str]:

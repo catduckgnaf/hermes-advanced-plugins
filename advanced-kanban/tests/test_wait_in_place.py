@@ -324,3 +324,56 @@ def test_release_over_budget_leaves_the_card_blocked_with_a_comment(monkeypatch,
     assert board.tasks["card-1"].status == "blocked"
     assert board.blocked == [("card-1", "needs_input", "advanced-kanban respawn budget spent")]
     assert json.loads(path.read_text())["waits"] == []
+
+
+def test_zero_max_releases_turns_the_limit_off(monkeypatch, tmp_path):
+    """README and plugin.yaml: 0 disables the limit. It used to refuse every wait and block every release."""
+    monkeypatch.setattr(ak, "MAX_RELEASES", 0)
+    monkeypatch.setattr(ak, "_last_gate_poll", {})
+    board = FakeBoard()
+    _spend_budget(board, 6)
+    make_wait(monkeypatch, tmp_path, board)
+    monkeypatch.setattr(ak, "_check", lambda spec: "CI finished: GREEN")
+    ak._process_waits(None)
+    assert board.tasks["card-1"].status == "ready" and board.blocked == []
+
+
+def _paged_gh(runs, statuses):
+    """GitHub's paging: 100 items at most per page, 30 when per_page is not given."""
+    from urllib.parse import parse_qs, urlsplit
+
+    def gh(*args, **kwargs):
+        url = urlsplit(args[1])
+        query = parse_qs(url.query)
+        size, page = min(int(query.get("per_page", ["30"])[0]), 100), int(query.get("page", ["1"])[0])
+        key, items = ("check_runs", runs) if url.path.endswith("check-runs") else ("statuses", statuses)
+        return {"total_count": len(items), key: items[(page - 1) * size:page * size]}
+    return gh
+
+
+def test_ci_reads_every_page_of_checks_and_statuses(monkeypatch):
+    """A failure past the first page was reported as GREEN."""
+    good = {"name": "ok", "status": "completed", "conclusion": "success"}
+    spec = {"kind": "ci", "repo": "owner/repo", "sha": "abcdef0", "created": ak._now()}
+    monkeypatch.setattr(ak, "_gh", _paged_gh([good] * 100 + [{**good, "name": "late", "conclusion": "failure"}], []))
+    outcome = ak._check(spec)
+    assert "RED" in outcome and "late: failure" in outcome and "101 checks" in outcome
+    monkeypatch.setattr(ak, "_gh", _paged_gh([good] * 100 + [{**good, "status": "in_progress"}], []))
+    assert ak._check(spec) is None
+    passed = {"context": "ok", "state": "success"}
+    monkeypatch.setattr(ak, "_gh", _paged_gh([], [passed] * 30 + [{"context": "late", "state": "failure"}]))
+    assert "RED" in ak._check(spec)
+
+
+def test_a_delegated_subagent_cannot_park_its_parents_card(monkeypatch, tmp_path):
+    """delegate_task children share the worker's process, HERMES_KANBAN_TASK included; core refuses them too."""
+    import pytest
+    delegation = pytest.importorskip("agent.delegation_context")
+    board = FakeBoard()
+    install_fake_core(monkeypatch, board)
+    monkeypatch.setattr(ak, "_waits_path", lambda: tmp_path / "waits.json")
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "card-1")
+    args = {"wait_for": "time", "until": "+2h", "then": "Continue", "assignee": "coding"}
+    with delegation.delegated_child_context("child"):
+        assert json.loads(ak._wait_then(args))["ok"] is False
+    assert board.tasks["card-1"].status == "running" and board.created == 0
