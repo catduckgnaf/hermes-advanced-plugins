@@ -1,7 +1,7 @@
 name: advanced-kanban
 label: Advanced Kanban
 kind: standalone
-version: 1.2.6
+version: 1.2.7
 author: Catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-kanban
 image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/main/advanced-kanban/assets/catalog-banner.png
@@ -77,6 +77,16 @@ config_schema:
     label: Also switch models someone chose
     description: Off leaves a card alone when a person or another tool set its model. On lets escalation replace that model too.
     default: false
+  loop_runs:
+    type: integer
+    label: Worker runs before the loop guard acts
+    description: Count completed worker runs in 24 hours without card completion. Scheduled waits count except plain time waits; spawn_failed, rate_limited and reclaimed runs do not. At the limit the next untried escalation route is selected for the next spawn, or the card is blocked needs_input. 0 disables the loop guard. Fallback env HERMES_ADVANCED_KANBAN_LOOP_RUNS.
+    default: 0
+  loop_switch_pinned:
+    type: boolean
+    label: Let the loop guard replace a pinned model
+    description: When true, the loop guard may switch a model chosen on the card. When false, a pinned card is stopped at the loop limit instead. Does not change escalate_pinned_models.
+    default: true
   escalation_exclude_profiles:
     type: list
     label: Profiles never escalated
