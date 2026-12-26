@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.7.14
+
+- **A new skill that replaces an old one is one review.** `skill_proposal_explain` takes `replaces`: the names of the existing skills in the same profile that a new skill replaces. The new skill and the pending removal of the old one are then one decision in the Inbox, `/skill-review`, the daily review, the digest and the review and revision batches, whichever was staged first. The choices are Replace, Add new and keep old, Reject both and Skip for now, with Send back where it was offered before.
+- Replace adds the new skill first and removes the old one only once the new one is live. If adding fails, the removal is not run and stays pending. If removing fails, the new skill stays, the failure says so, and the removal can be retried.
+- A removal cannot be approved on its own while a pending new skill replaces what it removes. It waits while that new skill is sent back or failed to apply.
+- What a new skill replaces is part of the decision: adding, changing or removing it after a list or question asks for a new one.
+- With `replaces` set and no removal pending, the question shows a note and the usual choices.
+
 ## 1.7.13
 
 - The README describes Review all as it has worked since 1.7.3: an agent turn in the `digest_profile`, with that profile's model, where `skill_review_daily` asks you to confirm each choice. It also says that `/skill-review daily` only lists in local sessions, and discloses the second tool, what the model receives and the private Hermes APIs used to ask you.

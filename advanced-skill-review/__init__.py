@@ -189,6 +189,10 @@ SCHEMA = {
                                          "description": "Required when superseding a proposal with a reviewer recommendation: identify which points were addressed."},
             "supersedes": {"type": "string",
                            "description": "Only when revising a proposal sent back to you: the id it replaces"},
+            "replaces": {"type": "array", "items": {"type": "string"},
+                         "description": "Only for a proposal that creates a skill: the names of the existing skills in "
+                                        "the same profile that the new one replaces. Stage the delete of each as "
+                                        "well; the owner then decides both as one replacement."},
         },
         "required": ["pending_id", "why", "changes"],
         "additionalProperties": False,
@@ -227,11 +231,20 @@ def _explain(args: Any, **_: Any) -> str:
             old_review = store.recorded_review(old_explanation)
             if old_review.get("reviewed_by") and not addressed:
                 raise ValueError("addressed_review_points is required when replacing a reviewed proposal")
+        replaces = _replaces_arg(rec, args.get("replaces"))
+        if replaces is None and supersedes and not review:  # a revision keeps the link of what it revises
+            replaces = [n for n in store.replaces(old_explanation) if consolidate.created(rec)
+                        and n not in consolidate.created(rec) and actions.skill_live(Path(rec["_home"]), n)]
         exp = {**text, "notes": _clean(args.get("notes"), 400), "pending_id": rec["id"], "profile": rec["_profile"],
                "recorded_at": int(time.time()), "recorded_at_ns": time.time_ns()}
         if addressed:
             exp["addressed_review_points"] = addressed
-        group = _group_of(root, rec)
+        if replaces is not None and (replaces or review):
+            exp["replaces"] = replaces
+        # The decision as it reads once this explanation is stored: the link is part of it.
+        author, reviewed = store.explanation_parts(store.load_explanation(root, rec["_key"]))
+        linked = store.replaces({"author": author, "review": exp} if review else {"author": exp, "review": reviewed})
+        group = _group_of(root, rec, linked)
         shown = group.hash if group else ""
         if review:
             exp.update({"reviewed_by": reviewer, "content_hash": store.content_hash(rec), "group": shown,
@@ -253,9 +266,38 @@ def _explain(args: Any, **_: Any) -> str:
                    "Complete your batch card once every proposal on it is explained.")
         else:
             nxt = "Recorded for owner review in the daily digest."
+        note += _link_note(root, rec, linked)
         return json.dumps({"ok": True, "pending_id": rec["id"], "profile": rec["_profile"], "next": nxt + note})
     except Exception as exc:
         return json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+
+
+def _replaces_arg(rec: dict, value: Any) -> Optional[list[str]]:
+    """The checked ``replaces`` argument; None when it was not given."""
+    if value is None:
+        return None
+    if not isinstance(value, list) or any(not isinstance(n, str) or not n.strip() for n in value):
+        raise ValueError("replaces must be a list of skill names")
+    names = sorted({Path(n.strip()).name for n in value})
+    new = consolidate.created(rec)
+    if names and not new:
+        raise ValueError("replaces is only for a proposal that creates a skill")
+    for name in names:
+        if name in new:
+            raise ValueError(f"{name} is the new skill itself; replaces names the old one")
+        if not actions.skill_live(Path(rec["_home"]), name):
+            raise ValueError(f"replaces: profile {rec['_profile']} has no skill {name!r}")
+    return names
+
+
+def _link_note(root: Path, rec: dict, linked: list[str]) -> str:
+    """Tell the author what the owner will be asked about a replacement."""
+    if not linked:
+        return ""
+    gone = {name for r in store.pending(root, profile=rec["_profile"]) for _, name in consolidate.removed(r)}
+    both, alone = [n for n in linked if n in gone], [n for n in linked if n not in gone]
+    return ((f" Decided together with the pending removal of {', '.join(both)}." if both else "")
+            + (f" No removal of {', '.join(alone)} is pending: stage its delete if it should go." if alone else ""))
 
 
 def _reviewer() -> str:
@@ -294,6 +336,9 @@ def _supersede(root: Path, rec: dict, old_id: str) -> str:
             with store.locked_state(root) as state:
                 state["proposals"][other["_key"]]["superseded_by"] = rec["_key"]
         notes.append(f" Replaced {pid}." if ok else f" Could not reject {pid}: {out[:200]}")
+    with store.locked_state(root) as state:  # the removal of the old skill waits with the revised new one again
+        for pid in ent["revision"].get("removals") or []:
+            (state["proposals"].get(f"{rec['_profile']}:{pid}") or {}).pop("revision", None)
     return "".join(notes)
 
 
@@ -301,7 +346,7 @@ def _supersede(root: Path, rec: dict, old_id: str) -> str:
 
 NEXT_STEP = ("Staged for review. Now call skill_proposal_explain with pending_id {pid}: why and what changes, in "
              "plain words, no recommendation. The owner decides it from a daily digest; do not ask for approval "
-             "in chat.")
+             "in chat. If it creates a skill that replaces an existing one, name the old one in replaces.")
 
 
 def _on_tool_result(tool_name: str = "", result: Any = None, **_: Any) -> Optional[str]:
@@ -411,17 +456,24 @@ def _decisions(root: Path, state: dict, recs: list[dict], now: float) -> tuple[l
     for r in recs:
         if now - ((state["proposals"].get(r["_key"]) or {}).get("applying") or 0) < APPLYING_TTL:
             busy |= consolidate.targets(consolidate.SKILL, r)
+    # A removal waits while the new skill that replaces it is being applied, failed to apply or was sent back.
+    unsettled = set().union(*(consolidate.links(r) for r in recs if _with_author(state, r["_key"], now)
+                              and not (state["proposals"].get(r["_key"]) or {}).get("resolved")))
     ready, waiting = [], []
     for g in _groups([r for r in recs if not _with_author(state, r["_key"], now)]):
-        (waiting if any(r["_key"] in held for r in g.members) or g.targets() & busy else ready).append(g)
+        blocked = any(r["_key"] in held or consolidate.removed(r) & unsettled for r in g.members)
+        (waiting if blocked or g.targets() & busy else ready).append(g)
     return ready, waiting
 
 
-def _group_of(root: Path, rec: dict) -> Optional[consolidate.Group]:
+def _group_of(root: Path, rec: dict, replaces: Optional[list[str]] = None) -> Optional[consolidate.Group]:
+    """The decision *rec* is part of; ``replaces``: as it would be with that link."""
     now = time.time()
     with store.locked_state(root) as state:
         recs = [r for r in store.pending(root, profile=rec["_profile"])
                 if r["_key"] == rec["_key"] or not _with_author(state, r["_key"], now)]
+    if replaces is not None:
+        recs = [{**r, "_replaces": replaces} if r["_key"] == rec["_key"] else r for r in recs]
     return next((g for g in _groups(recs) if rec["id"] in g.ids), None)
 
 
@@ -438,10 +490,13 @@ def _changed(root: Path, group: consolidate.Group) -> str:
         return "a proposal in it is no longer pending"
     if any(present[r["id"]] != store.payload_hash(r) for r in group.distinct):
         return "a proposal in it was edited after it was shown"
-    now, known, keys = time.time(), {store.payload_hash(r) for r in group.distinct}, group.targets()
+    linked = {r["id"]: consolidate.links(r) for r in recs}
+    if any(linked[r["id"]] != consolidate.links(r) for r in group.members if r["id"] in linked):
+        return "the skills it replaces were changed after it was shown"
+    now, known = time.time(), {store.payload_hash(r) for r in group.distinct}
     with store.locked_state(root) as state:
         for r in recs:
-            if r["id"] in group.ids or store.payload_hash(r) in known or not consolidate.targets(kind, r) & keys:
+            if r["id"] in group.ids or store.payload_hash(r) in known or not consolidate.joins(kind, r, group):
                 continue
             if kind == consolidate.MEMORY or not _with_author(state, r["_key"], now):
                 return f"{r['id']} was staged for the same target after it was shown"
@@ -493,21 +548,47 @@ def _outdated_note(exp: Optional[dict], group: consolidate.Group) -> str:
     return ""
 
 
+def _replace_note(group: consolidate.Group) -> str:
+    """The link of a new skill to an old one whose removal is not part of this decision."""
+    alone = [n for n in group.replaces if n not in group.old_names]
+    if not alone:
+        return ""
+    return (f"\nSaid to replace {', '.join(alone)}, but no removal of {'it' if len(alone) == 1 else 'them'} is part of "
+            f"this decision: approving keeps {', '.join(alone)}.")
+
+
+def _describe_replacement(root: Path, group: consolidate.Group, reviewer: str, fresh: dict, limit: int) -> str:
+    """The one question for a new skill and the removal of the skill it replaces."""
+    new, old = ", ".join(group.new_names), ", ".join(group.old_names)
+    heads = [f"{group.label} ({group.profile}): one decision.\nAdds: {new}\nRemoves: {old}",
+             f"{REPLACE} adds {new} first and removes {old} only once {new} is in place. "
+             f"{KEEP_OLD} rejects the removal." + _replace_note(group)]
+    blocks = []
+    for rec in group.distinct:
+        exp = store.load_explanation(root, rec["_key"])
+        part = "REMOVES" if rec in group.removals else "ADDS"
+        blocks.append(f"{part}\n{store.describe(rec, exp, reviewer, fresh.get(rec['_key']))}" + _outdated_note(exp, group))
+    return consolidate.fit(heads, blocks, limit) if limit else "\n\n".join(heads + blocks)
+
+
 def _describe_group(root: Path, group: consolidate.Group, reviewer: str = "",
                     fresh: Optional[dict] = None, limit: int = 0) -> str:
     """One card for the decision. Each proposal keeps its author's explanation and the reviewer's
     recommendation as separate parts."""
     fresh = fresh or {}
+    if group.replacement:
+        return _describe_replacement(root, group, reviewer, fresh, limit)
     if not group.combined:
         rec = group.leader
         exp = store.load_explanation(root, rec["_key"])
         text = store.describe(rec, exp, reviewer, fresh.get(rec["_key"])) + _outdated_note(exp, group)
+        text += _replace_note(group)
         if len(group.members) > 1:
             text += f"\nStaged {len(group.members)} times with the same content ({', '.join(group.ids)}); one decision."
         return text
     head = (f"{store.skill_names(group.leader)} ({group.profile}): {len(group.distinct)} pending changes, "
             + (f"NEEDS RESOLUTION: {group.conflict}." if group.conflict else "combined into one decision."))
-    heads, blocks = [head], []
+    heads, blocks = [head + _replace_note(group)], []
     if group.conflict:
         for n in range(1, len(group.distinct) + 1):
             kept = group.choose(n)
@@ -522,8 +603,17 @@ def _describe_group(root: Path, group: consolidate.Group, reviewer: str = "",
     return consolidate.fit(heads, blocks, limit) if limit else "\n\n".join(heads + blocks)
 
 
+REPLACE, KEEP_OLD = "Replace", "Add new and keep old"
+
+
+def _reject_label(group: consolidate.Group) -> str:
+    return "Reject both" if len(group.distinct) == 2 else "Reject all"
+
+
 def _options(group: consolidate.Group, revisable: bool) -> list[str]:
     tail = [SEND_BACK] if revisable else []
+    if group.replacement:
+        return [REPLACE, KEEP_OLD, _reject_label(group)] + tail
     if not group.conflict:
         return list(INBOX_OPTIONS) + tail
     tail = ["Reject all"] + tail
@@ -534,20 +624,32 @@ def _run_group(root: Path, group: consolidate.Group, action: str, *, by: str = "
                close_review: bool = True, shown: Optional[consolidate.Group] = None,
                validate: Optional[Callable[[], bool]] = None, locked: bool = False) -> tuple[bool, str, list[str]]:
     """Approve or reject a whole decision through the official replay, one record at a time under the apply
-    lock. Returns ``(ok, message, unapplied ids)``. Nothing is decided if the content changed."""
+    lock. Returns ``(ok, message, unapplied ids)``. Nothing is decided if the content changed. ``keep_old`` adds
+    a new skill and rejects the removal of the one it replaces. A replaced skill is removed last, and only once
+    the new one is live."""
     with nullcontext() if locked else store.apply_lock(root):
         if validate is not None and not validate():
             return False, "That decision changed. List again before deciding.", []
-        why = (action == "approve" and group.conflict) or _changed(root, shown or group)
+        why = (action != "reject" and group.conflict) or _changed(root, shown or group)
         if why:
             return False, f"Not applied, {why}.", []
-        todo = group.writes if action == "approve" else group.members
-        for i, rec in enumerate(todo):
-            ok, out = _decide(root, rec, action, by=by, close_review=close_review, locked=True)
+        todo, together = group.steps(action), frozenset((shown or group).ids)
+        new, old = ", ".join(group.new_names), ", ".join(group.old_names)
+        for i, (rec, act) in enumerate(todo):
+            removal = act == "approve" and rec in group.removals
+            missing = _not_live(rec, group.new_names) if removal else ""
+            ok, out = (False, missing) if missing else _decide(root, rec, act, by=by, close_review=close_review,
+                                                               locked=True, together=together)
             if not ok:
-                return False, out, [r["id"] for r in todo[i:]]
-        if action == "approve":  # identical copies and changes a later one contains are now done
-            done = {r["id"] for r in group.writes}
+                if missing:
+                    out = f"{old} was not removed: the approval of {new} went through, but {missing}."
+                elif removal and new:
+                    out = f"{new} was added, but {old} was not removed: {out}"
+                elif act == "approve" and any(a == "approve" and r in group.removals for r, a in todo[i:]):
+                    out = f"{out}\n{old} was not removed; its removal stays pending."
+                return False, out, [r["id"] for r, _ in todo[i:]]
+        if action != "reject":  # identical copies and changes a later one contains are now done
+            done = {r["id"] for r, _ in todo}
             for rec in group.members:
                 if rec["id"] not in done:
                     _decide(root, rec, "reject", "Covered by the approved change.", by="supersede",
@@ -555,9 +657,36 @@ def _run_group(root: Path, group: consolidate.Group, action: str, *, by: str = "
     return True, "", []
 
 
+def _not_live(rec: dict, names: list[str]) -> str:
+    missing = [n for n in names if not actions.skill_live(Path(rec["_home"]), n)]
+    return f"the new skill {', '.join(missing)} is not live in profile {rec['_profile']}" if missing else ""
+
+
+def _removal_blocked(root: Path, rec: dict, together: frozenset = frozenset()) -> str:
+    """Why a removal must not be applied now: a new skill that replaces what it removes is still pending outside
+    this decision (``together``), or it is the retry of a replacement whose new skill is not live."""
+    gone = consolidate.removed(rec)
+    if not gone:
+        return ""
+    for r in store.pending(root, profile=rec["_profile"]):
+        if r["id"] != rec["id"] and r["id"] not in together and consolidate.links(r) & gone:
+            return (f"Not removed: {r['id']} ({store.skill_names(r)}) replaces it and is still pending. "
+                    f"Decide that one first.")
+    with store.locked_state(root) as state:
+        needs = (state["proposals"].get(rec["_key"]) or {}).get("needs") or []
+    missing = _not_live(rec, needs)
+    return f"Not removed: {missing}." if missing else ""
+
+
+def _undecide(state: dict, rec: dict) -> None:
+    """Take back a decision recorded before its apply: nothing was applied, the proposal is asked again."""
+    (state["proposals"].get(rec["_key"]) or {}).pop("decision", None)
+    state.get("decided", {}).pop(store.payload_hash(rec), None)
+
+
 def _approve_group(root: Path, group: consolidate.Group,
-                   validate: Optional[Callable[[], bool]] = None) -> str:
-    """Approve one decision in the background."""
+                   validate: Optional[Callable[[], bool]] = None, action: str = "approve") -> str:
+    """Approve one decision in the background (``keep_old``: see ``_run_group``)."""
     ids = ", ".join(group.ids)
     why = group.conflict or _changed(root, group)
     if why:
@@ -572,26 +701,34 @@ def _approve_group(root: Path, group: consolidate.Group,
             return f"{ids}: already decided or applying."
         for ent in ents:
             ent["applying"] = now
-        for rec in group.writes:
-            _record_decision(state, rec, "approve", "owner", now)
+        for rec, act in group.steps(action):
+            _record_decision(state, rec, act, "owner", now)
 
     def run() -> None:
         with _apply_lock:
             try:
-                ok, out, left = _run_group(root, group, "approve", validate=validate)
+                ok, out, left = _run_group(root, group, action, validate=validate)
             except Exception as exc:
                 ok, out, left = False, f"{type(exc).__name__}: {exc}", [r["id"] for r in group.writes]
             try:
                 if not ok:
-                    for rec in group.writes:
-                        if rec["id"] in left:
+                    todo = [r for r, _ in group.steps(action) if r["id"] in left]
+                    new_failed = any(r not in group.removals for r in todo)
+                    for rec in todo:
+                        if rec not in group.removals:
+                            _approve_failed(root, rec, out)
+                            continue
+                        with store.locked_state(root) as state:
+                            if new_failed:  # the old skill's removal was never tried: it stays undecided
+                                _undecide(state, rec)
+                            else:
+                                state["proposals"][rec["_key"]]["needs"] = group.new_names
+                        if not new_failed:
                             _approve_failed(root, rec, out)
                     if not left:  # refused before anything applied: ask again with what is there now
                         with store.locked_state(root) as state:
                             for rec in group.members:
-                                (state["proposals"].get(rec["_key"]) or {}).pop("decision", None)
-                            for rec in group.writes:
-                                state.get("decided", {}).pop(store.payload_hash(rec), None)
+                                _undecide(state, rec)
                         _tell_owner(root, f"{ids}: {out}")
             finally:
                 with store.locked_state(root) as state:
@@ -599,6 +736,10 @@ def _approve_group(root: Path, group: consolidate.Group,
                         (state["proposals"].get(rec["_key"]) or {}).pop("applying", None)
 
     _spawn_apply(run)
+    if group.replacement:
+        new, old = ", ".join(group.new_names), ", ".join(group.old_names)
+        said = f"adding {new}, keeping {old}" if action == "keep_old" else f"adding {new}, then removing {old}"
+        return f"{ids}: {said}. Applying in the background; a failure is listed in the next digest."
     return f"{ids}: approved together. Applying in the background; a failure is listed in the next digest."
 
 
@@ -622,11 +763,11 @@ def _answer_group(root: Path, group: consolidate.Group, choice: str,
                 if not ok:
                     return False, f"{', '.join(kept.ids)}: approved; remaining proposals left pending: {out[:300]}"
         return True, f"{', '.join(kept.ids)}: approved; {', '.join(r['id'] for r in losers) or 'nothing'} rejected."
-    if choice == "approve":
+    if choice in ("approve", "replace", "keep_old"):
         why = group.conflict or _changed(root, group)
         if why:
             return False, f"{', '.join(group.ids)}: not applied, {why}."
-        return True, _approve_group(root, group, validate)
+        return True, _approve_group(root, group, validate, "keep_old" if choice == "keep_old" else "approve")
     ids = ", ".join(group.ids)
     why = _changed(root, group)
     if why:
@@ -652,7 +793,8 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
         live: dict[tuple[str, str], str] = {}
         recs = _proposals(root)
         shared = {r["_key"] for g in _groups([r for r in recs if not _with_author(state, r["_key"], now)])
-                  if g.combined and not g.conflict for r in g.members}
+                  if g.combined and not g.conflict and not (g.replacement and len(g.additions) == 1)
+                  for r in g.members}
         survivors = []
         for rec in recs:
             key = rec["_key"]
@@ -832,14 +974,19 @@ def _digest_text(root: Path, state: dict, ready: list, shown: set, failures: lis
         rec = group.leader
         ent = state["proposals"].get(rec["_key"]) or {}
         author, review = store.explanation_parts(store.load_explanation(root, rec["_key"]))
-        lines.append(f"\n{n}. {store.skill_names(rec)} ({rec['_profile']}), id {rec['id']}, staged "
+        lines.append(f"\n{n}. {group.label} ({rec['_profile']}), id {rec['id']}, staged "
                      f"{store._age(rec.get('created_at'))} ago{'' if rec['_key'] in shown else ' [new]'}")
         lines.append("   Changes: " + store._brief(author.get("changes") or review.get("changes")
                                                       or rec.get("summary") or "(no summary)", 160))
         lines.append("   Why: " + store._brief(author.get("why") or review.get("why") or "no reason given", 120))
-        if group.combined:
+        if group.replacement:
+            lines.append(f"   One decision ({', '.join(group.ids)}): adds {', '.join(group.new_names)}, removes "
+                         f"{', '.join(group.old_names)}.")
+        elif group.combined:
             lines.append(f"   One decision for {len(group.distinct)} changes ({', '.join(group.ids)})"
                          + (": they conflict and need resolution." if group.conflict else ", combined."))
+        if _replace_note(group):
+            lines.append("   " + _replace_note(group).strip())
         for part in (author, review):
             if store._notes(part):
                 lines.append("   Note: " + store._brief(store._notes(part), 120))
@@ -1021,7 +1168,7 @@ def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
         for group, held in [(g, False) for g in ready] + [(g, True) for g in waiting]:
             rec = group.leader
             want = (f"skill-review:{rec['_profile']}:{rec['id']}"
-                    + (f":g{group.hash}" if group.combined else "") + ":inbox")
+                    + (f":g{group.hash}" if group.hash else "") + ":inbox")
             for member in group.members:  # a question about different content is withdrawn, answered or not
                 other = entries.get(member["_key"]) or {}
                 if other.get("inbox_key") and (member is not rec or other["inbox_key"] != want):
@@ -1074,7 +1221,7 @@ def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
         rec, applies = group.leader, _applies(root, group.members)
         room = CLARIFY_TEXT - len(applies) - 1
         if kind == "skill":
-            title = f"Skill: {store.skill_names(rec)} ({rec['_profile']})"
+            title = f"Skill: {group.label} ({rec['_profile']})"
             text = _describe_group(root, group, limit=room)
         else:
             title, text = memory.describe_group(group, room)
@@ -1117,7 +1264,8 @@ def _withdraw_question(root: Path, kind: str, rec_key: str, key: str) -> None:
 def _choice(picked: str) -> Optional[str]:
     if picked.startswith("Use #") and picked[5:].isdigit():
         return f"use_{picked[5:]}"
-    return {"Approve": "approve", "Reject": "reject", "Reject all": "reject"}.get(picked)
+    return {"Approve": "approve", "Reject": "reject", "Reject all": "reject", "Reject both": "reject",
+            REPLACE: "replace", KEEP_OLD: "keep_old"}.get(picked)
 
 
 def _inbox_skill_answer(root: Path, group: consolidate.Group, key: str, picked: str) -> None:
@@ -1361,7 +1509,7 @@ def _approve_in_background(root: Path, rec: dict, *, validate: Optional[Callable
 
 
 def _decide(root: Path, rec: dict, action: str, result_note: str = "", *, close_review: bool = True,
-            by: str = "owner", locked: bool = False,
+            by: str = "owner", locked: bool = False, together: frozenset = frozenset(),
             validate: Optional[Callable[[], bool]] = None) -> tuple[bool, str]:
     """Every approve or reject goes through here, under the cross-gateway apply lock: applies share the
     skills repo's worktrees, pushes and syncs. ``by`` is owner, auto (deterministic retire) or supersede. It is noted
@@ -1373,8 +1521,9 @@ def _decide(root: Path, rec: dict, action: str, result_note: str = "", *, close_
         with nullcontext() if locked else store.apply_lock(root):
             if validate is not None and not validate():
                 return False, "Not applied, the content changed after the owner confirmed it."
-            ok, out = actions.apply_decision(root, rec["_profile"], Path(rec["_home"]), action, rec["id"],
-                                             _setting("apply_script") or None)
+            blocked = _removal_blocked(root, rec, together) if action == "approve" else ""
+            ok, out = (False, blocked) if blocked else actions.apply_decision(
+                root, rec["_profile"], Path(rec["_home"]), action, rec["id"], _setting("apply_script") or None)
     except Exception as exc:
         ok, out = False, f"{type(exc).__name__}: {exc}"
     store.log_event(root, key=rec["_key"], decision=action, by=by, ok=ok, note=result_note[:300], output=out[:500])
@@ -1409,11 +1558,14 @@ def _request_revision(root: Path, rec: dict, option: str, stale: bool = False) -
 
     ``revise: <text>`` and command-supplied text are explicit owner overrides.
     """
-    pid = rec["id"]
     with store.locked_state(root) as state:
         failed = bool((state["proposals"].get(rec["_key"]) or {}).get("apply_failure"))
     group = None if stale or failed else _group_of(root, rec)  # a failed approval is a decision of its own
-    members = group.members if group else [rec]
+    members, removals = (group.members if group else [rec]), []
+    if group and group.replacement:  # the new skill is revised; the old one's removal waits for it, unchanged
+        rec, removals = group.leader, group.removals
+        members = [r for r in members if r not in removals]
+    pid = rec["id"]
     explanation = store.load_explanation(root, rec["_key"])
     desc = _describe_group(root, group) if group and group.combined else store.describe(rec, explanation)
     review = store.recorded_review(explanation)
@@ -1459,6 +1611,11 @@ def _request_revision(root: Path, rec: dict, option: str, stale: bool = False) -
         if len(members) > 1:
             body += (f"\n\nStage ONE proposal that reconciles all of {', '.join(r['id'] for r in members)}; "
                      f"superseding {pid} rejects the others too.")
+        if removals:
+            old = ", ".join(group.old_names)
+            body += (f"\n\nThis new skill replaces {old}. Pass replaces={json.dumps(group.old_names)} for the new id too. "
+                     f"The removal ({', '.join(r['id'] for r in removals)}) stays pending and is decided with your "
+                     f"revision: do not stage it again.")
     card = actions.revision_card(rec["_key"], rec["_profile"], title, body, board=_setting("board") or "default",
                                  hold=_batch_hold(), budget=max(0, _int("max_batches_per_day")),
                                  comment=f"Owner override (revise:): {owner_override}" if owner_override else "")
@@ -1467,7 +1624,8 @@ def _request_revision(root: Path, rec: dict, option: str, stale: bool = False) -
         for member in members:
             ent = state["proposals"].setdefault(member["_key"], {"first_seen": now, "home": member["_home"]})
             ent["revision"] = {"option": owner_pick, "owner_override": owner_override, "card": card,
-                               "stale": stale, "at": now, "members": [r["id"] for r in members]}
+                               "stale": stale, "at": now, "members": [r["id"] for r in members],
+                               **({"removals": [r["id"] for r in removals]} if removals else {})}
             if failed:  # the approval that failed is withdrawn
                 _settle_failure(ent, member["_key"])
                 for name in ("apply_failure", "decision", "retrying"):
@@ -1475,6 +1633,10 @@ def _request_revision(root: Path, rec: dict, option: str, stale: bool = False) -
             if not stale:  # the owner's call: the same content restaged unchanged is closed, not asked again
                 phash = ent.setdefault("payload_hash", store.payload_hash(member))
                 state.setdefault("decided", {})[phash] = {"action": "revise", "key": member["_key"], "at": now}
+        for removal in removals:  # not decided: it only waits, and is asked again with the revision
+            ent = state["proposals"].setdefault(removal["_key"], {"first_seen": now, "home": removal["_home"]})
+            ent["revision"] = {"option": owner_pick, "owner_override": owner_override, "card": card, "stale": False,
+                               "at": now, "members": [removal["id"]]}
         if stale:
             state.setdefault("skills", {}).setdefault(_skill_key(rec), {}).setdefault("rounds", []).append(
                 {"at": now, "card": card, "key": rec["_key"]})
@@ -1517,6 +1679,9 @@ def _choices(exp: Optional[dict] = None) -> list[dict]:
 
 
 def _group_choices(group: consolidate.Group) -> list[dict]:
+    if group.replacement:
+        return [{"value": "replace", "label": REPLACE}, {"value": "keep_old", "label": KEEP_OLD},
+                {"value": "reject", "label": _reject_label(group)}, {"value": "skip", "label": "Skip for now"}]
     if not group.conflict:
         return _choices()
     return ([{"value": f"use_{i}", "label": f"Use #{i}"} for i in range(1, len(group.distinct) + 1)]
@@ -1530,7 +1695,7 @@ def _question(root: Path, group: consolidate.Group, fresh: dict) -> tuple[str, l
         return f"{applies}\n{_describe_group(root, group, _reviewer(), fresh)}", _group_choices(group)
     exp = store.load_explanation(root, rec["_key"])
     text = store.card(rec, exp, _reviewer(), fresh.get(rec["_key"])) + _outdated_note(exp, group)
-    return f"{applies}\n{text}", _group_choices(group)
+    return f"{applies}\n{text}{_replace_note(group)}", _group_choices(group)
 
 
 def _is_local(source: Any) -> bool:
@@ -1598,12 +1763,16 @@ def _bulk(root: Path, action: str, args: list[str], source: Any) -> str:
     for group in _groups(usable):
         keys = [r["_key"] for r in group.members]
         try:
-            ok, out, _ = _run_group(root, group, action, close_review=False)
+            ok, out, left = _run_group(root, group, action, close_review=False)
         except Exception as exc:
-            ok, out = False, f"{type(exc).__name__}: {exc}"
+            ok, out, left = False, f"{type(exc).__name__}: {exc}", []
         if ok:
             (applied if action == "approve" else rejected).extend(keys)
         else:
+            if group.replacement and left:  # the new skill can be in place although the old one was not removed
+                done = [r["_key"] for r, _ in group.steps(action) if r["id"] not in left]
+                (applied if action == "approve" else rejected).extend(done)
+                keys = [key for key in keys if key not in done]
             skipped.extend(f"{key} ({out or 'decision failed'})" for key in keys)
     # Batch cards can contain proposals outside the selected profile or failed applies.
     # Complete only batches with no remaining pending references.
