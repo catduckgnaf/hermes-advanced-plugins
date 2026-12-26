@@ -762,6 +762,7 @@ def test_review_all_starts_a_normal_agent_turn_with_a_plain_prompt(plugin, herme
     tick(plugin, root, 9, 8)
     result = plugin.inbox_chat(KEY, "review", {})
     assert result == {"ok": True, "prompt": plugin.daily.CHAT_PROMPT, "profile": "default"}
+    assert "asks the owner once" in result["prompt"]
     assert "/skill-review daily" not in result["prompt"]
     assert "skill_review_daily" in result["prompt"]
 
