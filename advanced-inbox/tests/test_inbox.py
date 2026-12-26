@@ -337,4 +337,5 @@ def test_settings_view_reports_storage_and_clarify(env, monkeypatch):
     monkeypatch.setattr(core, "shared_inbox", lambda: False)
     monkeypatch.setattr(hub_mod, "_clarify_enabled", lambda: True)
     out = hub_mod.settings_view()
-    assert out == {"ok": True, "shared_inbox": False, "store": str(env.dir), "clarify": True}
+    assert out == {"ok": True, "shared_inbox": False, "store": str(env.dir), "clarify": True, "review_all_button": False,
+                   "review_profile": core.active_profile()}
