@@ -1,7 +1,7 @@
 name: advanced-inbox
 label: Advanced Inbox
 kind: standalone
-version: 0.3.5
+version: 0.3.6
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-inbox
 image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/main/advanced-inbox/assets/catalog-banner.png

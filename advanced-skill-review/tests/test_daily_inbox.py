@@ -64,15 +64,15 @@ def run_review(plugin, monkeypatch, answers, arg=""):
 
 
 def tool_decide(plugin, args, answer):
-    from hermes_cli.plugin_choices import bind_asker
-    def asker(question, choices):
-        for choice in choices:
-            value = choice.get("value") if isinstance(choice, dict) else choice
-            label = choice.get("label", value) if isinstance(choice, dict) else choice
-            if answer and str(label).lower().startswith(answer.lower()):
-                return value
-        return None
-    with bind_asker(asker):
+    try:
+        from tools.mcp.elicitation import bound_form_asker
+    except ImportError:
+        from tools.mcp_elicitation_form import bound_form_asker
+    def asker(questions):
+        labels = questions[0]["choices"]
+        label = next((label for label in labels if answer and label.lower().startswith(answer.lower())), None)
+        return {"answers": {"q0": label}}
+    with bound_form_asker(asker):
         return json.loads(plugin.daily.review_tool(args))
 
 
@@ -503,8 +503,8 @@ def test_content_edited_after_listing_is_not_applied(plugin, hermes, monkeypatch
     item = listed["items"][0]
     path = root / "pending" / "skills" / f"{pid}.json"
     path.write_text(path.read_text().replace("Do the thing.", "Do something else."))
-    result = json.loads(plugin.ctx.tools["skill_review_daily"][2]({
-        "operation": "decide", "ids": item["ids"], "fingerprint": item["fingerprint"], "choice": "approve"}))
+    result = tool_decide(plugin, {
+        "operation": "decide", "ids": item["ids"], "fingerprint": item["fingerprint"], "choice": "approve"}, "approve")
     assert not result["ok"] and "List again" in result["message"]
     assert pending(root) == [pid]
 
@@ -529,6 +529,76 @@ def test_daily_fingerprint_covers_every_listed_kind(plugin, hermes, monkeypatch,
     assert pid in pending(root, "memory" if kind == "memory" else "skills")
 
 
+def test_tool_conflict_rejects_unchosen_proposals(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    skill = live_skill(root)
+    patch(monkeypatch, root, "Alpha step.", "Alpha step one.")
+    patch(monkeypatch, root, "Alpha step.", "Alpha step two.")
+    tick(plugin, root, 9, 8)
+    item = plugin.daily.listing(root)["items"][0]
+    result = tool_decide(plugin, {"operation": "decide", "ids": item["ids"],
+                         "fingerprint": item["fingerprint"], "choice": "use_2", "reason": "Better fit"}, "Use #2")
+    assert result["ok"] and pending(root) == []
+    assert "Alpha step two." in skill.read_text()
+
+
+def test_tool_conflict_changed_loser_stays_pending(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    live_skill(root)
+    patch(monkeypatch, root, "Alpha step.", "Alpha step one.")
+    patch(monkeypatch, root, "Alpha step.", "Alpha step two.")
+    tick(plugin, root, 9, 8)
+    item = plugin.daily.listing(root)["items"][0]
+    group = plugin.daily._look(root)[0].skills[0]
+    loser = next(r for r in group.members if r["id"] not in group.choose(2).ids)
+    path = Path(loser["_home"]) / "pending" / "skills" / f"{loser['id']}.json"
+    original = plugin._decide
+    def mutate_after_apply(root, rec, action, **kwargs):
+        result = original(root, rec, action, **kwargs)
+        if action == "approve" and result[0]:
+            data = json.loads(path.read_text())
+            data["payload"]["test_change"] = "changed after confirmation"
+            path.write_text(json.dumps(data))
+        return result
+    monkeypatch.setattr(plugin, "_decide", mutate_after_apply)
+    result = tool_decide(plugin, {"operation": "decide", "ids": item["ids"],
+                         "fingerprint": item["fingerprint"], "choice": "use_2"}, "Use #2")
+    assert not result["ok"] and "changed" in result["message"]
+    assert loser["id"] in pending(root)
+
+
+def test_tool_form_asks_once_with_reason_and_recommendation_first(plugin, hermes, monkeypatch, daily):
+    try:
+        from tools.mcp.elicitation import bound_form_asker
+    except ImportError:
+        from tools.mcp_elicitation_form import bound_form_asker
+    root, _ = hermes
+    stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    item = plugin.daily.listing(root)["items"][0]
+    asked = []
+    def callback(questions):
+        asked.extend(questions)
+        return {"answers": {"q0": questions[0]["choices"][0]}}
+    with bound_form_asker(callback):
+        result = json.loads(plugin.daily.review_tool({"operation": "decide", "ids": item["ids"],
+             "fingerprint": item["fingerprint"], "choice": "reject", "reason": "Conflicts with live skill"}))
+    assert result["ok"] and len(asked) == 1
+    assert "Conflicts with live skill" in asked[0]["question"]
+    assert asked[0]["choices"][0].startswith("Reject")
+
+
+def test_tool_without_form_asker_fails_closed(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    item = plugin.daily.listing(root)["items"][0]
+    result = json.loads(plugin.daily.review_tool({"operation": "decide", "ids": item["ids"],
+                         "fingerprint": item["fingerprint"], "choice": "reject"}))
+    assert not result["ok"] and "cannot ask here" in result["message"].lower()
+    assert pending(root) == [pid]
+
+
 def test_memory_content_changed_during_decide_is_not_applied(plugin, hermes, monkeypatch, daily):
     root, _ = hermes
     pid = stage_memory(monkeypatch, root, "Likes ferns.")
@@ -543,8 +613,8 @@ def test_memory_content_changed_during_decide_is_not_applied(plugin, hermes, mon
         return original_decide(root, group, choice, **kwargs)
 
     monkeypatch.setattr(plugin.daily, "decide_memory", change_before_apply)
-    result = json.loads(plugin.daily.review_tool({"operation": "decide", "ids": listed["ids"],
-                                                   "fingerprint": listed["fingerprint"], "choice": "reject"}))
+    result = tool_decide(plugin, {"operation": "decide", "ids": listed["ids"],
+                                  "fingerprint": listed["fingerprint"], "choice": "reject"}, "reject")
     assert not result["ok"] and "edited after it was shown" in result["message"]
     assert pid in pending(root, "memory")
 

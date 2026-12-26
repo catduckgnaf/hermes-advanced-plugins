@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.10
+
+- Bridge agent form input to the review tool, show recommendations and reasons once, and fail closed when input is unavailable.
+- Apply conflict choices and reject unchanged alternatives under one lock; report failed decisions accurately.
+
 ## 1.7.9
 
 - A confirmed Skip leaves the daily decision pending instead of falling through to the reject path.

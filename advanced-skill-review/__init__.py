@@ -494,10 +494,10 @@ def _options(group: consolidate.Group, revisable: bool) -> list[str]:
 
 def _run_group(root: Path, group: consolidate.Group, action: str, *, by: str = "owner",
                close_review: bool = True, shown: Optional[consolidate.Group] = None,
-               validate: Optional[Callable[[], bool]] = None) -> tuple[bool, str, list[str]]:
+               validate: Optional[Callable[[], bool]] = None, locked: bool = False) -> tuple[bool, str, list[str]]:
     """Approve or reject a whole decision through the official replay, one record at a time under the apply
     lock. Returns ``(ok, message, unapplied ids)``. Nothing is decided if the content changed."""
-    with store.apply_lock(root):
+    with nullcontext() if locked else store.apply_lock(root):
         if validate is not None and not validate():
             return False, "That decision changed. List again before deciding.", []
         why = (action == "approve" and group.conflict) or _changed(root, shown or group)
@@ -565,33 +565,36 @@ def _approve_group(root: Path, group: consolidate.Group,
 
 
 def _answer_group(root: Path, group: consolidate.Group, choice: str,
-                  validate: Optional[Callable[[], bool]] = None) -> str:
-    """``approve``, ``reject`` or ``use_<n>`` for one explicitly answered decision."""
+                  validate: Optional[Callable[[], bool]] = None) -> tuple[bool, str]:
+    """Return the decision outcome and its message."""
     if choice.startswith("use_"):
         kept = group.choose(int(choice[4:]))
         if kept is None:
-            return "No such version."
-        why = kept.conflict or _changed(root, group)
-        if why:
-            return f"{', '.join(group.ids)}: not applied, {why}."
+            return False, "No such version."
         losers = [r for r in group.members if r["id"] not in kept.ids]
-        ok, out, _ = _run_group(root, kept, "approve", shown=group, validate=validate)
-        if not ok:
-            return f"{', '.join(kept.ids)}: approve failed: {out[:400]}"
-        for rec in losers:
-            ok, out = _decide(root, rec, "reject", "The owner chose another version.", validate=validate)
+        with store.apply_lock(root):
+            ok, out, _ = _run_group(root, kept, "approve", shown=group, validate=validate, locked=True)
             if not ok:
-                return (f"{', '.join(kept.ids)}: approved; remaining proposals left pending because "
-                        f"the group changed before rejection: {out[:300]}")
-        return f"{', '.join(kept.ids)}: approved; {', '.join(r['id'] for r in losers) or 'nothing'} rejected."
+                return False, f"{', '.join(kept.ids)}: approve failed: {out[:400]}"
+            for rec in losers:
+                current = store.find(root, rec["_key"], all_profiles=True)
+                if not current or store.payload_hash(current) != store.payload_hash(rec):
+                    return False, f"{', '.join(kept.ids)}: approved; {rec['id']} changed and remains pending."
+                ok, out = _decide(root, rec, "reject", "The owner chose another version.", locked=True)
+                if not ok:
+                    return False, f"{', '.join(kept.ids)}: approved; remaining proposals left pending: {out[:300]}"
+        return True, f"{', '.join(kept.ids)}: approved; {', '.join(r['id'] for r in losers) or 'nothing'} rejected."
     if choice == "approve":
-        return _approve_group(root, group, validate)
+        why = group.conflict or _changed(root, group)
+        if why:
+            return False, f"{', '.join(group.ids)}: not applied, {why}."
+        return True, _approve_group(root, group, validate)
     ids = ", ".join(group.ids)
     why = _changed(root, group)
     if why:
-        return f"{ids}: not applied, {why}."
+        return False, f"{ids}: not applied, {why}."
     ok, out, _ = _run_group(root, group, "reject", validate=validate)
-    return f"{ids}: rejected." if ok else f"{ids}: reject failed: {out[:400]}"
+    return ok, f"{ids}: rejected." if ok else f"{ids}: reject failed: {out[:400]}"
 
 
 def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
@@ -1086,8 +1089,8 @@ def _inbox_skill_answer(root: Path, group: consolidate.Group, key: str, picked: 
     elif picked.startswith("revise:"):
         _request_revision(root, rec, picked[len("revise:"):].strip() or SEND_BACK)
     elif choice:
-        said = _answer_group(root, group, choice)
-        if "not applied" in said or "failed" in said:
+        ok, said = _answer_group(root, group, choice)
+        if not ok:
             _tell_owner(root, said)
 
 
@@ -1623,7 +1626,7 @@ def _command(raw_args: str = "", source: Any = None, **_: Any) -> str:
         if pick == "skip":
             report.append(f"{', '.join(group.ids)}: skipped.")
         elif pick in [c["value"] for c in choices]:
-            report.append(_answer_group(root, group, pick))
+            report.append(_answer_group(root, group, pick)[1])
     return "\n".join(report) + later
 
 

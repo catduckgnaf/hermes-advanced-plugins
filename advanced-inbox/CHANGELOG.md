@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.6
+
+- Review all uses the updated single owner confirmation flow in Advanced Skill Review.
+
 ## 0.3.5
 
 - Keep the Review all prompt contract in sync with Advanced Skill Review's owner-confirmed decision flow.
