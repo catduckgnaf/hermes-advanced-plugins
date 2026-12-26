@@ -16,7 +16,7 @@ from . import consolidate, store
 
 KEY_PREFIX = "memory-review:"
 TARGETS = {"memory": "Memory", "user": "User profile"}
-VERBS = {"add": "Add", "replace": "Replace", "remove": "Remove", "batch": "Change"}
+VERBS = {"add": "Add", "patch": "Edit", "replace": "Replace", "remove": "Remove", "batch": "Change"}
 
 
 def pending(root: Path, *, profile: Optional[str] = None, all_profiles: bool = False) -> list[dict[str, Any]]:
@@ -66,6 +66,9 @@ def describe(rec: dict) -> tuple[str, str]:
             lines.append(f"Add: {op.get('content') or ''}")
         elif action == "replace":
             lines.append(f"Replace: {op.get('matched_entry') or op.get('old_text') or ''}\nWith: {op.get('content') or ''}")
+        elif action == "patch":
+            lines.append(f"Edit: {op.get('matched_entry') or '(entry not recorded)'}\n"
+                         f"Replace: {op.get('old_text') or ''}\nWith: {op.get('content') or ''}")
         elif action == "remove":
             lines.append(f"Remove: {op.get('matched_entry') or op.get('old_text') or ''}")
         else:

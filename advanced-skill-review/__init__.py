@@ -699,8 +699,8 @@ def _approve_group(root: Path, group: consolidate.Group,
                 for r in group.members]
         if any(e.get("resolved") or now - (e.get("applying") or 0) < APPLYING_TTL for e in ents):
             return f"{ids}: already decided or applying."
-        for ent in ents:
-            ent["applying"] = now
+        for ent, rec in zip(ents, group.members):
+            ent.update(applying=now, claimed=store.payload_hash(rec))
         for rec, act in group.steps(action):
             _record_decision(state, rec, act, "owner", now)
 
@@ -787,7 +787,7 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
         _release_batches(board, now)
     except Exception as exc:
         log.warning("could not open held skill batches: %s", exc)
-    retire, revise, answered, withdraw, digest = [], [], [], [], None
+    retire, revise, answered, withdraw, lost, digest = [], [], [], [], [], None
     with store.locked_state(root, wait=False) as state:
         entries, decided = state["proposals"], state.setdefault("decided", {})
         live: dict[tuple[str, str], str] = {}
@@ -801,7 +801,8 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
             ent = entries.setdefault(key, {"first_seen": int(now), "home": rec["_home"]})
             ent.setdefault("names", publish.skill_names(rec))
             ent.setdefault("summary", str(rec.get("summary") or "")[:200])
-            phash = ent.setdefault("payload_hash", store.payload_hash(rec))
+            phash = store.payload_hash(rec)  # as it is now: an edited proposal is not what was decided before
+            ent.setdefault("payload_hash", phash)
             if ent.get("ask_key") and not ent.get("ask_done"):
                 # A per-proposal Telegram ask from before 1.5.2: honour an answer already given, else take
                 # the buttons off; from now on the daily digest is the only prompt.
@@ -812,6 +813,8 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
                     continue
                 withdraw.append(ent.pop("ask_key"))
                 ent.pop("ask_options", None)
+            if _cut_off(ent, now) and _still_approved(state, ent, rec):
+                lost.append(rec)
             if ent.get("resolved") or ent.get("decision") or ent.get("apply_failure"):
                 continue  # the owner decided: never re-asked, revised or re-reviewed
             prior = decided.get(phash)
@@ -892,7 +895,9 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
             if now - d.get("at", now) > KEEP_DECIDED_DAYS * 86400:
                 del decided[h]
         digest = _due_digest(root, state, now, skip={r["_key"] for r, _ in retire + revise})
-    for key in withdraw:  # outside the state lock
+    for rec in lost:  # outside the state lock
+        _report_cut_off(root, rec)
+    for key in withdraw:
         try:
             asker.clear(root, key)
         except Exception as exc:
@@ -911,6 +916,39 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
             log.warning("revision card for stale %s failed: %s", rec["_key"], exc)
     if digest:
         _send_digest(root, digest)
+
+
+def _cut_off(ent: dict, now: float) -> bool:
+    """The gateway stopped while it applied this decision: nothing is applying it, and nothing recorded a failure."""
+    return bool(ent.get("applying") and now - ent["applying"] >= APPLYING_TTL and ent.get("decision")
+                and not ent.get("resolved") and not ent.get("apply_failure"))
+
+
+def _still_approved(state: dict, ent: dict, rec: dict) -> bool:
+    """Whether *rec* is still the content the owner approved. Anything else about a decision that was cut off (a
+    rejection, or content edited since) is taken back, so the proposal is asked again."""
+    if (ent["decision"].get("action") == "approve"
+            and (ent.get("claimed") or ent.get("payload_hash")) == store.payload_hash(rec)):
+        return True
+    decided = state.get("decided", {})
+    for phash in [h for h, d in decided.items() if d.get("key") == rec["_key"]]:
+        del decided[phash]
+    for name in ("decision", "applying", "claimed", "deciding", "retrying"):
+        ent.pop(name, None)
+    return False
+
+
+def _report_cut_off(root: Path, rec: dict) -> None:
+    """An approval that was cut off is a failed one: listed, and Retry applies it. Never raises."""
+    try:
+        _approve_failed(root, rec, "The approval was interrupted before it finished: the gateway stopped.")
+        with store.locked_state(root) as state:
+            ent = state["proposals"].get(rec["_key"]) or {}
+            if ent.get("apply_failure"):
+                for name in ("applying", "claimed", "deciding", "retrying"):
+                    ent.pop(name, None)
+    except Exception as exc:
+        log.warning("could not report the interrupted approval of %s: %s", rec["_key"], exc)
 
 
 def _owner_revision(entries: dict, key: str) -> bool:
@@ -1153,6 +1191,13 @@ def inbox_pass(root: Optional[Path] = None, now: Optional[float] = None) -> None
     daily.run(root, now)
 
 
+def _edited(rec: dict, first: Optional[str]) -> str:
+    """Key suffix for a proposal edited since it was first seen: a new question, so an answer to the old text is
+    never read for the new one."""
+    now = store.payload_hash(rec)
+    return f":e{now[:10]}" if first and first != now else ""
+
+
 def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
     on = not once_a_day and _inbox_on(root)
     profile, everyone = _caller_profile(), bool(_setting("all_profiles"))
@@ -1168,7 +1213,8 @@ def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
         for group, held in [(g, False) for g in ready] + [(g, True) for g in waiting]:
             rec = group.leader
             want = (f"skill-review:{rec['_profile']}:{rec['id']}"
-                    + (f":g{group.hash}" if group.hash else "") + ":inbox")
+                    + (f":g{group.hash}" if group.hash
+                       else _edited(rec, (entries.get(rec["_key"]) or {}).get("payload_hash"))) + ":inbox")
             for member in group.members:  # a question about different content is withdrawn, answered or not
                 other = entries.get(member["_key"]) or {}
                 if other.get("inbox_key") and (member is not rec or other["inbox_key"] != want):
@@ -1191,7 +1237,8 @@ def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
         pending = memory.pending(root, profile=profile, all_profiles=everyone)
         for group in consolidate.groups(consolidate.MEMORY, pending, _publish_repo()):
             rec = group.leader
-            want = memory.inbox_key(rec) + (f":g{group.hash}" if group.combined else "")
+            first = (mem.get(rec["_key"]) or {}).get("first") or store.payload_hash(rec)
+            want = memory.inbox_key(rec) + (f":g{group.hash}" if group.combined else _edited(rec, first))
             live.update(r["_key"] for r in group.members)
             for member in group.members:
                 other = mem.get(member["_key"])
@@ -1203,11 +1250,13 @@ def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
             if ent and ent.get("inbox_withdrawn") and on:
                 del mem[rec["_key"]]
                 ent = None
+            if ent:
+                ent.setdefault("first", first)
             if ent and not ent.get("done"):
                 reads.append(("memory", group, want))
             elif ent is None and on:
                 mem[rec["_key"]] = {"inbox_key": want, "asked": int(now), "home": rec["_home"],
-                                    "inbox_home": here}
+                                    "inbox_home": here, "first": first}
                 asks.append(("memory", group, want))
         for key in [k for k in mem if k not in live]:  # decided elsewhere (/memory) or applied
             if not everyone and key.split(":", 1)[0] != profile:
@@ -1370,7 +1419,7 @@ def _publish_now(root: Optional[Path] = None) -> list[str]:
         return []
     for text in messages:
         store.log_event(root, publish=text)
-    digest = [t for t in messages if _notice(root, t, level="success" if t.lower().startswith("published") else "warning")]
+    digest = [t for t in messages if _notice(root, t, level=_publish_level(t))]
     if digest and _publish_notices():
         with store.locked_state(root) as state:
             state.setdefault("notices", []).extend(digest)
@@ -1390,6 +1439,11 @@ def _applying(root: Path) -> set[str]:
     with store.locked_state(root) as state:
         return {k for k, e in state["proposals"].items()
                 if not e.get("resolved") and now - (e.get("applying") or 0) < APPLYING_TTL}
+
+
+def _publish_level(text: str) -> str:
+    done = text.lower().startswith("published") or " is published: " in text
+    return "success" if done and "NOT published" not in text else "warning"
 
 
 def _tell_owner(root: Path, text: str, level: str = "warning") -> None:
@@ -1455,14 +1509,22 @@ def _record_decision(state: dict, rec: dict, action: str, by: str, now: float) -
     ent = state["proposals"].setdefault(rec["_key"], {"first_seen": int(now), "home": rec["_home"]})
     ent["decision"] = {"action": action, "by": by, "at": int(now)}
     if by == "owner":  # final: a later proposal with this exact content is closed, not asked again
-        phash = ent.get("payload_hash") or store.payload_hash(rec)
-        ent["payload_hash"] = phash
+        phash = store.payload_hash(rec)
+        ent.setdefault("payload_hash", phash)
         state.setdefault("decided", {})[phash] = {"action": action, "key": rec["_key"], "at": int(now)}
+
+
+def _unchanged(root: Path, rec: dict) -> bool:
+    """The pending record is still *rec*. One that is gone counts too: there is nothing to apply, and core says so."""
+    now = store.find(root, rec["_key"], profile=rec["_profile"])
+    return now is None or store.content_hash(now) == store.content_hash(rec)
 
 
 def _approve_in_background(root: Path, rec: dict, *, validate: Optional[Callable[[], bool]] = None) -> str:
     """Approve without making the owner wait for the commit, push and fleet sync. The decision is recorded
-    first, so nothing re-asks about the proposal while (or if) the apply fails."""
+    first, so nothing re-asks about the proposal while (or if) the apply fails. Only *rec* as it was shown is
+    applied: ``validate`` (default: the pending record is unchanged) runs again under the apply lock."""
+    validate = validate or (lambda: _unchanged(root, rec))
     now = int(time.time())
     with store.locked_state(root) as state:
         ent = state["proposals"].setdefault(rec["_key"], {"first_seen": now, "home": rec["_home"]})
@@ -1470,7 +1532,7 @@ def _approve_in_background(root: Path, rec: dict, *, validate: Optional[Callable
             return f"{rec['id']}: already decided."
         if now - (ent.get("applying") or 0) < APPLYING_TTL:  # another request already claimed it
             return f"{rec['id']}: already applying in the background."
-        ent["applying"] = now
+        ent.update(applying=now, claimed=store.payload_hash(rec))
         failure = ent.pop("apply_failure", None)
         retried = failure is not None
         direct = retried and not failure.get("held")  # that failure has its own notice in the Inbox
@@ -1631,7 +1693,8 @@ def _request_revision(root: Path, rec: dict, option: str, stale: bool = False) -
                 for name in ("apply_failure", "decision", "retrying"):
                     ent.pop(name, None)
             if not stale:  # the owner's call: the same content restaged unchanged is closed, not asked again
-                phash = ent.setdefault("payload_hash", store.payload_hash(member))
+                phash = store.payload_hash(member)
+                ent.setdefault("payload_hash", phash)
                 state.setdefault("decided", {})[phash] = {"action": "revise", "key": member["_key"], "at": now}
         for removal in removals:  # not decided: it only waits, and is asked again with the revision
             ent = state["proposals"].setdefault(removal["_key"], {"first_seen": now, "home": removal["_home"]})
@@ -1649,14 +1712,22 @@ def _held(root: Path) -> set[str]:
         return _held_keys(state, root, time.time())
 
 
+EDITED = "The proposal was edited after you approved it, so it cannot be retried."
+
+
 def _retry(root: Path, recs: list[dict], ids: list[str]) -> str:
-    """Apply an approval that failed again. The owner already decided: nothing is asked."""
+    """Apply an approval that failed again. The owner already decided on this content: nothing is asked. Edited
+    content was never approved, so it is refused."""
     with store.locked_state(root) as state:
         failed = [r for r in recs if (state["proposals"].get(r["_key"]) or {}).get("apply_failure")
                   and (r["id"] in ids or r["_key"] in ids)]
+        same = {r["_key"] for r in failed
+                if state["proposals"][r["_key"]]["apply_failure"].get("content_hash") == store.content_hash(r)}
     if not failed:
         return "No failed approval matches that id."
-    return "\n".join(_approve_in_background(root, rec) for rec in failed)
+    return "\n".join(_approve_in_background(root, rec) if rec["_key"] in same else
+                     f"{rec['id']}: {EDITED} Send it back with /skill-review revise {rec['id']} <what to change>."
+                     for rec in failed)
 
 
 def _announce_failures(root: Path, recs: list[dict]) -> list[str]:
@@ -1712,10 +1783,28 @@ def _owner_may_review(source: Any) -> bool:
     every chat). The local CLI, TUI and Desktop are always allowed."""
     if _is_local(source):
         return True
+    return _is_owner(getattr(source, "user_id", None))
+
+
+def _is_owner(user_id: Any) -> bool:
     value = _setting("owner_ids")
     ids = value if isinstance(value, (list, tuple, set)) else str(value or "").split(",")
     ids = {str(x).strip() for x in ids if str(x).strip()}
-    return bool(ids) and "*" not in ids and str(getattr(source, "user_id", None)) in ids
+    return bool(ids) and "*" not in ids and str(user_id) in ids
+
+
+NOT_OWNER = "Only the owner can review skill proposals from a chat (plugin setting owner_ids)."
+
+
+def _owner_turn() -> bool:
+    """The same rule for ``skill_review_daily``, which has no ``source``: the sender of this agent turn, as the
+    gateway bound it. A turn that is not in a messaging chat is the owner's own."""
+    try:
+        from gateway.session_context import get_session_env, session_is_messaging_surface
+        return not session_is_messaging_surface() or _is_owner(get_session_env("HERMES_SESSION_ACTOR_ID"))
+    except Exception as exc:
+        log.warning("could not tell who is asking, refused: %s", exc)
+        return False
 
 
 def _bulk(root: Path, action: str, args: list[str], source: Any) -> str:
@@ -1806,7 +1895,7 @@ USAGE = ("[daily|list|<id>|revise <id> <what to change>|retry <id>|approve all [
 
 def _command(raw_args: str = "", source: Any = None, **_: Any) -> str:
     if not _owner_may_review(source):
-        return "Only the owner can review skill proposals from a chat (plugin setting owner_ids)."
+        return NOT_OWNER
     root = store.root_home()
     arg = (raw_args or "").strip()
     parts = arg.split()
@@ -1908,16 +1997,18 @@ def inbox_fix(notice_key: str, action_id: str, args: dict) -> dict:
         if not pid or not profile or notice_key != f"skill-review:failed:{profile}:{pid}":
             return {"ok": False, "message": "This notice does not match a failed approval."}
         caller = _caller_profile()
-        if not getattr(_ctx, "profile_name", None) or caller != profile or ":" in pid:
+        # With all_profiles this profile's gateway posts the other profiles' failures here, buttons included.
+        if (not getattr(_ctx, "profile_name", None) or ":" in pid
+                or (caller != profile and not _setting("all_profiles"))):
             return {"ok": False, "message": "Open the failed approval in its own profile."}
         root = store.root_home()
-        rec = store.find(root, f"{caller}:{pid}", profile=caller, all_profiles=False)
+        rec = store.find(root, f"{profile}:{pid}", profile=profile, all_profiles=False)
         if rec is None:
             return {"ok": True, "done": True, "message": f"{pid} is no longer pending; nothing to do."}
         with store.locked_state(root) as state:
             ent = state["proposals"].get(rec["_key"]) or {}
             failure = ent.get("apply_failure") or {}
-            if (rec["_profile"] != caller or ent.get("resolved") or not failure
+            if (rec["_profile"] != profile or ent.get("resolved") or not failure
                     or failure.get("content_hash") != store.content_hash(rec)):
                 return {"ok": False, "message": f"{pid} has no failed approval for this content."}
         if action_id == "retry":
