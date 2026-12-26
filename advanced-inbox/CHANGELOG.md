@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.7
+
+- `inbox_spool.py read --key KEY` marks notices read, so a plugin can settle a notice once what it was about is decided.
+
 ## 0.3.6
 
 - Review all uses the updated single owner confirmation flow in Advanced Skill Review.

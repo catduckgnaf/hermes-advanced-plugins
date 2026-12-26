@@ -37,19 +37,19 @@ def _shared_inbox(home: Path) -> bool:
         return False
 
 
-def script(root: Path) -> Optional[Path]:
+def script(root: Path, home: Optional[Path] = None) -> Optional[Path]:
     """The installed clarify_spool.py (this profile's plugins, else the root's), or None."""
-    for base in dict.fromkeys((_home(root), Path(root))):
+    for base in dict.fromkeys((Path(home or _home(root)), Path(root))):
         path = base / "plugins" / "advanced-clarify" / "clarify_spool.py"
         if path.is_file():
             return path
     return None
 
 
-def spool_env(root: Path, profile: str = "default") -> dict:
+def spool_env(root: Path, profile: str = "default", home: Optional[Path] = None) -> dict:
     """Same inbox rule as Advanced Clarify: this profile's own inbox, or the root shared inbox only when
     this profile opted in with ``shared_inbox``. ADVANCED_CLARIFY_DIR is never set here."""
-    home = _home(root)
+    home = Path(home or _home(root))
     env = {**os.environ, "HERMES_HOME": str(home), "HERMES_PROFILE": profile}
     env.pop("ADVANCED_CLARIFY_SHARED_INBOX", None)
     if _shared_inbox(home):
@@ -57,11 +57,11 @@ def spool_env(root: Path, profile: str = "default") -> dict:
     return env
 
 
-def _run(root: Path, args: list[str], profile: str = "default") -> tuple[int, str]:
-    path = script(root)
+def _run(root: Path, args: list[str], profile: str = "default", home: Optional[Path] = None) -> tuple[int, str]:
+    path = script(root, home)
     if path is None:
         return 2, "advanced-clarify is not installed"
-    env = spool_env(root, profile)
+    env = spool_env(root, profile, home)
     run = subprocess.run([sys.executable, "-I", str(path), *args], capture_output=True, text=True,
                          timeout=60, env=env)
     return run.returncode, (run.stdout or "").strip() or (run.stderr or "").strip()
@@ -84,29 +84,29 @@ def ask(root: Path, key: str, *, title: str, text: str = "", why: str = "", opti
     return code == 0, out
 
 
-def inbox_script(root: Path) -> Optional[Path]:
+def inbox_script(root: Path, home: Optional[Path] = None) -> Optional[Path]:
     """Advanced Inbox's ``inbox_spool.py`` from the active profile's own plugin directory, or None.
     There is no root-home fallback: another install's helper is not this profile's Inbox."""
-    path = _home(root) / "plugins" / "advanced-inbox" / "inbox_spool.py"
+    path = Path(home or _home(root)) / "plugins" / "advanced-inbox" / "inbox_spool.py"
     return path if path.is_file() else None
 
 
-def inbox_env(root: Path) -> dict:
+def inbox_env(root: Path, home: Optional[Path] = None) -> dict:
     """The whole environment the Inbox helper gets: the active profile's home, plus the profile name
     and Advanced Inbox's own data-directory override when set. The gateway's tokens and keys stay here."""
-    env = {"HERMES_HOME": str(_home(root))}
+    env = {"HERMES_HOME": str(home or _home(root))}
     for name in ("HERMES_PROFILE", "ADVANCED_INBOX_DIR"):
         if os.environ.get(name):
             env[name] = os.environ[name]
     return env
 
 
-def _inbox(root: Path, args: list[str]) -> tuple[int, str]:
-    path = inbox_script(root)
+def _inbox(root: Path, args: list[str], home: Optional[Path] = None) -> tuple[int, str]:
+    path = inbox_script(root, home)
     if path is None:
         return 2, "advanced-inbox is not installed"
     run = subprocess.run([sys.executable, "-I", str(path), *args], capture_output=True, text=True, timeout=60,
-                         env=inbox_env(root))
+                         env=inbox_env(root, home))
     return run.returncode, (run.stdout or "").strip() or (run.stderr or "").strip()
 
 
@@ -145,8 +145,14 @@ def known(root: Path, key: str) -> bool:
     return _run(root, ["answer", "--key", key])[0] in (0, 1)
 
 
-def clear(root: Path, key: str) -> None:
-    _run(root, ["clear", "--key", key])
+def clear(root: Path, key: str, home: Optional[Path] = None) -> None:
+    """Withdraw a question. ``home``: the profile home whose Clarify holds it, when that is not this one."""
+    _run(root, ["clear", "--key", key], home=home)
+
+
+def read(root: Path, keys: list[str], home: Optional[Path] = None) -> bool:
+    """Mark Advanced Inbox notices read (``home`` as for ``clear``). False with an Inbox older than 0.3.7."""
+    return _inbox(root, ["read"] + [a for key in keys for a in ("--key", key)], home)[0] == 0
 
 
 def short(text: str, limit: int) -> str:

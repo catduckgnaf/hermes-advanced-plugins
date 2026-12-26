@@ -304,7 +304,7 @@ class Store:
                 if not row or row["state"] == "resolved":
                     return "ignored"
                 self.db.execute("UPDATE q SET state='resolved', answered_at=?, note='cleared by its source', "
-                                "nonce=NULL, dirty=1 WHERE key=?", (now, key))
+                                "nonce=NULL, dirty=1, read_at=COALESCE(read_at, ?) WHERE key=?", (now, now, key))
                 return "cleared"
             fields = {k: ev[k] for k in ("title", "text", "why", "need", "recommended", "profile", "source",
                                          "task", "board", "section", "channel")}
@@ -349,8 +349,9 @@ class Store:
         self._tx(lambda: self.db.execute(
             "UPDATE q SET state=?, answer=COALESCE(?, answer), answered_at=CASE WHEN ? IN ('answered','resolved') "
             "THEN ? ELSE answered_at END, snooze_until=?, note=COALESCE(?, note), nonce=NULL, dirty=1, "
-            "kanban=CASE WHEN ?='answered' AND task IS NOT NULL THEN 'pending' ELSE kanban END WHERE key=?",
-            (state, answer, state, now, until, note, state, key)))
+            "kanban=CASE WHEN ?='answered' AND task IS NOT NULL THEN 'pending' ELSE kanban END, "
+            "read_at=CASE WHEN ? IN ('answered','resolved') THEN COALESCE(read_at, ?) ELSE read_at END WHERE key=?",
+            (state, answer, state, now, until, note, state, state, now, key)))
 
     def revise(self, key: str, text: Any, note: Optional[str] = None) -> str:
         """Store the owner's free-text revision as the answer (``revise: <text>``); returns it."""

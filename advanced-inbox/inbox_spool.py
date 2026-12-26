@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Post to the Advanced Inbox without starting Hermes: ``notify`` and ``inbox-active``.
+"""Post to the Advanced Inbox without starting Hermes: ``notify``, ``read`` and ``inbox-active``.
 
 Stdlib only, no Hermes imports. It loads this plugin's ``core.py`` from its own directory, so host scripts
 and the other advanced plugins post exactly what ``hermes advanced-inbox notify`` posts:
@@ -60,6 +60,8 @@ def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="inbox_spool", description="Post to the Advanced Inbox without Hermes")
     sub = p.add_subparsers(dest="inbox_cmd", required=True)
     add_notify_arguments(sub.add_parser("notify", help="Post a notice; prints what is left to send"))
+    sub.add_parser("read", help="Mark notices read, once what they were about is settled") \
+        .add_argument("--key", action="append", required=True)
     sub.add_parser("inbox-active", help="Exit 0 when a Desktop window opened the Inbox lately, else 1")
     return p
 
@@ -69,6 +71,15 @@ def main(argv: Optional[list] = None) -> int:
     core = _core()
     if args.inbox_cmd == "inbox-active":
         return 0 if core.inbox_active() else 1
+    if args.inbox_cmd == "read":
+        try:
+            if (core.data_dir() / "inbox.db").exists():
+                with core.Store() as st:
+                    st.mark_read(args.key)
+        except (OSError, core.sqlite3.Error) as exc:
+            print(f"inbox_spool: {exc}", file=sys.stderr)
+            return 1
+        return 0
     try:
         print(core.notify(notice_event(args), args.route))
     except (ValueError, OSError) as exc:
