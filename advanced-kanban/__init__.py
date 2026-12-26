@@ -953,13 +953,15 @@ def _loop_guard(kb, conn, board: Optional[str], task, settings: dict, now: int) 
     reason = (f"{count} worker runs in 24 h without completing on {previous}; "
               + ("the escalation chain is used up" if may_switch else
                  "this card's model is pinned or its profile is excluded from switching"))
-    kb.add_comment(conn, task.id, "advanced-kanban",
-                   f"{LOOP_STOP_PREFIX} {reason}. This card is blocked needs_input; unblock it to start a fresh count.")
+    # Do not leave a sticky stop marker until both core state transitions succeed. If either
+    # operation fails, the next gateway pass must be able to retry the stop.
     if task.status in ("scheduled", "blocked"):
         if not kb.unblock_task(conn, task.id):
             return False
     if not kb.block_task(conn, task.id, reason=f"Advanced Kanban loop guard: {reason}", kind="needs_input"):
         return False
+    kb.add_comment(conn, task.id, "advanced-kanban",
+                   f"{LOOP_STOP_PREFIX} {reason}. This card is blocked needs_input; unblock it to start a fresh count.")
     _inbox_notice(task, board, "Card needs you", f"{reason}. The card is blocked needs_input.",
                   "warning", key=f"kanban:loop:{task.id}")
     return True

@@ -298,6 +298,30 @@ def test_loop_guard_stops_after_chain_is_used_and_notices_once(board):
     assert len(escalate(board)[1]) == 1 and len(board.notices) == 1
 
 
+def test_loop_guard_retries_stop_after_failed_block_without_sticky_comment(board, monkeypatch):
+    board.settings.update(loop_runs=1, escalation_chain=[{'provider': 'cpa-main', 'model': 'base-model'}])
+    run(board, 'scheduled', 'advanced-kanban wait: CI on example/repo#1')
+    original_block = board.kb.block_task
+    calls = 0
+
+    def fail_once(conn, task_id, *, reason, kind):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return False
+        return original_block(conn, task_id, reason=reason, kind=kind)
+
+    monkeypatch.setattr(board.kb, 'block_task', fail_once)
+    task, comments = escalate(board)
+    assert task.status == 'ready' and comments == []
+    assert board.notices == []
+
+    task, comments = escalate(board)
+    assert task.status == 'blocked' and task.block_kind == 'needs_input'
+    assert len(comments) == 1 and comments[0].startswith(ak.LOOP_STOP_PREFIX)
+    assert len(board.notices) == 1
+
+
 def test_loop_guard_leaves_a_live_run_untouched(board):
     board.settings['loop_runs'] = 2
     run(board, 'scheduled', 'advanced-kanban wait: CI on example/repo#1')
