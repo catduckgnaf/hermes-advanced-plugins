@@ -34,7 +34,7 @@ import time
 from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from . import actions, asker, consolidate, daily, freshness, memory, publish, store
 
@@ -493,10 +493,13 @@ def _options(group: consolidate.Group, revisable: bool) -> list[str]:
 
 
 def _run_group(root: Path, group: consolidate.Group, action: str, *, by: str = "owner",
-               close_review: bool = True, shown: Optional[consolidate.Group] = None) -> tuple[bool, str, list[str]]:
+               close_review: bool = True, shown: Optional[consolidate.Group] = None,
+               validate: Optional[Callable[[], bool]] = None, locked: bool = False) -> tuple[bool, str, list[str]]:
     """Approve or reject a whole decision through the official replay, one record at a time under the apply
     lock. Returns ``(ok, message, unapplied ids)``. Nothing is decided if the content changed."""
-    with store.apply_lock(root):
+    with nullcontext() if locked else store.apply_lock(root):
+        if validate is not None and not validate():
+            return False, "That decision changed. List again before deciding.", []
         why = (action == "approve" and group.conflict) or _changed(root, shown or group)
         if why:
             return False, f"Not applied, {why}.", []
@@ -514,14 +517,15 @@ def _run_group(root: Path, group: consolidate.Group, action: str, *, by: str = "
     return True, "", []
 
 
-def _approve_group(root: Path, group: consolidate.Group) -> str:
+def _approve_group(root: Path, group: consolidate.Group,
+                   validate: Optional[Callable[[], bool]] = None) -> str:
     """Approve one decision in the background."""
     ids = ", ".join(group.ids)
     why = group.conflict or _changed(root, group)
     if why:
         return f"{ids}: not applied, {why}."
     if len(group.members) == 1:
-        return _approve_in_background(root, group.leader)
+        return _approve_in_background(root, group.leader, validate=validate)
     now = int(time.time())
     with store.locked_state(root) as state:
         ents = [state["proposals"].setdefault(r["_key"], {"first_seen": now, "home": r["_home"]})
@@ -536,7 +540,7 @@ def _approve_group(root: Path, group: consolidate.Group) -> str:
     def run() -> None:
         with _apply_lock:
             try:
-                ok, out, left = _run_group(root, group, "approve")
+                ok, out, left = _run_group(root, group, "approve", validate=validate)
             except Exception as exc:
                 ok, out, left = False, f"{type(exc).__name__}: {exc}", [r["id"] for r in group.writes]
             try:
@@ -560,30 +564,37 @@ def _approve_group(root: Path, group: consolidate.Group) -> str:
     return f"{ids}: approved together. Applying in the background; a failure is listed in the next digest."
 
 
-def _answer_group(root: Path, group: consolidate.Group, choice: str) -> str:
-    """``approve``, ``reject`` or ``use_<n>`` for one decision."""
+def _answer_group(root: Path, group: consolidate.Group, choice: str,
+                  validate: Optional[Callable[[], bool]] = None) -> tuple[bool, str]:
+    """Return the decision outcome and its message."""
     if choice.startswith("use_"):
         kept = group.choose(int(choice[4:]))
         if kept is None:
-            return "No such version."
-        why = kept.conflict or _changed(root, group)
-        if why:
-            return f"{', '.join(group.ids)}: not applied, {why}."
+            return False, "No such version."
         losers = [r for r in group.members if r["id"] not in kept.ids]
-        ok, out, _ = _run_group(root, kept, "approve", shown=group)
-        if not ok:
-            return f"{', '.join(kept.ids)}: approve failed: {out[:400]}"
-        for rec in losers:
-            _decide(root, rec, "reject", "The owner chose another version.")
-        return f"{', '.join(kept.ids)}: approved; {', '.join(r['id'] for r in losers) or 'nothing'} rejected."
+        with store.apply_lock(root):
+            ok, out, _ = _run_group(root, kept, "approve", shown=group, validate=validate, locked=True)
+            if not ok:
+                return False, f"{', '.join(kept.ids)}: approve failed: {out[:400]}"
+            for rec in losers:
+                current = store.find(root, rec["_key"], all_profiles=True)
+                if not current or store.payload_hash(current) != store.payload_hash(rec):
+                    return False, f"{', '.join(kept.ids)}: approved; {rec['id']} changed and remains pending."
+                ok, out = _decide(root, rec, "reject", "The owner chose another version.", locked=True)
+                if not ok:
+                    return False, f"{', '.join(kept.ids)}: approved; remaining proposals left pending: {out[:300]}"
+        return True, f"{', '.join(kept.ids)}: approved; {', '.join(r['id'] for r in losers) or 'nothing'} rejected."
     if choice == "approve":
-        return _approve_group(root, group)
+        why = group.conflict or _changed(root, group)
+        if why:
+            return False, f"{', '.join(group.ids)}: not applied, {why}."
+        return True, _approve_group(root, group, validate)
     ids = ", ".join(group.ids)
     why = _changed(root, group)
     if why:
-        return f"{ids}: not applied, {why}."
-    ok, out, _ = _run_group(root, group, "reject")
-    return f"{ids}: rejected." if ok else f"{ids}: reject failed: {out[:400]}"
+        return False, f"{ids}: not applied, {why}."
+    ok, out, _ = _run_group(root, group, "reject", validate=validate)
+    return ok, f"{ids}: rejected." if ok else f"{ids}: reject failed: {out[:400]}"
 
 
 def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
@@ -1078,8 +1089,8 @@ def _inbox_skill_answer(root: Path, group: consolidate.Group, key: str, picked: 
     elif picked.startswith("revise:"):
         _request_revision(root, rec, picked[len("revise:"):].strip() or SEND_BACK)
     elif choice:
-        said = _answer_group(root, group, choice)
-        if "not applied" in said or "failed" in said:
+        ok, said = _answer_group(root, group, choice)
+        if not ok:
             _tell_owner(root, said)
 
 
@@ -1111,9 +1122,12 @@ def _inbox_memory_answer(root: Path, group: consolidate.Group, key: str, picked:
         _tell_owner(root, f"Memory {choice} failed for {rec['_key']}: {' '.join(out.split())[:300]}", level="error")
 
 
-def _decide_memory(root: Path, group: consolidate.Group, choice: str) -> tuple[bool, str]:
+def _decide_memory(root: Path, group: consolidate.Group, choice: str,
+                   validate: Optional[Callable[[], bool]] = None) -> tuple[bool, str]:
     home = Path(group.leader["_home"])
     with store.apply_lock(root):
+        if validate is not None and not validate():
+            return False, "Not applied, the content was edited after it was shown."
         if choice == "reject":
             why = _changed(root, group)
             if why:
@@ -1248,7 +1262,7 @@ def _record_decision(state: dict, rec: dict, action: str, by: str, now: float) -
         state.setdefault("decided", {})[phash] = {"action": action, "key": rec["_key"], "at": int(now)}
 
 
-def _approve_in_background(root: Path, rec: dict) -> str:
+def _approve_in_background(root: Path, rec: dict, *, validate: Optional[Callable[[], bool]] = None) -> str:
     """Approve without making the owner wait for the commit, push and fleet sync. The decision is recorded
     first, so nothing re-asks about the proposal while (or if) the apply fails."""
     now = int(time.time())
@@ -1272,7 +1286,7 @@ def _approve_in_background(root: Path, rec: dict) -> str:
     def run() -> None:
         with _apply_lock:  # _decide takes store.apply_lock (cross-gateway)
             try:
-                ok, out = _decide(root, rec, "approve")
+                ok, out = _decide(root, rec, "approve", validate=validate)
             except Exception as exc:
                 ok, out = False, f"{type(exc).__name__}: {exc}"
             try:
@@ -1295,7 +1309,8 @@ def _approve_in_background(root: Path, rec: dict) -> str:
 
 
 def _decide(root: Path, rec: dict, action: str, result_note: str = "", *, close_review: bool = True,
-            by: str = "owner", locked: bool = False) -> tuple[bool, str]:
+            by: str = "owner", locked: bool = False,
+            validate: Optional[Callable[[], bool]] = None) -> tuple[bool, str]:
     """Every approve or reject goes through here, under the cross-gateway apply lock: applies share the
     skills repo's worktrees, pushes and syncs. ``by`` is owner, auto (deterministic retire) or supersede. It is noted
     as ``deciding`` first: the record can be gone from ``pending/`` well before a slow apply script returns."""
@@ -1304,6 +1319,8 @@ def _decide(root: Path, rec: dict, action: str, result_note: str = "", *, close_
             state["proposals"][rec["_key"]]["deciding"] = by
     try:
         with nullcontext() if locked else store.apply_lock(root):
+            if validate is not None and not validate():
+                return False, "Not applied, the content changed after the owner confirmed it."
             ok, out = actions.apply_decision(root, rec["_profile"], Path(rec["_home"]), action, rec["id"],
                                              _setting("apply_script") or None)
     except Exception as exc:
@@ -1563,7 +1580,7 @@ def _command(raw_args: str = "", source: Any = None, **_: Any) -> str:
         return ("/skill-review evaluate was removed in 1.5.2: the scan checks every proposal against the live skill "
                 "itself, without a model. /skill-review lists what is waiting.")
     if arg == "daily":
-        return daily.review(root)
+        return daily.desktop_list(root) if _is_local(source) else daily.review(root)
     recs = _proposals(root)
     if parts and parts[0] == "retry":
         return _retry(root, recs, parts[1:])
@@ -1609,7 +1626,7 @@ def _command(raw_args: str = "", source: Any = None, **_: Any) -> str:
         if pick == "skip":
             report.append(f"{', '.join(group.ids)}: skipped.")
         elif pick in [c["value"] for c in choices]:
-            report.append(_answer_group(root, group, pick))
+            report.append(_answer_group(root, group, pick)[1])
     return "\n".join(report) + later
 
 
@@ -1634,7 +1651,7 @@ def inbox_bind(ctx: Any) -> None:
 
 
 def inbox_chat(notice_key: str, action_id: str, args: dict) -> dict:
-    """The slash command and profile for the daily item's button. It only opens the review; every decision is made
+    """The normal-turn prompt and profile for the daily item's button. It only opens the review; every decision is made
     by the owner in that chat. Never raises."""
     try:
         return daily.chat(notice_key, action_id)
@@ -1685,6 +1702,8 @@ def register(ctx: Any) -> None:
     # Its own toolset: `hermes plugins disable` removes the plugin's toolset from every saved
     # platform_toolsets list, so registering into core's `skills` stripped that core toolset fleet-wide.
     ctx.register_tool(name="skill_proposal_explain", toolset="advanced-skill-review", schema=SCHEMA, handler=_explain)
+    ctx.register_tool(name="skill_review_daily", toolset="advanced-skill-review", schema=daily.TOOL_SCHEMA,
+                      handler=daily.review_tool)
     ctx.register_hook("transform_tool_result", _on_tool_result)
     ctx.register_hook("on_kanban_dispatch_tick", _on_tick)
     ctx.register_command("skill-review", _command, description="Review pending skill proposals", args_hint=USAGE)

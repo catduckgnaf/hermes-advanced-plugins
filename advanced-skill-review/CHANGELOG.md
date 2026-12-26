@@ -1,8 +1,43 @@
 # Changelog
 
-## 1.7.3
+## 1.7.11
 
 - Skill freshness checks now skip hidden directories such as `.archive`, matching core's live skill lookup so archived copies cannot make valid proposals appear stale.
+
+## 1.7.10
+
+- Bridge agent form input to the review tool, show recommendations and reasons once, and fail closed when input is unavailable.
+- Apply conflict choices and reject unchanged alternatives under one lock; report failed decisions accurately.
+
+## 1.7.9
+
+- A confirmed Skip leaves the daily decision pending instead of falling through to the reject path.
+
+## 1.7.8
+
+- Rebuild listed fingerprints from the live pending proposals before applying owner decisions, and revalidate failed-approval rejections under the apply lock.
+
+## 1.7.7
+
+- Revalidate a failed approval's listed payload inside the apply lock before retrying it.
+
+## 1.7.6
+
+- The daily decision tool asks the owner to confirm each recommended choice and applies only the answer returned by that prompt. A model supplied choice alone cannot approve, reject or skip a proposal.
+- Revalidate the listed proposal fingerprint inside the skill apply lock, closing the change window between the first comparison and decision application.
+
+## 1.7.5
+
+- Advanced Inbox's `inbox_chat` seam returns a normal-turn prompt and target profile for Review all. Older Advanced Inbox versions that still expect a slash command cannot launch this nonblocking review flow.
+
+## 1.7.4
+
+- The registered daily tool returns JSON text so Hermes can deliver it, and every list result includes a fingerprint for all payloads shown. A decision is refused if the content changed after listing; list again before asking.
+- `/skill-review daily` lists without asking only in local Desktop, CLI and TUI sessions. Messaging chats retain the choice buttons.
+
+## 1.7.3
+
+- **Review all no longer runs `/skill-review daily` in a chat.** The Inbox action starts a normal agent turn with a review prompt. The agent lists the current daily snapshot, inspects each proposal against the live skill, gives a one-line recommendation, asks with the recommended choice first, then applies only Andrew's answers through this plugin. Skipped and unanswered decisions remain pending. A new `skill_review_daily` tool safely lists and applies one exact current decision; `/skill-review daily` is now a noninteractive list. No blocking choice waits inside `slash.exec`.
 
 ## 1.7.2
 

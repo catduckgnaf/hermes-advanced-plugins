@@ -95,7 +95,7 @@ class RunCancel(BaseModel):
 class ChatAction(BaseModel):
     key: str = Field(min_length=1, max_length=120)
     count: int
-    action: str = Field(min_length=1, max_length=32)  # the notice's chat action id; the command is never sent
+    action: str = Field(min_length=1, max_length=32)  # the notice's chat action id; the prompt is never sent
 
 
 # Plain ``def`` routes: FastAPI runs them in its thread pool, since answering may run ``hermes kanban``.
@@ -154,5 +154,5 @@ def run_cancel(body: RunCancel) -> dict:
 
 @router.post("/chat-action")
 def chat_action(body: ChatAction) -> dict:
-    """The profile and slash command a chat action opens, asked from its source plugin now."""
+    """The profile and normal-turn prompt a chat action opens, asked from its source plugin now."""
     return _hub().chat_action(body.key, body.action, count=body.count)

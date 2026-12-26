@@ -1,5 +1,5 @@
 """Work on it, the backend half: one background run per notice and count, the prompt built from the stored notice, chat
-actions whose command comes from the source plugin at click time, and JSON notices kept whole. Sample data only."""
+actions whose prompt comes from the source plugin at click time, and JSON notices kept whole. Sample data only."""
 import importlib
 import json
 import sqlite3
@@ -273,34 +273,42 @@ class Seam:
         return self.answer
 
 
-def test_a_chat_action_gets_its_command_from_the_plugin_at_click_time(env):
+def test_a_chat_action_gets_its_prompt_from_the_plugin_at_click_time(env):
     post(actions=CHAT)
-    h = hub(Seam({"ok": True, "command": "/feed-review daily", "profile": "kitchen"}))
+    h = hub(Seam({"ok": True, "prompt": "Review the pending changes.", "profile": "kitchen"}))
     assert item(h)["actions"] == [{"id": "review", "label": "Review now", "kind": "chat"}]
-    assert h.chat_action(KEY, "review", 1) == {"ok": True, "profile": "kitchen", "command": "/feed-review daily"}
+    assert h.chat_action(KEY, "review", 1) == {"ok": True, "profile": "kitchen", "prompt": "Review the pending changes."}
     assert h.fixer("x").calls == [(KEY, "review", {"scope": "daily"})]
-    assert hub(Seam({"ok": True, "command": "/feed-review"})).chat_action(KEY, "review", 1)["profile"] == "garden"
+    assert hub(Seam({"ok": True, "prompt": "Review this.", "profile": ""})).chat_action(KEY, "review", 1)["profile"] == "garden"
     assert not h.act(KEY, "fix", fix="review")["ok"] and row()["read_at"] is None
 
 
 @pytest.mark.parametrize("answer", [
-    None, {"ok": False, "message": "Nothing to review."}, {"ok": True}, {"ok": True, "command": "rm -rf x"},
-    {"ok": True, "command": "/a b\nmore"}, {"ok": True, "command": "/a\n"}, {"ok": True, "command": ["/a"]},
-    {"ok": True, "command": "/a", "profile": "../x"}, {"ok": True, "command": "/a", "profile": 123},
-    {"ok": True, "command": "/a", "profile": 0}, {"ok": True, "command": "/a", "profile": True}, RuntimeError("boom")])
-def test_a_chat_action_without_a_usable_command_opens_nothing(env, answer):
+    None, {"ok": False, "message": "Nothing to review."}, {"ok": True},
+    {"ok": True, "command": "/skill-review daily", "profile": "garden"},
+    {"ok": True, "prompt": ""}, {"ok": True, "prompt": "   "}, {"ok": True, "prompt": ["Review"]},
+    {"ok": True, "prompt": "x" * 16001}, {"ok": True, "prompt": "Review", "profile": "../x"},
+    {"ok": True, "prompt": "Review", "profile": 123}, {"ok": True, "prompt": "Review", "profile": 0},
+    {"ok": True, "prompt": "Review", "profile": True}, RuntimeError("boom")])
+def test_a_chat_action_without_a_usable_plugin_prompt_opens_nothing(env, answer):
     post(actions=CHAT)
     out = hub(Seam(answer)).chat_action(KEY, "review", 1)
-    assert not out["ok"] and out["message"] and "command" not in out
+    assert not out["ok"] and out["message"] and "prompt" not in out
 
 
-def test_a_command_on_the_notice_is_never_used(env):
+def test_a_legacy_command_plugin_gets_an_update_message(env):
+    post(actions=CHAT)
+    out = hub(Seam({"ok": True, "command": "/skill-review daily", "profile": "garden"})).chat_action(KEY, "review", 1)
+    assert not out["ok"] and "update" in out["message"].lower() and "slash command" in out["message"].lower()
+
+
+def test_a_client_command_on_the_notice_is_never_used(env):
     post(actions=[{**CHAT[0], "command": "/evil", "args": {"command": "/evil"}}])
     assert "/evil" not in json.dumps(item(hub()))
     assert not hub(None).chat_action(KEY, "review", 1)["ok"]                       # plugin off
     assert not hub(object()).chat_action(KEY, "review", 1)["ok"]                   # plugin without the seam
-    h = hub(Seam({"ok": True, "command": "/feed-review"}))
-    assert h.chat_action(KEY, "review", 1)["command"] == "/feed-review"
+    h = hub(Seam({"ok": True, "prompt": "Review the current item."}))
+    assert h.chat_action(KEY, "review", 1)["prompt"] == "Review the current item."
     assert not h.chat_action(KEY, "other", 1)["ok"] and not h.chat_action(KEY, "review", 2)["ok"]
     post(actions=[{"id": "review", "label": "Fix"}])
     assert not h.chat_action(KEY, "review", 2)["ok"]                               # a fix action is not a chat
@@ -373,7 +381,7 @@ def test_the_routes_ignore_a_prompt_or_command_from_the_client(env, monkeypatch)
     spec.loader.exec_module(api)
     monkeypatch.setattr(hub_mod, "find_clarify", lambda: None)
     monkeypatch.setattr(hub_mod, "_broadcast", lambda: None)
-    monkeypatch.setattr(hub_mod, "find_fixer", lambda name: Seam({"ok": True, "command": "/feed-review daily"}))
+    monkeypatch.setattr(hub_mod, "find_fixer", lambda name: Seam({"ok": True, "prompt": "Review the current item."}))
     app = FastAPI()
     app.include_router(api.router, prefix="/x")
     client = TestClient(app)
@@ -388,6 +396,7 @@ def test_the_routes_ignore_a_prompt_or_command_from_the_client(env, monkeypatch)
     said = client.post("/x/run-report", json={"run": run, "state": "completed", "receipt": True, "settled_by": "gateway"}).json()
     assert said["run"]["state"] == "running"  # a request cannot vouch for the gateway
     assert client.post("/x/run-cancel", json={"run": run}).json()["run"]["cancel_requested"] is True
-    chat = client.post("/x/chat-action", json={"key": KEY, "count": 1, "action": "review", "command": "/evil"}).json()
-    assert chat == {"ok": True, "profile": "garden", "command": "/feed-review daily"}
+    chat = client.post("/x/chat-action", json={"key": KEY, "count": 1, "action": "review", "command": "/evil",
+                                               "prompt": "EVIL"}).json()
+    assert chat == {"ok": True, "profile": "garden", "prompt": "Review the current item."}
     assert client.post("/x/run-start", json={**body, "instructions": "x" * 2001}).status_code == 422

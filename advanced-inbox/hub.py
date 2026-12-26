@@ -3,7 +3,7 @@
 Everything the page does goes through here: ``items`` (what to show, by section, with counts), ``act`` (one
 item: answer, snooze, revise, clear, read, unread, or run one of a notice's fix actions) and ``bulk`` (mark a
 section read, clear its read notices). A fix runs in the plugin behind the notice's section, through its
-``inbox_fix`` seam, never here and never as a command. A chat action asks the same plugin for its slash command
+``inbox_fix`` seam, never here and never as a command. A chat action asks the same plugin for a normal-turn prompt
 (``inbox_chat``) at click time. Work on it builds a prompt from the stored notice (``work.py``) and keeps one
 background run per notice and count (``runs.py``); the page starts it through the gateway's session API.
 Questions are answered only through Advanced Clarify's seam (``inbox_questions`` / ``inbox_answer`` /
@@ -463,10 +463,11 @@ class Hub:
         return {"ok": ok, "message": message, "item": self._notice(st.get(row["key"]))}
 
     def chat_action(self, key: str, action_id: str, count: Optional[int] = None) -> dict:
-        """What a ``chat`` action opens: ``{ok, profile, command}``. The command comes from the plugin behind the
-        notice's section, asked now through ``inbox_chat(key, action_id, args)``; anything stored on the notice or sent
-        by the client is only an id and arguments for it. The profile is the plugin's answer, else the notice's, else
-        the active one. The notice does not change. Never raises."""
+        """What a ``chat`` action opens: ``{ok, profile, prompt}``. The normal-turn prompt comes from the plugin
+        behind the notice's section, asked now through ``inbox_chat(key, action_id, args)``; anything stored on the
+        notice or sent by the client is only an id and arguments for it. Older plugins that return a slash command
+        are rejected with an update message: commands that wait for an answer block the Desktop connection. The
+        profile is the plugin's answer, else the notice's, else the active one. The notice does not change. Never raises."""
         with core.Store(self.store_path) as st:
             row, why = self._workable(st, key, count)
         if row is None:
@@ -488,14 +489,17 @@ class Hub:
         if not isinstance(res, dict) or not res.get("ok"):
             said = res.get("message") if isinstance(res, dict) else ""
             return {"ok": False, "message": runbook.clean_detail(said) or f"{plugin} has nothing to open."}
-        command, profile = res.get("command"), res.get("profile")
+        prompt, profile = res.get("prompt"), res.get("profile")
         if profile is None or profile == "":
             profile = row["profile"] or core.active_profile()
-        if not (isinstance(command, str) and core.COMMAND_RE.match(command)
+        if not (isinstance(prompt, str) and prompt.strip() and len(prompt) <= 16000
                 and isinstance(profile, str) and core.PROFILE_RE.match(profile)):
-            log.warning("chat action %s on %s: %s gave no usable command", action_id, row["key"], plugin)
-            return {"ok": False, "message": f"{plugin} did not give a slash command to run."}
-        return {"ok": True, "profile": profile, "command": command}
+            log.warning("chat action %s on %s: %s gave no usable prompt", action_id, row["key"], plugin)
+            if isinstance(res.get("command"), str):
+                return {"ok": False, "message": f"{plugin} still returns a slash command; update the plugin to return a prompt. "
+                                                "Slash commands that wait for an answer block the Desktop connection."}
+            return {"ok": False, "message": f"{plugin} did not give a usable prompt to open."}
+        return {"ok": True, "profile": profile, "prompt": prompt}
 
     # ------------------------------------------------------------------ Work on it
 
