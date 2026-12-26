@@ -102,3 +102,14 @@ def test_live_edit_clears_the_rapid_refill_pause(engine_mod):
     assert watch.tripped  # nothing was edited
     assert eng.apply_core_kwargs(engine_mod.compressor_kwargs({"compression": {"threshold": 0.8}}))
     assert not eng._refill_watch.tripped and eng._refill_watch.strikes == 0
+
+
+def test_live_edit_clears_the_ineffective_compaction_strikes(engine_mod):
+    """Two strikes against the old trigger must not keep compaction blocked after the owner changes it."""
+    eng = engine_mod.AdvancedCompressor.from_config({})
+    eng.update_model("model", 1_000_000)
+    eng._ineffective_compression_count = 2
+    assert not eng.apply_core_kwargs(engine_mod.compressor_kwargs({}))
+    assert eng._ineffective_compression_count == 2  # nothing was edited
+    assert eng.apply_core_kwargs(engine_mod.compressor_kwargs({"compression": {"threshold": 0.8}}))
+    assert eng._ineffective_compression_count == 0
