@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.4
+
+- The registered daily tool returns JSON text so Hermes can deliver it, and every list result includes a fingerprint for all payloads shown. A decision is refused if the content changed after listing; list again before asking.
+- `/skill-review daily` lists without asking only in local Desktop, CLI and TUI sessions. Messaging chats retain the choice buttons.
+
 ## 1.7.3
 
 - **Review all no longer runs `/skill-review daily` in a chat.** The Inbox action starts a normal agent turn with a review prompt. The agent lists the current daily snapshot, inspects each proposal against the live skill, gives a one-line recommendation, asks with the recommended choice first, then applies only Andrew's answers through this plugin. Skipped and unanswered decisions remain pending. A new `skill_review_daily` tool safely lists and applies one exact current decision; `/skill-review daily` is now a noninteractive list. No blocking choice waits inside `slash.exec`.

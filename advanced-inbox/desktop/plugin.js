@@ -485,7 +485,7 @@ async function inNewChat(ctx, profile, put) {
 }
 
 // A chat action: ask the notice's own plugin for a prompt at click time, then submit it after the new session hydrates.
-// that profile first, then open and submit to the exact session so Desktop never resolves a moving `new` destination.
+// Resolve the notice's profile first, then open and submit to the exact session so Desktop never resolves a moving `new` destination.
 async function inActionChat(ctx, profile, title, prompt) {
   if (typeof host.requestProfile !== 'function' || typeof host.openSession !== 'function' || !host.composer) {
     host.notify({ kind: 'error', message: 'This version of Hermes cannot open and submit a chat action.' })

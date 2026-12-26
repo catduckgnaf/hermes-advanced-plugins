@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.3
+
+- Chat action comments and behavior clarify that the notice's profile is resolved before opening the exact hydrated session; prompts remain normal agent turns rather than blocking slash commands.
+
 ## 0.3.2
 
 - Chat actions now wait for new-session hydration and a composer render before submitting. The action payload can be a normal agent prompt, not only a slash command.

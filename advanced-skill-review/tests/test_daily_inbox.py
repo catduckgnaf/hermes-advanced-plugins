@@ -67,9 +67,12 @@ def test_daily_agent_tool_skips_without_applying_and_rejects_stale_ids(plugin, h
     root, _ = hermes
     pid = stage_skill(monkeypatch, root, "tea-timer")
     tick(plugin, root, 9, 8)
-    result = plugin.daily.review_tool({"operation": "decide", "ids": [pid], "choice": "skip"})
+    result = json.loads(plugin.daily.review_tool({"operation": "decide", "ids": [pid],
+                                                    "fingerprint": plugin.daily.listing(root)["items"][0]["fingerprint"],
+                                                    "choice": "skip"}))
     assert result["ok"] and pending(root) == [pid]
-    assert not plugin.daily.review_tool({"operation": "decide", "ids": ["not-current"], "choice": "approve"})["ok"]
+    assert not json.loads(plugin.daily.review_tool({"operation": "decide", "ids": ["not-current"],
+                                                     "fingerprint": "bad", "choice": "approve"}))["ok"]
 
 
 def test_nothing_before_the_hour_then_one_item_for_every_profile(plugin, hermes, monkeypatch, daily):
@@ -457,11 +460,59 @@ def test_content_edited_after_listing_is_not_applied(plugin, hermes, monkeypatch
     root, _ = hermes
     pid = stage_skill(monkeypatch, root, "tea-timer")
     tick(plugin, root, 9, 8)
+    listed = json.loads(plugin.ctx.tools["skill_review_daily"][2]({"operation": "list"}, tool_call_id="test"))
+    item = listed["items"][0]
     path = root / "pending" / "skills" / f"{pid}.json"
     path.write_text(path.read_text().replace("Do the thing.", "Do something else."))
-    out = plugin.ctx.commands["skill-review"]("daily")
-    assert "tea-timer" in out and "Review all" in out
-    assert pending(root) == [pid] and daily["asks"] == []
+    result = json.loads(plugin.ctx.tools["skill_review_daily"][2]({
+        "operation": "decide", "ids": item["ids"], "fingerprint": item["fingerprint"], "choice": "approve"}))
+    assert not result["ok"] and "List again" in result["message"]
+    assert pending(root) == [pid]
+
+
+@pytest.mark.parametrize("kind", ["skill", "memory", "failed"])
+def test_daily_fingerprint_covers_every_listed_kind(plugin, hermes, monkeypatch, daily, kind):
+    root, _ = hermes
+    if kind == "failed":
+        pid = fail_approval(plugin, monkeypatch, root, root, "tea-timer")
+    else:
+        pid = (stage_skill if kind == "skill" else stage_memory)(monkeypatch, root,
+                                                                  "tea-timer" if kind == "skill" else "Likes ferns.")
+    tick(plugin, root, 9, 8)
+    item = next(x for x in json.loads(plugin.daily.review_tool({"operation": "list"}))["items"] if x["kind"] == kind)
+    assert item["fingerprint"]
+    folder = "memory" if kind == "memory" else "skills"
+    path = root / "pending" / folder / f"{pid}.json"
+    path.write_text(path.read_text().replace("Do the thing.", "Changed payload.").replace("Likes ferns.", "Likes herbs."))
+    result = json.loads(plugin.daily.review_tool({"operation": "decide", "ids": item["ids"],
+                                                   "fingerprint": item["fingerprint"],
+                                                   "choice": "reject"}))
+    assert not result["ok"] and "List again" in result["message"]
+    assert pid in pending(root, "memory" if kind == "memory" else "skill")
+
+
+def test_registered_daily_tool_returns_json_text(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    _, schema, handler = plugin.ctx.tools["skill_review_daily"]
+    raw = handler({"operation": "list"}, tool_call_id="test")
+    assert isinstance(raw, str)
+    assert json.loads(raw)["items"][0]["ids"] == [pid]
+    assert "fingerprint" in schema["parameters"]["properties"]
+
+
+def test_daily_agent_tool_lists_then_applies_only_the_exact_current_decision(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    listed = json.loads(plugin.daily.review_tool({"operation": "list"}, unused="accepted"))
+    assert listed["ok"] is True and listed["items"][0]["ids"] == [pid]
+    result = json.loads(plugin.daily.review_tool({"operation": "decide", "ids": [pid],
+                                                   "fingerprint": listed["items"][0]["fingerprint"], "choice": "approve"}))
+    assert result["ok"] is True and pid in result["message"]
+    assert pending(root) == []
+    assert daily["asks"] == []
 
 
 def test_send_back_opens_a_revision(plugin, hermes, monkeypatch, daily):
@@ -484,7 +535,7 @@ def test_review_all_starts_a_normal_agent_turn_with_a_plain_prompt(plugin, herme
     assert "skill_review_daily" in result["prompt"]
 
 
-def test_typed_daily_command_only_lists_and_points_to_review_all(plugin, hermes, monkeypatch, daily):
+def test_typed_daily_command_only_lists_on_local_desktop(plugin, hermes, monkeypatch, daily):
     root, _ = hermes
     stage_skill(monkeypatch, root, "tea-timer")
     tick(plugin, root, 9, 8)
@@ -493,13 +544,29 @@ def test_typed_daily_command_only_lists_and_points_to_review_all(plugin, hermes,
     assert daily["asks"] == []
 
 
+def test_messaging_daily_command_keeps_choice_buttons(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    plugin.ctx.settings["owner_ids"] = ["42"]
+    source = type("Source", (), {"platform": "telegram", "user_id": "42"})()
+    # The command path must use the interactive review for messaging sources, unlike the Desktop list path.
+    from hermes_cli.plugin_choices import bind_asker
+    direct = []
+    with bind_asker(lambda question, choices: direct.append((question, choices)) or "skip"):
+        result = plugin.ctx.commands["skill-review"]("daily", source=source)
+    assert "tea-timer" in result and direct
+    assert direct[0][1][-1]["value"] == "skip"
+
+
 def test_daily_agent_tool_lists_then_applies_only_the_exact_current_decision(plugin, hermes, monkeypatch, daily):
     root, _ = hermes
     pid = stage_skill(monkeypatch, root, "tea-timer")
     tick(plugin, root, 9, 8)
-    listed = plugin.daily.review_tool({"operation": "list"})
+    listed = json.loads(plugin.daily.review_tool({"operation": "list"}))
     assert listed["ok"] is True and listed["items"][0]["ids"] == [pid]
-    result = plugin.daily.review_tool({"operation": "decide", "ids": [pid], "choice": "approve"})
+    result = json.loads(plugin.daily.review_tool({"operation": "decide", "ids": [pid],
+                                                   "fingerprint": listed["items"][0]["fingerprint"], "choice": "approve"}))
     assert result["ok"] is True and pid in result["message"]
     assert pending(root) == []
     assert daily["asks"] == []

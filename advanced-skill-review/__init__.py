@@ -1563,7 +1563,7 @@ def _command(raw_args: str = "", source: Any = None, **_: Any) -> str:
         return ("/skill-review evaluate was removed in 1.5.2: the scan checks every proposal against the live skill "
                 "itself, without a model. /skill-review lists what is waiting.")
     if arg == "daily":
-        return daily.desktop_list(root)
+        return daily.desktop_list(root) if _is_local(source) else daily.review(root)
     recs = _proposals(root)
     if parts and parts[0] == "retry":
         return _retry(root, recs, parts[1:])

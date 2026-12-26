@@ -12,6 +12,8 @@ the other profiles' gateways). Deciding goes through the same functions as ``/sk
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import sys
 import time
 from dataclasses import dataclass, field
@@ -405,8 +407,8 @@ CHAT_PROMPT = (
     "your recommended choice first because the form marks the first choice Recommended; put Skip first only when "
     "that is your actual recommendation. For a conflict, offer the available Use #n choices, Reject all, and Skip, "
     "with the recommended choice first. For a failed approval, offer Retry, Reject, and Skip with the recommendation "
-    "first. Apply only answers Andrew gave by calling skill_review_daily operation=decide with the exact listed ids "
-    "and choice. Never infer an answer, never decide for unanswered questions, and leave skipped or unanswered items pending."
+    "first. Apply only answers Andrew gave by calling skill_review_daily operation=decide with the exact listed ids, "
+    "fingerprint, and choice. Never infer an answer, never decide for unanswered questions, and leave skipped or unanswered items pending."
 )
 
 TOOL_SCHEMA = {
@@ -418,12 +420,24 @@ TOOL_SCHEMA = {
             "operation": {"type": "string", "enum": ["list", "decide"]},
             "ids": {"type": "array", "items": {"type": "string"},
                       "description": "Exact proposal IDs of one listed decision; required for decide."},
+            "fingerprint": {"type": "string", "description": "The fingerprint returned for this exact listed decision; required for decide."},
             "choice": {"type": "string", "description": "approve, reject, skip, use_1, retry; required for decide."},
         },
         "required": ["operation"],
         "additionalProperties": False,
     },
 }
+
+
+def _fingerprint(root: Path, kind: str, records: list[dict]) -> str:
+    """Bind a decision to every full payload shown, including failure details for failed approvals."""
+    members = []
+    for rec in records:
+        entry = _state_entry(root, rec["_key"]) if kind == "failed" else {}
+        members.append({"id": rec["id"], "payload": store.payload_hash(rec),
+                        "failure": entry.get("apply_failure") if kind == "failed" else None})
+    raw = json.dumps({"kind": kind, "members": members}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode()).hexdigest()
 
 
 def listing(root: Path) -> dict:
@@ -436,17 +450,19 @@ def listing(root: Path) -> dict:
     items = []
     for group in w.skills:
         text, _ = _sr()._question(root, group, fresh)
-        items.append({"kind": "skill", "ids": group.ids, "text": text,
-                      "conflict": bool(group.conflict), "choices": [c["value"] for c in _sr()._group_choices(group)],
+        items.append({"kind": "skill", "ids": group.ids, "fingerprint": _fingerprint(root, "skill", group.members),
+                      "text": text, "conflict": bool(group.conflict), "choices": [c["value"] for c in _sr()._group_choices(group)],
                       "proposals": [{"id": r["id"], "profile": r["_profile"], "payload": r.get("payload") or {}}
                                     for r in group.members]})
     for group in w.memory:
         title, text = memory.describe_group(group)
-        items.append({"kind": "memory", "ids": group.ids, "text": f"{title}\n{text}", "conflict": bool(group.conflict),
+        items.append({"kind": "memory", "ids": group.ids, "fingerprint": _fingerprint(root, "memory", group.members),
+                      "text": f"{title}\n{text}", "conflict": bool(group.conflict),
                       "choices": [c["value"] for c in _sr()._group_choices(group)]})
     for rec in w.failed:
         fail = _state_entry(root, rec["_key"])
-        items.append({"kind": "failed", "ids": [rec["id"]], "text": _failed_line({"proposals": {rec["_key"]: fail}}, rec),
+        items.append({"kind": "failed", "ids": [rec["id"]], "fingerprint": _fingerprint(root, "failed", [rec]),
+                      "text": _failed_line({"proposals": {rec["_key"]: fail}}, rec),
                       "choices": ["retry", "reject", "skip"]})
     return {"ok": True, "items": items, "message": _summary(w, d, f"{w.total} decisions waiting.")}
 
@@ -468,42 +484,52 @@ def _state_entry(root: Path, key: str) -> dict:
         return dict(state["proposals"].get(key) or {})
 
 
-def review_tool(args: dict) -> dict:
-    """List or apply one exact current decision; never asks or invents an owner choice."""
+def review_tool(args: dict, **_: Any) -> str:
+    """Registered tool handler: JSON text is the only supported ordinary result type."""
+    def encoded(value: dict) -> str:
+        return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
     if not isinstance(args, dict):
-        return {"ok": False, "message": "Expected an object."}
+        return encoded({"ok": False, "message": "Expected an object."})
     root = store.root_home()
     operation = args.get("operation")
     if operation == "list":
-        return listing(root)
+        return encoded(listing(root))
     if operation != "decide":
-        return {"ok": False, "message": "Use operation=list or operation=decide."}
-    ids, choice = args.get("ids"), args.get("choice")
+        return encoded({"ok": False, "message": "Use operation=list or operation=decide."})
+    ids, choice, fingerprint = args.get("ids"), args.get("choice"), args.get("fingerprint")
     if not isinstance(ids, list) or not ids or any(not isinstance(pid, str) for pid in ids):
-        return {"ok": False, "message": "decide requires the exact listed proposal IDs."}
+        return encoded({"ok": False, "message": "decide requires the exact listed proposal IDs."})
+    if not isinstance(fingerprint, str) or not fingerprint:
+        return encoded({"ok": False, "message": "decide requires the listed fingerprint. List again."})
     w, fresh, d = _look(root)
     if d.get("profile") != _sr()._caller_profile():
-        return {"ok": False, "message": "Open the daily review in its digest profile."}
-    for group in w.skills:
-        if group.ids == ids and choice in [c["value"] for c in _sr()._group_choices(group)]:
-            if choice == "skip":
-                return {"ok": True, "message": f"{', '.join(ids)} skipped; still pending."}
-            return {"ok": True, "message": _sr()._answer_group(root, group, choice)}
-    for group in w.memory:
-        if group.ids == ids and choice in [c["value"] for c in _sr()._group_choices(group)]:
-            if choice == "skip":
-                return {"ok": True, "message": f"{', '.join(ids)} skipped; still pending."}
-            ok, out = decide_memory(root, group, choice)
-            return {"ok": ok, "message": out}
+        return encoded({"ok": False, "message": "Open the daily review in its digest profile."})
+    for kind, groups in (("skill", w.skills), ("memory", w.memory)):
+        for group in groups:
+            if group.ids == ids:
+                if _fingerprint(root, kind, group.members) != fingerprint:
+                    return encoded({"ok": False, "message": "That decision changed. List again before deciding."})
+                if choice not in [c["value"] for c in _sr()._group_choices(group)]:
+                    break
+                if choice == "skip":
+                    return encoded({"ok": True, "message": f"{', '.join(ids)} skipped; still pending."})
+                if kind == "skill":
+                    return encoded({"ok": True, "message": _sr()._answer_group(root, group, choice)})
+                ok, out = decide_memory(root, group, choice)
+                return encoded({"ok": ok, "message": out})
     rec = next((r for r in w.failed if ids == [r["id"]]), None)
-    if rec and choice in ("retry", "reject", "skip"):
-        if choice == "skip":
-            return {"ok": True, "message": f"{rec['id']} skipped; still pending."}
-        if choice == "retry":
-            return {"ok": True, "message": _sr()._approve_in_background(root, rec)}
-        ok, out = _sr()._decide(root, rec, "reject")
-        return {"ok": ok, "message": f"{rec['id']}: rejected." if ok else f"Reject failed: {out[:300]}"}
-    return {"ok": False, "message": "That decision changed or is no longer in this daily review. List again before asking."}
+    if rec:
+        if _fingerprint(root, "failed", [rec]) != fingerprint:
+            return encoded({"ok": False, "message": "That decision changed. List again before deciding."})
+        if choice in ("retry", "reject", "skip"):
+            if choice == "skip":
+                return encoded({"ok": True, "message": f"{rec['id']} skipped; still pending."})
+            if choice == "retry":
+                return encoded({"ok": True, "message": _sr()._approve_in_background(root, rec)})
+            ok, out = _sr()._decide(root, rec, "reject")
+            return encoded({"ok": ok, "message": f"{rec['id']}: rejected." if ok else f"Reject failed: {out[:300]}"})
+    return encoded({"ok": False, "message": "That decision changed or is no longer in this daily review. List again before asking."})
 
 
 def _ask_group(root: Path, g: consolidate.Group, fresh: dict, head: str) -> tuple[Optional[str], str]:
