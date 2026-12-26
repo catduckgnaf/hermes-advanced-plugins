@@ -407,13 +407,14 @@ CHAT_PROMPT = (
     "your recommended choice first because the form marks the first choice Recommended; put Skip first only when "
     "that is your actual recommendation. For a conflict, offer the available Use #n choices, Reject all, and Skip, "
     "with the recommended choice first. For a failed approval, offer Retry, Reject, and Skip with the recommendation "
-    "first. Apply only answers Andrew gave by calling skill_review_daily operation=decide with the exact listed ids, "
-    "fingerprint, and choice. Never infer an answer, never decide for unanswered questions, and leave skipped or unanswered items pending."
+    "first. Then call skill_review_daily operation=decide with the exact listed ids, fingerprint, and recommendation. "
+    "That tool asks Andrew to confirm or change the recommendation; it applies only the choice returned by that owner prompt. "
+    "Never infer an answer, never decide for unanswered questions, and leave skipped or unanswered items pending."
 )
 
 TOOL_SCHEMA = {
     "name": "skill_review_daily",
-    "description": "List and apply one explicitly answered decision from the current Advanced Skill Review daily item.",
+    "description": "List decisions and ask the owner to confirm a recommended choice before applying it.",
     "parameters": {
         "type": "object",
         "properties": {
@@ -507,28 +508,56 @@ def review_tool(args: dict, **_: Any) -> str:
         return encoded({"ok": False, "message": "Open the daily review in its digest profile."})
     for kind, groups in (("skill", w.skills), ("memory", w.memory)):
         for group in groups:
-            if group.ids == ids:
-                if _fingerprint(root, kind, group.members) != fingerprint:
-                    return encoded({"ok": False, "message": "That decision changed. List again before deciding."})
-                if choice not in [c["value"] for c in _sr()._group_choices(group)]:
-                    break
-                if choice == "skip":
-                    return encoded({"ok": True, "message": f"{', '.join(ids)} skipped; still pending."})
-                if kind == "skill":
-                    return encoded({"ok": True, "message": _sr()._answer_group(root, group, choice)})
-                ok, out = decide_memory(root, group, choice)
-                return encoded({"ok": ok, "message": out})
+            if group.ids != ids:
+                continue
+            if _fingerprint(root, kind, group.members) != fingerprint:
+                return encoded({"ok": False, "message": "That decision changed. List again before deciding."})
+            available = _sr()._group_choices(group)
+            if choice not in [option["value"] for option in available]:
+                return encoded({"ok": False, "message": "That choice is not available. List again."})
+            choices = sorted(available, key=lambda option: option["value"] != choice)
+            if kind == "skill":
+                question, _ = _sr()._question(root, group, fresh)
+            else:
+                title, question = memory.describe_group(group)
+                question = f"{title}\n\n{question}"
+            owner_choice = _sr()._ctx.ask_choice(
+                f"Agent recommendation: {choice}. Confirm or change the choice for {', '.join(ids)}.\n\n{question}",
+                choices,
+            )
+            if owner_choice not in [option["value"] for option in choices]:
+                return encoded({"ok": True, "message": f"{', '.join(ids)} left pending; no owner choice was recorded."})
+            validate = lambda: _fingerprint(root, kind, group.members) == fingerprint
+            if kind == "skill":
+                message = _sr()._answer_group(root, group, owner_choice, validate=validate)
+                return encoded({"ok": True, "message": message})
+            if not validate():
+                return encoded({"ok": False, "message": "That decision changed. List again before deciding."})
+            ok, out = decide_memory(root, group, owner_choice)
+            return encoded({"ok": ok, "message": out})
     rec = next((r for r in w.failed if ids == [r["id"]]), None)
     if rec:
         if _fingerprint(root, "failed", [rec]) != fingerprint:
             return encoded({"ok": False, "message": "That decision changed. List again before deciding."})
-        if choice in ("retry", "reject", "skip"):
-            if choice == "skip":
-                return encoded({"ok": True, "message": f"{rec['id']} skipped; still pending."})
-            if choice == "retry":
-                return encoded({"ok": True, "message": _sr()._approve_in_background(root, rec)})
-            ok, out = _sr()._decide(root, rec, "reject")
-            return encoded({"ok": ok, "message": f"{rec['id']}: rejected." if ok else f"Reject failed: {out[:300]}"})
+        choices = [{"value": value, "label": label} for value, label in
+                   (("retry", "Retry"), ("reject", "Reject"), ("skip", "Skip for now"))]
+        if choice not in [option["value"] for option in choices]:
+            return encoded({"ok": False, "message": "That choice is not available. List again."})
+        choices.sort(key=lambda option: option["value"] != choice)
+        owner_choice = _sr()._ctx.ask_choice(
+            f"Agent recommendation: {choice}. Confirm or change the choice for {rec['id']}.\n\n{_failed_line({'proposals': {rec['_key']: _state_entry(root, rec['_key'])}}, rec)}",
+            choices,
+        )
+        if owner_choice not in [option["value"] for option in choices]:
+            return encoded({"ok": True, "message": f"{rec['id']} left pending; no owner choice was recorded."})
+        if _fingerprint(root, "failed", [rec]) != fingerprint:
+            return encoded({"ok": False, "message": "That decision changed. List again before deciding."})
+        if owner_choice == "skip":
+            return encoded({"ok": True, "message": f"{rec['id']} skipped; still pending."})
+        if owner_choice == "retry":
+            return encoded({"ok": True, "message": _sr()._approve_in_background(root, rec)})
+        ok, out = _sr()._decide(root, rec, "reject")
+        return encoded({"ok": ok, "message": f"{rec['id']}: rejected." if ok else f"Reject failed: {out[:300]}"})
     return encoded({"ok": False, "message": "That decision changed or is no longer in this daily review. List again before asking."})
 
 

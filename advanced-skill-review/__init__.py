@@ -34,7 +34,7 @@ import time
 from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from . import actions, asker, consolidate, daily, freshness, memory, publish, store
 
@@ -493,10 +493,13 @@ def _options(group: consolidate.Group, revisable: bool) -> list[str]:
 
 
 def _run_group(root: Path, group: consolidate.Group, action: str, *, by: str = "owner",
-               close_review: bool = True, shown: Optional[consolidate.Group] = None) -> tuple[bool, str, list[str]]:
+               close_review: bool = True, shown: Optional[consolidate.Group] = None,
+               validate: Optional[Callable[[], bool]] = None) -> tuple[bool, str, list[str]]:
     """Approve or reject a whole decision through the official replay, one record at a time under the apply
     lock. Returns ``(ok, message, unapplied ids)``. Nothing is decided if the content changed."""
     with store.apply_lock(root):
+        if validate is not None and not validate():
+            return False, "That decision changed. List again before deciding.", []
         why = (action == "approve" and group.conflict) or _changed(root, shown or group)
         if why:
             return False, f"Not applied, {why}.", []
@@ -514,7 +517,8 @@ def _run_group(root: Path, group: consolidate.Group, action: str, *, by: str = "
     return True, "", []
 
 
-def _approve_group(root: Path, group: consolidate.Group) -> str:
+def _approve_group(root: Path, group: consolidate.Group,
+                   validate: Optional[Callable[[], bool]] = None) -> str:
     """Approve one decision in the background."""
     ids = ", ".join(group.ids)
     why = group.conflict or _changed(root, group)
@@ -536,7 +540,7 @@ def _approve_group(root: Path, group: consolidate.Group) -> str:
     def run() -> None:
         with _apply_lock:
             try:
-                ok, out, left = _run_group(root, group, "approve")
+                ok, out, left = _run_group(root, group, "approve", validate=validate)
             except Exception as exc:
                 ok, out, left = False, f"{type(exc).__name__}: {exc}", [r["id"] for r in group.writes]
             try:
@@ -560,8 +564,9 @@ def _approve_group(root: Path, group: consolidate.Group) -> str:
     return f"{ids}: approved together. Applying in the background; a failure is listed in the next digest."
 
 
-def _answer_group(root: Path, group: consolidate.Group, choice: str) -> str:
-    """``approve``, ``reject`` or ``use_<n>`` for one decision."""
+def _answer_group(root: Path, group: consolidate.Group, choice: str,
+                  validate: Optional[Callable[[], bool]] = None) -> str:
+    """``approve``, ``reject`` or ``use_<n>`` for one explicitly answered decision."""
     if choice.startswith("use_"):
         kept = group.choose(int(choice[4:]))
         if kept is None:
@@ -570,19 +575,19 @@ def _answer_group(root: Path, group: consolidate.Group, choice: str) -> str:
         if why:
             return f"{', '.join(group.ids)}: not applied, {why}."
         losers = [r for r in group.members if r["id"] not in kept.ids]
-        ok, out, _ = _run_group(root, kept, "approve", shown=group)
+        ok, out, _ = _run_group(root, kept, "approve", shown=group, validate=validate)
         if not ok:
             return f"{', '.join(kept.ids)}: approve failed: {out[:400]}"
         for rec in losers:
             _decide(root, rec, "reject", "The owner chose another version.")
         return f"{', '.join(kept.ids)}: approved; {', '.join(r['id'] for r in losers) or 'nothing'} rejected."
     if choice == "approve":
-        return _approve_group(root, group)
+        return _approve_group(root, group, validate)
     ids = ", ".join(group.ids)
     why = _changed(root, group)
     if why:
         return f"{ids}: not applied, {why}."
-    ok, out, _ = _run_group(root, group, "reject")
+    ok, out, _ = _run_group(root, group, "reject", validate=validate)
     return f"{ids}: rejected." if ok else f"{ids}: reject failed: {out[:400]}"
 
 

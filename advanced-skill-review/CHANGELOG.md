@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.6
+
+- The daily decision tool asks the owner to confirm each recommended choice and applies only the answer returned by that prompt. A model supplied choice alone cannot approve, reject or skip a proposal.
+- Revalidate the listed proposal fingerprint inside the skill apply lock, closing the change window between the first comparison and decision application.
+
 ## 1.7.5
 
 - Advanced Inbox's `inbox_chat` seam returns a normal-turn prompt and target profile for Review all. Older Advanced Inbox versions that still expect a slash command cannot launch this nonblocking review flow.

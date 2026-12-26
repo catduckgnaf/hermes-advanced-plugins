@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.5
+
+- Keep the Review all prompt contract in sync with Advanced Skill Review's owner-confirmed decision flow.
+
 ## 0.3.4
 
 - Chat actions now require a bounded, non-empty normal-turn prompt from the source plugin. The page cannot supply the prompt or a command; old plugins that still return a slash command are told to update instead of opening a blocking Desktop request.

@@ -63,13 +63,19 @@ def run_review(plugin, monkeypatch, answers, arg=""):
         return plugin.daily.review(plugin.store.root_home()), asked
 
 
+def tool_decide(plugin, args, answer):
+    from hermes_cli.plugin_choices import bind_asker
+    with bind_asker(lambda question, choices: answer if answer in [choice["value"] for choice in choices] else None):
+        return json.loads(plugin.daily.review_tool(args))
+
+
 def test_daily_agent_tool_skips_without_applying_and_rejects_stale_ids(plugin, hermes, monkeypatch, daily):
     root, _ = hermes
     pid = stage_skill(monkeypatch, root, "tea-timer")
     tick(plugin, root, 9, 8)
-    result = json.loads(plugin.daily.review_tool({"operation": "decide", "ids": [pid],
-                                                    "fingerprint": plugin.daily.listing(root)["items"][0]["fingerprint"],
-                                                    "choice": "skip"}))
+    result = tool_decide(plugin, {"operation": "decide", "ids": [pid],
+                            "fingerprint": plugin.daily.listing(root)["items"][0]["fingerprint"],
+                            "choice": "skip"}, "skip")
     assert result["ok"] and pending(root) == [pid]
     assert not json.loads(plugin.daily.review_tool({"operation": "decide", "ids": ["not-current"],
                                                      "fingerprint": "bad", "choice": "approve"}))["ok"]
@@ -510,9 +516,8 @@ def test_daily_fingerprint_covers_every_listed_kind(plugin, hermes, monkeypatch,
     folder = "memory" if kind == "memory" else "skills"
     path = root / "pending" / folder / f"{pid}.json"
     path.write_text(path.read_text().replace("Do the thing.", "Changed payload.").replace("Likes ferns.", "Likes herbs."))
-    result = json.loads(plugin.daily.review_tool({"operation": "decide", "ids": item["ids"],
-                                                   "fingerprint": item["fingerprint"],
-                                                   "choice": "reject"}))
+    result = tool_decide(plugin, {"operation": "decide", "ids": item["ids"],
+                          "fingerprint": item["fingerprint"], "choice": "reject"}, "reject")
     assert not result["ok"] and "List again" in result["message"]
     assert pid in pending(root, "memory" if kind == "memory" else "skills")
 
@@ -551,8 +556,8 @@ def test_skill_content_changed_during_decide_is_not_applied(plugin, hermes, monk
         return original_run_group(root, group, action, **kwargs)
 
     monkeypatch.setattr(plugin, "_run_group", change_before_apply)
-    result = json.loads(plugin.daily.review_tool({"operation": "decide", "ids": item["ids"],
-                                                   "fingerprint": item["fingerprint"], "choice": "reject"}))
+    result = tool_decide(plugin, {"operation": "decide", "ids": item["ids"],
+                          "fingerprint": item["fingerprint"], "choice": "reject"}, "reject")
     assert not result["ok"] and "changed" in result["message"]
     assert pending(root) == [pid]
 
@@ -568,14 +573,26 @@ def test_registered_daily_tool_returns_json_text(plugin, hermes, monkeypatch, da
     assert "fingerprint" in schema["parameters"]["properties"]
 
 
+def test_tool_recommendation_never_authorizes_a_decision_without_owner_answer(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    listed = json.loads(plugin.daily.review_tool({"operation": "list"}))
+    item = listed["items"][0]
+    result = tool_decide(plugin, {"operation": "decide", "ids": item["ids"],
+                         "fingerprint": item["fingerprint"], "choice": "approve"}, None)
+    assert result["ok"] and "no owner choice was recorded" in result["message"]
+    assert pending(root) == [pid]
+
+
 def test_daily_agent_tool_lists_then_applies_only_the_exact_current_decision(plugin, hermes, monkeypatch, daily):
     root, _ = hermes
     pid = stage_skill(monkeypatch, root, "tea-timer")
     tick(plugin, root, 9, 8)
     listed = json.loads(plugin.daily.review_tool({"operation": "list"}, unused="accepted"))
     assert listed["ok"] is True and listed["items"][0]["ids"] == [pid]
-    result = json.loads(plugin.daily.review_tool({"operation": "decide", "ids": [pid],
-                                                   "fingerprint": listed["items"][0]["fingerprint"], "choice": "approve"}))
+    result = tool_decide(plugin, {"operation": "decide", "ids": [pid],
+                            "fingerprint": listed["items"][0]["fingerprint"], "choice": "approve"}, "approve")
     assert result["ok"] is True and pid in result["message"]
     assert pending(root) == []
     assert daily["asks"] == []
