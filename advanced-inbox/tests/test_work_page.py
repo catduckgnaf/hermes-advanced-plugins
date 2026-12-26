@@ -45,7 +45,7 @@ const reset = (over = {}) => {
     if (conf.fail[method]) throw new Error(conf.fail[method])
     if (conf.failTimes[method] > 0) { conf.failTimes[method]--; throw new Error('socket closed') }
     if (method === 'runtime.describe') return { capabilities: conf.caps }
-    if (method === 'session.create') return { session_id: 'hidden-1' }
+    if (method === 'session.create') return { session_id: params.source === 'plugin' ? 'visible-chat-1' : 'hidden-1' }
     if (method === 'prompt.submit') { conf.onSubmit?.(); return { admission_id: 'adm-1' } }
     if (method === 'prompt.receipt') { polls++; return conf.receipts.length > 1 ? conf.receipts.shift() : conf.receipts[0] }
     return {}
@@ -156,7 +156,7 @@ out.draftNoBox = await run({ composerAfter: 999 }, () => __t.draftWork(ctx, item
 
 // ---- chat action
 out.chat = await run({ chat: { ok: true, profile: 'kitchen', command: '/feed-review daily' } }, () => __t.chatAction(ctx, item(), 'review'))
-out.chatFront = front; out.chatRest = rest
+out.chatFront = front; out.chatRest = rest; out.chatRpc = rpc
 await run({ chat: { ok: false, message: 'Not enabled.' } }, () => __t.chatAction(ctx, item(), 'review')); out.chatRefused = [front, notes]
 
 // ---- the notice and the form as drawn
@@ -335,9 +335,13 @@ def test_open_in_new_chat_leaves_a_draft_and_sends_nothing(page):
     assert page["draftNoBox"] == {"ok": False} and "did not answer" in page["draftNoBoxNotes"][0]
 
 
-def test_a_chat_action_submits_the_command_the_backend_gives(page):
-    front = [["newChat", "kitchen"], ["submit", "new", "/feed-review daily"]]
+def test_a_chat_action_submits_once_to_its_created_profile_session(page):
+    front = [["openSession", "visible-chat-1", "kitchen"], ["submit", "visible-chat-1", "/feed-review daily"]]
     assert page["chat"] == {"ok": True} and page["chatFront"] == front
+    creates = [call for call in page["chatRpc"] if call[0] == "session.create"]
+    assert creates == [["session.create", {"source": "plugin", "hidden": False, "title": "Inbox: Feed Watch", "profile": "kitchen"}, "kitchen", "c1"]]
+    assert [call for call in page["chatFront"] if call[0] == "submit"] == [["submit", "visible-chat-1", "/feed-review daily"]]
+    assert [call for call in page["chatFront"] if call[0] == "submit" and call[1] == "new"] == []
     assert page["chatRest"] == [["/chat-action", {"key": "cron:feed-watch", "count": 1, "action": "review"}]]
     assert page["chatRefused"] == [[], ["Not enabled."]]
     assert page["chatButton"] == [front, 1]  # the button does not also run a fix
