@@ -533,8 +533,28 @@ def test_memory_content_changed_during_decide_is_not_applied(plugin, hermes, mon
     monkeypatch.setattr(plugin.daily, "decide_memory", change_before_apply)
     result = json.loads(plugin.daily.review_tool({"operation": "decide", "ids": listed["ids"],
                                                    "fingerprint": listed["fingerprint"], "choice": "reject"}))
-    assert not result["ok"] and "changed" in result["message"]
+    assert not result["ok"] and "edited after it was shown" in result["message"]
     assert pid in pending(root, "memory")
+
+
+def test_skill_content_changed_during_decide_is_not_applied(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    pid = stage_skill(monkeypatch, root, "tea-timer")
+    tick(plugin, root, 9, 8)
+    listed = json.loads(plugin.daily.review_tool({"operation": "list"}))
+    item = next(x for x in listed["items"] if x["kind"] == "skill")
+    path = root / "pending" / "skills" / f"{pid}.json"
+    original_run_group = plugin._run_group
+
+    def change_before_apply(root, group, action, **kwargs):
+        path.write_text(path.read_text().replace("Do the thing.", "Do something else."))
+        return original_run_group(root, group, action, **kwargs)
+
+    monkeypatch.setattr(plugin, "_run_group", change_before_apply)
+    result = json.loads(plugin.daily.review_tool({"operation": "decide", "ids": item["ids"],
+                                                   "fingerprint": item["fingerprint"], "choice": "reject"}))
+    assert not result["ok"] and "changed" in result["message"]
+    assert pending(root) == [pid]
 
 
 def test_registered_daily_tool_returns_json_text(plugin, hermes, monkeypatch, daily):
