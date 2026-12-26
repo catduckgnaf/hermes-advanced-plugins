@@ -488,7 +488,7 @@ def test_daily_fingerprint_covers_every_listed_kind(plugin, hermes, monkeypatch,
                                                    "fingerprint": item["fingerprint"],
                                                    "choice": "reject"}))
     assert not result["ok"] and "List again" in result["message"]
-    assert pid in pending(root, "memory" if kind == "memory" else "skill")
+    assert pid in pending(root, "memory" if kind == "memory" else "skills")
 
 
 def test_registered_daily_tool_returns_json_text(plugin, hermes, monkeypatch, daily):
@@ -555,7 +555,7 @@ def test_messaging_daily_command_keeps_choice_buttons(plugin, hermes, monkeypatc
     direct = []
     with bind_asker(lambda question, choices: direct.append((question, choices)) or "skip"):
         result = plugin.ctx.commands["skill-review"]("daily", source=source)
-    assert "tea-timer" in result and direct
+    assert pid in result and direct
     assert direct[0][1][-1]["value"] == "skip"
 
 
