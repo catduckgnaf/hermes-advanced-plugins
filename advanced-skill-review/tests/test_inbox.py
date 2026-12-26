@@ -37,11 +37,12 @@ def stage_memory(monkeypatch, home, content, target="memory", **payload):
 
 @pytest.fixture
 def inbox(plugin, monkeypatch):
-    box = {"asks": [], "answers": {}, "cleared": [], "notices": [], "active": True, "left": ""}
+    box = {"asks": [], "answers": {}, "cleared": [], "notices": [], "read": [], "active": True, "left": ""}
     monkeypatch.setattr(plugin.asker, "inbox_active", lambda root: box["active"])
     monkeypatch.setattr(plugin.asker, "ask", lambda root, key, **kw: box["asks"].append((key, kw)) or (True, "spooled"))
     monkeypatch.setattr(plugin.asker, "answer", lambda root, key: box["answers"].get(key))
     monkeypatch.setattr(plugin.asker, "clear", lambda root, key: box["cleared"].append(key))
+    monkeypatch.setattr(plugin.asker, "read", lambda root, keys, **kw: box["read"].extend(keys) or True, raising=False)
     monkeypatch.setattr(plugin.asker, "notify",
                         lambda root, title, text="", **kw: box["notices"].append((title, text, kw)) or box["left"])
     monkeypatch.setattr(plugin.actions, "send_telegram", lambda *a, **k: (True, ""))

@@ -63,6 +63,14 @@ def clean_event(ev: dict) -> dict:
                          ("profile", 64), ("source", 16), ("task", 64), ("board", 64)):
         value = str(ev.get(field) or "").strip()
         out[field] = value[:limit] or None
+    profiles = ev.get("profiles") or [out["profile"] or ""]
+    if isinstance(profiles, str):
+        try:
+            decoded = json.loads(profiles)
+            profiles = decoded if isinstance(decoded, list) else [profiles]
+        except ValueError:
+            profiles = [profiles]
+    out["profiles"] = json.dumps(list(dict.fromkeys(str(p).strip()[:64] for p in profiles if str(p).strip())))
     if not out["text"] and not out["title"]:
         raise ValueError("ask needs text or a title")
     options = []
@@ -165,6 +173,15 @@ def _hm(ts: Optional[float]) -> str:
     return time.strftime("%H:%M", time.localtime(ts)) if ts else "?"
 
 
+def profiles_of(row: dict) -> list[str]:
+    """The profiles a question applies to; a row stored before 1.2.2 has only the one that asked."""
+    try:
+        profiles = json.loads(row.get("profiles") or "[]")
+    except (TypeError, ValueError):
+        profiles = []
+    return profiles or ([row["profile"]] if row.get("profile") else [])
+
+
 def render(row: dict, v: dict) -> tuple[str, list[list[tuple[str, str]]]]:
     """Message text and button rows ``[(label, callback_data)]`` for the row's current state."""
     state = row["state"]
@@ -175,6 +192,8 @@ def render(row: dict, v: dict) -> tuple[str, list[list[tuple[str, str]]]]:
         lines.append(f"Why: {v['why']}")
     if v["need"]:
         lines.append(f"Needed: {v['need']}")
+    if profiles := profiles_of(row):
+        lines.append("Applies to: " + ", ".join(profiles))
     origin = " / ".join(x for x in (row.get("profile"), row.get("source")) if x)
     seen = f"Seen {row['count']}x, last {_hm(row['last_seen'])}" if row["count"] > 1 else f"Seen {_hm(row['last_seen'])}"
     lines.append(seen + (f" (from {origin})" if origin else ""))
@@ -241,7 +260,7 @@ def delivery(row: dict, telegram: bool = True) -> Optional[str]:
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS q(
   key TEXT PRIMARY KEY, title TEXT, text TEXT, why TEXT, need TEXT, options TEXT, recommended TEXT,
-  profile TEXT, source TEXT, task TEXT, board TEXT, state TEXT NOT NULL DEFAULT 'open',
+  profile TEXT, profiles TEXT, source TEXT, task TEXT, board TEXT, state TEXT NOT NULL DEFAULT 'open',
   count INTEGER NOT NULL DEFAULT 1, first_seen REAL, last_seen REAL, answer TEXT, answered_at REAL,
   snooze_until REAL, note TEXT, chat TEXT, msg TEXT, nonce TEXT UNIQUE, dirty INTEGER NOT NULL DEFAULT 1,
   kanban TEXT, kanban_at REAL, checked_at REAL, revise_msg TEXT, section TEXT, level TEXT, read_at REAL,
@@ -249,7 +268,7 @@ CREATE TABLE IF NOT EXISTS q(
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 """
 # Columns added after 1.0: (name, type) added to older stores on open.
-_ADDED = (("revise_msg", "TEXT"), ("section", "TEXT"), ("level", "TEXT"), ("read_at", "REAL"),
+_ADDED = (("profiles", "TEXT"), ("revise_msg", "TEXT"), ("section", "TEXT"), ("level", "TEXT"), ("read_at", "REAL"),
           ("cleared_at", "REAL"), ("channel", "TEXT"))
 
 
@@ -304,9 +323,9 @@ class Store:
                 if not row or row["state"] == "resolved":
                     return "ignored"
                 self.db.execute("UPDATE q SET state='resolved', answered_at=?, note='cleared by its source', "
-                                "nonce=NULL, dirty=1 WHERE key=?", (now, key))
+                                "nonce=NULL, dirty=1, read_at=COALESCE(read_at, ?) WHERE key=?", (now, now, key))
                 return "cleared"
-            fields = {k: ev[k] for k in ("title", "text", "why", "need", "recommended", "profile", "source",
+            fields = {k: ev[k] for k in ("title", "text", "why", "need", "recommended", "profile", "profiles", "source",
                                          "task", "board", "section", "channel")}
             fields["options"] = json.dumps(ev["options"])
             if not row:
@@ -349,8 +368,9 @@ class Store:
         self._tx(lambda: self.db.execute(
             "UPDATE q SET state=?, answer=COALESCE(?, answer), answered_at=CASE WHEN ? IN ('answered','resolved') "
             "THEN ? ELSE answered_at END, snooze_until=?, note=COALESCE(?, note), nonce=NULL, dirty=1, "
+            "read_at=CASE WHEN ? IN ('answered','acked','resolved') THEN COALESCE(read_at, ?) ELSE read_at END, "
             "kanban=CASE WHEN ?='answered' AND task IS NOT NULL THEN 'pending' ELSE kanban END WHERE key=?",
-            (state, answer, state, now, until, note, state, key)))
+            (state, answer, state, now, until, note, state, now, state, key)))
 
     def revise(self, key: str, text: Any, note: Optional[str] = None) -> str:
         """Store the owner's free-text revision as the answer (``revise: <text>``); returns it."""

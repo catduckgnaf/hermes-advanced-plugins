@@ -342,6 +342,37 @@ def test_send_back_revises_the_new_skill_and_holds_the_removal(plugin, hermes, m
     assert "revision" not in entry(root, gone, "default")
 
 
+@pytest.mark.parametrize("failed", [False, True])
+def test_typed_words_send_the_new_skill_back_and_hold_the_removal(plugin, hermes, monkeypatch, daily, failed):
+    root, _ = hermes
+    new, gone = stage_pair(plugin, monkeypatch, root)
+    if failed:  # the new skill could not be added: its failed approval is what the owner answers
+        with monkeypatch.context() as m:
+            failing(plugin, m, new)
+            group = plugin._group_of(root, plugin.store.find(root, new, profile="default"))
+            assert plugin._answer_group(root, group, "replace")[0]
+    cards = []
+    monkeypatch.setattr(plugin.actions, "revision_card",
+                        lambda key, profile, title, body, **kw: cards.append((key, body)) or "t_1")
+    tick(plugin, root, 9, 8)
+    [item] = plugin.daily.listing(root)["items"]
+    assert item["ids"] == ([new] if failed else [new, gone])
+    try:
+        from tools.mcp.elicitation import bound_form_asker
+    except ImportError:
+        from tools.mcp_elicitation_form import bound_form_asker
+    with bound_form_asker(lambda questions: {"answers": {"q0": "Keep the timer steps"}, "outcome": "submitted"}):
+        result = json.loads(plugin.daily.review_tool({"operation": "decide", "ids": item["ids"], "choice": "reject",
+                                                      "fingerprint": item["fingerprint"]}))
+    assert result["ok"], result
+    [(key, body)] = cards
+    assert key == f"default:{new}" and "Keep the timer steps" in body
+    assert pending(root) == sorted([new, gone]) and live(root, OLD)
+    with plugin.store.locked_state(root) as state:
+        ready, _ = plugin._decisions(root, state, plugin._proposals(root), plugin.time.time())
+    assert ready == []  # the removal is not offered alone
+
+
 def test_the_digest_and_review_batch_show_one_decision(plugin, hermes, monkeypatch, inbox):
     root, prof = hermes
     new, gone = stage_pair(plugin, monkeypatch, prof)

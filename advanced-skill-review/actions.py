@@ -216,17 +216,23 @@ def review_card(key: str, reviewer: str, title: str, body: str, *, board: Option
 
 
 def revision_card(key: str, profile: str, title: str, body: str, *, board: Optional[str],
-                  hold: Optional[str] = None, budget: int = 0) -> str:
-    """Add a proposal to its owner's open revision batch, or create a new batch."""
+                  hold: Optional[str] = None, budget: int = 0, comment: str = "") -> str:
+    """Add a proposal to its owner's open revision batch, or create a new batch. ``comment``: the line of *body*
+    with the owner's own words; new words reach a batch that already lists the proposal."""
     from hermes_cli import kanban_db as kb
     conn = _conn(board)
     batch_title = f"Skill proposals to revise: {profile}"
     marker = f"Proposal: {key}"
+    again = f"{marker} (new owner comment)"
     try:
         with kb.write_txn(conn):
             batches = [task for task in _open_batch(conn, title=batch_title, assignee=profile) if task is not None]
             for task in batches:
-                if any(_has_marker(comment.body, marker) for comment in kb.list_comments(conn, task.id)):
+                listed = [c.body for c in kb.list_comments(conn, task.id)
+                          if _has_marker(c.body, marker) or _has_marker(c.body, again)]
+                if listed:
+                    if comment and not any(f"{comment}\n" in text for text in listed):
+                        kb.add_comment(conn, task.id, CREATED_BY, f"{again}\n\n{title}\n\n{body}")
                     return task.id
             if batches:
                 _comment_once(conn, batches[0].id, marker, f"{marker}\n\n{title}\n\n{body}")
