@@ -90,14 +90,14 @@ def test_a_dropped_notice_posted_again_is_not_taken_for_the_old_one(env):
     assert item(h)["run"] is None and h.run_start(KEY, 1, "garden")["started"]
 
 
-def test_finished_never_clears_or_changes_the_notice_and_is_not_run_twice(env):
+def test_finished_never_clears_the_notice_and_is_not_run_twice(env):
     post()
     before = row()
     run = hub().run_start(KEY, 1, "garden")["run"]
     run = admit(hub(), run)
     done = hub(read=store(run)).run_report(run["id"], "completed", "The page says so.")["run"]
     assert done["state"] == "completed" and "Check the result" in done["detail"]
-    assert row() == before
+    assert row() == {**before, "read_at": row()["read_at"]} and row()["read_at"]  # read when it started, nothing else
     again = hub().run_start(KEY, 1, "garden")
     assert again["ok"] and not again["started"] and "already finished" in again["message"]
 
@@ -230,6 +230,146 @@ def test_a_cleared_or_missing_notice_and_a_bad_profile_start_nothing(env):
     assert "cleared" in hub().run_start(KEY, 1, "garden")["message"]
     assert not hub().work_prompt("cron:none", 1, "garden")["ok"]
     assert not (env / "runs.db").exists()
+
+
+# ------------------------------------------------------------------ the notice's read state follows its run
+
+def read(h=None):
+    """Whether the notice is read, checked against the unread count the sidebar and badges use."""
+    got = (h or hub()).items()
+    seen = next(i for i in got["items"] if i["key"] == KEY)["read"]
+    assert got["unread"] == (0 if seen else 1)
+    return seen
+
+
+def age(env, seconds):
+    with sqlite3.connect(env / "runs.db") as db:
+        db.execute("UPDATE run SET updated_at=updated_at-?", (seconds,))
+
+
+@pytest.mark.parametrize("handoff", [False, True])
+def test_the_notice_is_read_once_the_gateway_admitted_the_run_and_never_cleared(env, handoff):
+    post()
+    run = hub().run_start(KEY, 1, "garden", handoff=handoff)["run"]
+    if handoff:  # chosen in a Review all chat, started by an open window
+        assert not read() and hub().run_claim(run["id"])["ok"]
+    hub().run_report(run["id"], detail="Sending.", sending=True)
+    assert not read()  # opened and being sent is not started
+    run = hub().run_report(run["id"], "running", "Sent.", "s1", "adm1")["run"]
+    assert read() and row()["cleared_at"] is None and item(hub())["run"]["state"] == "running"
+
+
+@pytest.mark.parametrize("sending", [False, True])
+@pytest.mark.parametrize("state", ["failed", "cancelled"])
+def test_a_start_that_never_reached_the_gateway_leaves_it_unread(env, state, sending):
+    post()
+    run = hub().run_start(KEY, 1, "garden")["run"]
+    hub().run_report(run["id"], detail="Sending.", sending=sending)
+    assert hub().run_report(run["id"], state, "Could not start.")["run"]["state"] == state and not read()
+
+
+@pytest.mark.parametrize("closed", [False, True])
+@pytest.mark.parametrize("outcome, stays", [("completed", True), ("cancelled", True), ("failed", False), ("interrupted", False)])
+def test_only_a_run_that_failed_makes_it_unread_again(env, outcome, stays, closed):
+    post()
+    run = admit(hub(), hub().run_start(KEY, 1, "garden")["run"])
+    assert read()
+    if closed:  # no window reports the end: the next look at the Inbox finds it
+        age(env, runbook.QUIET * 2)
+        assert read(hub(read=store(run, outcome))) is stays
+    else:
+        hub(read=store(run, outcome)).run_report(run["id"], "completed")
+    assert read() is stays
+
+
+def test_a_run_closed_as_silent_makes_it_unread_again(env):
+    post()
+    admit(hub(), hub().run_start(KEY, 1, "garden")["run"])
+    age(env, runbook.STALE * 2)
+    assert not read() and item(hub())["run"]["state"] == "failed"
+
+
+def test_each_change_is_made_once_so_the_owner_has_the_last_word(env):
+    post()
+    run = admit(hub(), hub().run_start(KEY, 1, "garden")["run"])
+    hub().act(KEY, "unread")
+    hub().run_report(run["id"], "running", "Working on it.")
+    assert not read()
+    hub(read=store(run, "failed")).run_report(run["id"], "failed")
+    hub().act(KEY, "read")
+    hub().run_report(run["id"], "failed")
+    assert read()
+
+
+@pytest.mark.parametrize("when", ["before the admission", "while it runs"])
+def test_a_cleared_notice_is_never_brought_back(env, when):
+    post()
+    run = hub().run_start(KEY, 1, "garden")["run"]
+    if when == "before the admission":
+        hub().act(KEY, "clear")
+    run = admit(hub(), run)
+    hub().act(KEY, "clear")
+    before = row()
+    hub(read=store(run, "failed")).run_report(run["id"], "failed")
+    assert hub().items()["items"] == [] and row() == before and before["cleared_at"] and before["read_at"]
+
+
+def test_an_old_run_never_touches_a_newer_repeat(env):
+    post()
+    run = hub().run_start(KEY, 1, "garden")["run"]
+    post()
+    run = admit(hub(), run)
+    assert not read()  # admitted after the repeat: the repeat stays unread
+    hub().act(KEY, "read")
+    hub(read=store(run, "failed")).run_report(run["id"], "failed")
+    assert read()      # and its failure does not undo what the owner read
+
+
+def test_a_repeat_posted_while_the_run_works_stays_unread(env):
+    post()
+    run = admit(hub(), hub().run_start(KEY, 1, "garden")["run"])
+    post()
+    assert not read()
+    hub(read=store(run)).run_report(run["id"], "completed")
+    assert not read()
+
+
+def test_a_retry_follows_the_same_rules(env):
+    post()
+    run = admit(hub(), hub().run_start(KEY, 1, "garden")["run"])
+    hub(read=store(run, "failed")).run_report(run["id"], "failed")
+    again = hub().run_start(KEY, 1, retry=True)["run"]
+    assert not read()
+    hub().run_report(again["id"], "failed", "Could not start.")
+    assert not read()
+    admit(hub(), hub().run_start(KEY, 1, retry=True)["run"], 2)
+    assert read()
+
+
+def test_a_mark_the_store_refused_is_made_on_the_next_look(env, monkeypatch):
+    post()
+    run = hub().run_start(KEY, 1, "garden")["run"]
+    with monkeypatch.context() as m:
+        def busy(*_):
+            raise sqlite3.OperationalError("database is locked")
+        m.setattr(core.Store, "mark_run", busy)
+        assert admit(hub(), run)["state"] == "running" and not read()
+    assert read()
+
+
+def test_runs_from_before_this_rule_do_not_change_their_notices(env):
+    post()
+    run = admit(hub(), hub().run_start(KEY, 1, "garden")["run"])
+    hub(read=store(run, "failed")).run_report(run["id"], "failed")
+    hub().act(KEY, "read")
+    with sqlite3.connect(env / "runs.db") as db:
+        db.execute("ALTER TABLE run DROP COLUMN marked")
+    assert read() and item(hub())["run"]["state"] == "failed"
+
+
+def test_open_in_new_chat_leaves_it_unread(env):
+    post()
+    assert hub().work_prompt(KEY, 1, "garden")["ok"] and not read()
 
 
 # ------------------------------------------------------------------ the prompt

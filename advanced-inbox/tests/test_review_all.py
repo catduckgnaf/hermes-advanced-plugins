@@ -467,7 +467,9 @@ def test_work_is_handed_to_desktop_once_in_the_items_own_profile(env):
     assert (run["profile"], run["handoff"], run["admission_id"]) == ("garden", True, "")
     got = hub.run_claim(run["id"])
     assert "Check the feed first." in got["plan"]["prompt"] and got["run"]["handoff"] is False
-    assert hub.run_claim(run["id"])["ok"] is False
+    assert hub.run_claim(run["id"])["ok"] is False and row()["read_at"] is None
+    hub.run_report(run["id"], "running", "Sent.", "s1", "adm1")
+    assert row()["read_at"] and row()["cleared_at"] is None  # read once it really started
     assert "work" not in [c["choice"] for c in listed()["items"][0]["choices"]]
 
 

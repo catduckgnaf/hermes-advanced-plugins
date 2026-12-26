@@ -226,6 +226,8 @@ press(mixed(), 'Review now'); await settle(); out.chatButton = [front, acts.leng
 globalThis.__query = ['garden', 'kitchen']
 const form = (over, active = 'home') => mount(__t.WorkForm, { ctx, item: item(over), active, close: () => { out.closed = (out.closed || 0) + 1 } })
 const picked = t => all(t, n => n.type === __t.Select)[0].props.value
+const hint = over => text(all(form(over)(), n => n.props?.className === 'acl-work-note'))
+out.formHint = [hint(), hint({ run: { state: 'running', active: true } })]
 out.pickOwn = picked(form()()); out.pickActive = picked(form({ profile: '' }, 'kitchen')()); out.pickGone = picked(form({ profile: 'removed' }, 'kitchen')())
 reset(); host.requestProfile = undefined; hang = false
 const cannot = form(); press(cannot(), 'Run in background'); await settle()
@@ -403,6 +405,7 @@ def test_every_uncleared_notice_offers_it(page):
     assert page["clearedButtons"] == [] and "Work on it" not in page["questionButtons"]
     assert (page["pickOwn"], page["pickActive"], page["pickGone"]) == ("garden", "kitchen", "kitchen")
     assert page["runDisabled"] == [False, True, True, False]
+    assert "marked read when the background run starts" in page["formHint"][0] and page["formHint"][1] == "Already working on this notice."
 
 
 def test_one_click_opens_a_chat_where_the_notice_came_from(page):
