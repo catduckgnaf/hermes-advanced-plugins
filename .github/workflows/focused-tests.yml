@@ -48,6 +48,8 @@ jobs:
             advanced-kanban/tests/test_kanban.py \
             advanced-kanban/tests/test_inbox_notices.py \
             advanced-kanban/tests/test_model_escalation.py \
+            advanced-kanban/tests/test_delegation_endings.py \
+            advanced-kanban/tests/test_verify_card_access.py \
             advanced-skill-review/tests \
             advanced-cron/tests \
             -p no:cacheprovider

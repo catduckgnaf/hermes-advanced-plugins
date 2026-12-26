@@ -223,3 +223,9 @@ def test_nothing_is_added_once_the_result_is_back(board):
     assert ak._fix_ending(response_text="The lights are off. **Done:** verified on both printers.", session_id="s1") is None
 
 
+def test_a_result_turn_that_dispatches_again_is_still_waiting(board):
+    """The result that came back belongs to an earlier batch; the one just dispatched is running."""
+    ak._on_turn_start(session_id="s1", user_message=RETURNED)
+    ak._on_tool_done(tool_name="delegate_task", result=DISPATCHED, session_id="s1")
+    out = ak._fix_ending(response_text="**Done:** the second half is underway.", session_id="s1")
+    assert out and "**Waiting:** 1 delegated task still running." in out
