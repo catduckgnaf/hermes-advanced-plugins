@@ -34,6 +34,10 @@ def skill_dir(home: Path, name: str) -> Optional[Path]:
         return None
     for depth in ("*", "*/*", "*/*/*"):
         for d in sorted(base.glob(depth)):
+            # Core discovers skills only from visible category directories. In
+            # particular, archived copies under .archive must never shadow live ones.
+            if any(part.startswith(".") for part in d.relative_to(base).parts):
+                continue
             if d.name == name and (d / "SKILL.md").is_file():
                 return d
     return None
