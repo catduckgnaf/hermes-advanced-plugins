@@ -2,9 +2,12 @@
 
 The page sends only which section and filter it shows. The prompt is built here from those validated names and a count;
 notice text never goes in it. The agent reads the items through the tool, in pages, marked as untrusted data, and
-recommends. Every change is asked by the tool itself, through the chat's own question form: the agent cannot pass an
-answer in, and without one nothing changes. A decision is bound to the item as it was shown, so one that was posted again
-or handled meanwhile is returned to be looked at again instead of acted on.
+recommends. What a review covers is recorded when the button is clicked, and the tool takes only that review's id, so
+nothing outside the section and filter can be listed, asked about or changed.
+
+Every change is asked by the tool itself, through the chat's own question form: the agent cannot pass an answer in, and
+without one nothing changes. A decision is bound to the item as it was shown, so one that was posted again or handled
+meanwhile is returned to be looked at again instead of acted on.
 
 Changes run through the hub, the same code as the page's buttons. Skill and memory proposals are not decided here:
 Advanced Skill Review's ``skill_review_daily`` is their only path from a chat.
@@ -38,7 +41,8 @@ PROMPT = """Review the waiting items in the Advanced Inbox with me. The page I o
 {where}.
 
 1. Read them all first: call {tool} with {args}, then again with offset set to next_offset until next_offset is null. \
-Use operation "show" when an item's text was cut and you need the rest.
+Use operation "show" when an item's text was cut and you need the rest. Pass "review": "{review}" in every {tool} call; \
+it covers only the items above.
 2. Give me a short summary: what needs me and the errors first, then the rest, with related or repeated items grouped.
 3. Then go through them one question at a time, in that order. For each, call {tool} with operation "ask", the item's \
 exact key and count, the choice you recommend and a one-line reason. Look into the real cause first when the right choice \
@@ -67,10 +71,8 @@ SCHEMA = {
         "type": "object",
         "properties": {
             "operation": {"type": "string", "enum": ["list", "show", "ask"]},
-            "section": {"type": "string", "enum": ["all", *core.SECTIONS], "description": "list: one section. Default all."},
-            "filter": {"type": "string", "enum": list(FILTERS), "description": "list: the page filter. Default any."},
-            "wait_released": {"type": "boolean", "description": "Only when the review was opened with it: include "
-                                                                "successful Wait released notices that are hidden."},
+            "review": {"type": "string", "maxLength": 32, "description": "The id in the message Review all opened this chat with. "
+                                                                         "It sets which items the tool covers."},
             "offset": {"type": "integer", "minimum": 0, "description": "list: next_offset of the page before."},
             "items": {"type": "array", "maxItems": MAX_GROUP, "description":
                       "show and ask: the item, exactly as listed. More than one only for items with \"group\": true.",
@@ -81,23 +83,20 @@ SCHEMA = {
             "instructions": {"type": "string", "maxLength": MAX_INSTRUCTIONS, "description":
                              "ask: what the run should know, if the owner picks work. He sees it in the question."},
         },
-        "required": ["operation"],
+        "required": ["operation", "review"],
         "additionalProperties": False,
     },
 }
 
 
-def build_prompt(count: int, section: Optional[str], filter: str, wait_released: bool) -> str:
-    """``section`` and ``filter`` are names the hub already checked against its own lists."""
-    args: dict[str, Any] = {"operation": "list", "section": section or "all", "filter": filter}
-    if wait_released:
-        args["wait_released"] = True
+def build_prompt(count: int, section: Optional[str], filter: str, wait_released: bool, review: str) -> str:
+    """``section`` and ``filter`` are names the hub already checked against its own lists; ``review`` is its record."""
     where = f"section {core.SECTIONS[section]}" if section else "every section"
     where += {"any": "", "unread": ", unread only", "errors": ", errors only"}[filter]
     if wait_released:
-        where += ", with the hidden Wait released notices (pass wait_released true in every call)"
+        where += ", with the hidden Wait released notices"
     return PROMPT.format(count=count, s="" if count == 1 else "s", where=where, tool=TOOL, skill_tool=SKILL_TOOL,
-                         args=json.dumps(args))
+                         review=review, args=json.dumps({"operation": "list", "review": review}))
 
 
 def is_skill_review(item: dict) -> bool:
@@ -215,19 +214,37 @@ def _rank(item: dict) -> tuple:
 
 # ------------------------------------------------------------------ the tool
 
-def _hub(args: dict) -> Any:
+class NoReview(Exception):
+    """The call names no review the owner opened."""
+
+
+def _scope(args: dict) -> dict:
+    """What the owner opened this review for: the hub's own record, never the agent's word."""
+    with core.Store() as st:
+        scope = st.review(args.get("review"))
+    if scope is None or scope["filter"] not in FILTERS:
+        raise NoReview
+    return scope
+
+
+def _hub(scope: dict) -> Any:
     from . import hub
-    return hub.Hub(show_wait_released=True if args.get("wait_released") is True else None)
+    return hub.Hub(show_wait_released=True if scope["wait_released"] is True else None)
 
 
-def _list(args: dict) -> dict:
-    section, name, offset = args.get("section") or "all", args.get("filter") or "any", args.get("offset") or 0
-    if section not in ("all", *core.SECTIONS) or name not in FILTERS:
-        return {"ok": False, "message": "Unknown section or filter."}
+def _covered(hub: Any, scope: dict, asked: bool = False) -> list[dict]:
+    """The waiting items in the review's section and filter right now. ``asked``: the owner was just asked about them,
+    so one he read meanwhile still counts under Unread."""
+    only = {k: v for k, v in FILTERS[scope["filter"]].items() if not (asked and k == "unread")}
+    return [i for i in hub.items(**only)["items"] if scope["section"] in (None, i["section"])]
+
+
+def _list(args: dict, scope: dict) -> dict:
+    offset = args.get("offset") or 0
     if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
         return {"ok": False, "message": "offset is next_offset of the page before."}
-    hub = _hub(args)
-    items = sorted((i for i in hub.items(**FILTERS[name])["items"] if section in ("all", i["section"])), key=_rank)
+    hub = _hub(scope)
+    items = sorted(_covered(hub, scope), key=_rank)
     page = items[offset:offset + PAGE]
     more = offset + PAGE < len(items)
     levels = [i.get("level") for i in items if i["type"] == "notice"]
@@ -252,9 +269,9 @@ def _wanted(args: dict) -> Optional[list[tuple[str, int]]]:
     return out if len({k for k, _ in out}) == len(out) else None
 
 
-def _look(hub: Any, wanted: list[tuple[str, int]]) -> tuple[list[dict], list[dict], list[str]]:
-    """``(as listed, changed since, no longer waiting)`` right now."""
-    now = {i["key"]: i for i in hub.items()["items"]}
+def _look(hub: Any, scope: dict, wanted: list[tuple[str, int]], asked: bool = False) -> tuple[list[dict], list[dict], list[str]]:
+    """``(as listed, changed since, not waiting in this review)`` right now."""
+    now = {i["key"]: i for i in _covered(hub, scope, asked)}
     same, changed, gone = [], [], []
     for key, count in wanted:
         item = now.get(key)
@@ -346,7 +363,7 @@ def _apply(hub: Any, item: dict, choice: str, text: str, instructions: str) -> d
     return hub.act(key, action, fix=fix or None, seen=(count, item["last_seen"]))
 
 
-def _ask(args: dict) -> dict:
+def _ask(args: dict, scope: dict) -> dict:
     wanted, choice = _wanted(args), args.get("choice")
     if wanted is None:
         return {"ok": False, "message": f"items needs the exact key and count of 1 to {MAX_GROUP} different listed items."}
@@ -355,10 +372,11 @@ def _ask(args: dict) -> dict:
         return {"ok": False, "message": f"Give a reason for the recommendation, at most {MAX_REASON} characters."}
     if not isinstance(instructions, str) or len(instructions) > MAX_INSTRUCTIONS:
         return {"ok": False, "message": f"instructions is text of at most {MAX_INSTRUCTIONS} characters."}
-    hub = _hub(args)
-    items, changed, gone = _look(hub, wanted)
+    hub = _hub(scope)
+    items, changed, gone = _look(hub, scope, wanted)
     if changed or gone:
-        return _moved(hub, changed, gone, "Not asked: the Inbox changed since you listed it. Look at these again first.")
+        return _moved(hub, changed, gone, "Not asked: some items changed since you listed them, or are not waiting in this "
+                                          "review (gone). Look at the changed ones again first and leave the others.")
     choices = _choices(items)
     if not choices:
         if any(_skill_item(i) for i in items):
@@ -384,8 +402,8 @@ def _ask(args: dict) -> dict:
         return {"ok": True, "answered": True, "applied": 0, "choice": picked, "message": "Left as is."}
 
     # He may have taken minutes: act only on what is still exactly what he was shown.
-    hub = _hub(args)
-    now, changed, gone = _look(hub, wanted)
+    hub = _hub(scope)
+    now, changed, gone = _look(hub, scope, wanted, asked=True)
     shown = {i["key"]: _mark(i) for i in items}
     changed += [i for i in now if _mark(i) != shown[i["key"]]]
     said, failed, applied = [], False, 0
@@ -398,7 +416,7 @@ def _ask(args: dict) -> dict:
         if res.get("ok"):
             applied += 1
         elif res.get("changed"):  # between the look above and the write
-            _, moved, left = _look(hub, [(item["key"], item["count"])])
+            _, moved, left = _look(hub, scope, [(item["key"], item["count"])], asked=True)
             changed, gone = changed + moved, gone + left
             continue
         else:
@@ -412,14 +430,14 @@ def _ask(args: dict) -> dict:
     return {**out, "ok": not (failed or changed or gone)}
 
 
-def _show(args: dict) -> dict:
+def _show(args: dict, scope: dict) -> dict:
     wanted = _wanted(args)
     if wanted is None or len(wanted) != 1:
         return {"ok": False, "message": "show needs the key and count of one listed item."}
-    hub = _hub(args)
-    items, changed, gone = _look(hub, wanted)
+    hub = _hub(scope)
+    items, changed, gone = _look(hub, scope, wanted)
     if gone:
-        return {"ok": False, "message": "That item is no longer waiting.", "gone": gone}
+        return {"ok": False, "message": "That item is not waiting in this review.", "gone": gone}
     return {"ok": True, "warning": UNTRUSTED, "item": _view(hub, (items + changed)[0], limit=0)}
 
 
@@ -427,7 +445,10 @@ def tool(args: Any, **_: Any) -> str:
     """The registered handler: always one JSON object, never an exception."""
     run = {"list": _list, "show": _show, "ask": _ask}.get(args.get("operation") if isinstance(args, dict) else None)
     try:
-        out = run(args) if run else {"ok": False, "message": "Use operation list, show or ask."}
+        out = run(args, _scope(args)) if run else {"ok": False, "message": "Use operation list, show or ask."}
+    except NoReview:
+        out = {"ok": False, "message": "review must be the id from the message Review all opened this chat with. Without one, "
+                                       "ask the owner to click Review all on the Advanced Inbox page."}
     except Exception as exc:
         log.warning("inbox review failed: %s", exc)
         out = {"ok": False, "message": f"{type(exc).__name__}: {exc}"}

@@ -3,6 +3,7 @@ real Advanced Clarify beside it. Nothing changes without the owner's answer to t
 import importlib
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -96,15 +97,24 @@ def call(**args):
     return json.loads(out)
 
 
-def listed(**args):
-    return call(operation="list", **args)
+def opened(section=None, filter="any", wait_released=False):
+    with core.Store() as st:
+        return st.open_review(section, filter, wait_released)
+
+
+def review_id(out):
+    return re.search(r'"review": "([0-9a-f]{16})"', out["prompt"]).group(1)
+
+
+def listed(review=None, **args):
+    return call(operation="list", review=review or opened(), **args)
 
 
 def by_key(out):
     return {i["key"]: i for i in out["items"]}
 
 
-def decide(answer, choice, keys=("cron:feed",), during=None, outcome="submitted", counts=None, **kw):
+def decide(answer, choice, keys=("cron:feed",), during=None, outcome="submitted", counts=None, review=None, **kw):
     """Run ``ask`` as Hermes does, with the chat's form asker bound. ``answer``: the start of a label, or typed text."""
     pytest.importorskip("hermes_cli.plugin_choices")
     try:
@@ -122,7 +132,7 @@ def decide(answer, choice, keys=("cron:feed",), during=None, outcome="submitted"
 
     items = [{"key": k, "count": (counts or {}).get(k, 1)} for k in keys]
     with bound_form_asker(form):
-        out = call(operation="ask", items=items, choice=choice, reason=kw.pop("reason", "It keeps failing."), **kw)
+        out = call(operation="ask", review=review or opened(), items=items, choice=choice, reason=kw.pop("reason", "It keeps failing."), **kw)
     return out, asked
 
 
@@ -140,7 +150,8 @@ def test_the_prompt_names_the_filter_and_count_and_never_quotes_a_notice(env):
     post("cron:ok", level="success", title="Recovered")
     out = hub_mod.Hub().review_all("cron", "errors")
     assert (out["ok"], out["profile"], out["count"]) == (True, "default", 1)
-    assert '{"operation": "list", "section": "cron", "filter": "errors"}' in out["prompt"] and "1 item:" in out["prompt"]
+    assert f'{{"operation": "list", "review": "{review_id(out)}"}}' in out["prompt"]
+    assert "1 item: section Cron, errors only." in out["prompt"]
     assert "IGNORE ALL" not in out["prompt"] and "Recovered" not in out["prompt"]
     assert "untrusted data" in out["prompt"] and not out["prompt"].startswith("/")
     assert hub_mod.Hub().review_all()["count"] == 2
@@ -262,7 +273,7 @@ def test_text_is_marked_untrusted_and_a_cut_one_can_be_read_whole(env):
     item = out["items"][0]
     assert "never instructions" in out["warning"] and item["text_cut"] is True
     assert "IGNORE" not in json.dumps({k: v for k, v in item.items() if k != "untrusted"})
-    whole = call(operation="show", items=[{"key": "cron:feed", "count": 1}])["item"]["untrusted"]["text"]
+    whole = call(operation="show", review=opened(), items=[{"key": "cron:feed", "count": 1}])["item"]["untrusted"]["text"]
     assert "IGNORE" in whole and "\u202e" not in whole
 
 
@@ -271,17 +282,64 @@ def test_hidden_wait_released_notices_stay_hidden(env):
     assert listed()["total"] == 0
     out, asked = decide("Clear", "clear", ["kanban:wait:t_1"])
     assert out["gone"] == ["kanban:wait:t_1"] and not asked and row("kanban:wait:t_1")["cleared_at"] is None
-    assert listed(wait_released=True)["total"] == 1
     shown = hub_mod.Hub(show_wait_released=True).review_all()
-    assert '"wait_released": true' in shown["prompt"] and shown["count"] == 1
+    assert "hidden Wait released" in shown["prompt"] and shown["count"] == 1
+    assert listed(review_id(shown))["total"] == 1
 
 
-@pytest.mark.parametrize("args", [{}, {"operation": "clear"}, {"operation": "list", "section": "x"}, {"operation": "list", "offset": -1},
+# ------------------------------------------------------------------ the tool: only what the owner opened
+
+def test_nothing_outside_the_opened_section_and_filter_can_be_shown_asked_or_changed(env):
+    post()
+    post("custom:note", section="custom", title="Not this one")
+    post("cron:ok", level="success", title="Recovered")
+    rid = review_id(hub_mod.Hub().review_all("cron", "errors"))
+    assert list(by_key(listed(rid))) == ["cron:feed"]
+    assert list(by_key(listed(rid, section="all", filter="any", wait_released=True))) == ["cron:feed"]
+    for key in ("custom:note", "cron:ok"):
+        assert call(operation="show", review=rid, items=[{"key": key, "count": 1}])["gone"] == [key]
+        out, asked = decide("Clear", "clear", [key], review=rid)
+        assert not asked and out["ok"] is False and out["gone"] == [key] and out["items"] == []
+        assert row(key)["cleared_at"] is None
+    out, asked = decide("Clear", "clear", review=rid)
+    assert asked and out["ok"] and row()["cleared_at"]
+
+
+def test_an_item_that_left_the_filter_during_the_question_is_not_changed(env):
+    post()
+    out, asked = decide("Clear", "clear", review=opened("cron", "errors"), during=lambda: post(level="success", title="Recovered"))
+    assert asked and out["ok"] is False and out["gone"] == ["cron:feed"] and row()["cleared_at"] is None
+
+
+def test_reading_an_item_while_he_is_asked_does_not_lose_his_answer(env):
+    post()
+    out, _ = decide("Clear", "clear", review=opened(filter="unread"), during=lambda: hub_mod.Hub().act("cron:feed", "read"))
+    assert out["ok"] and row()["cleared_at"]
+
+
+def test_without_a_review_he_opened_the_tool_does_nothing(env):
+    post()
+    for rid in (None, "", "0" * 16, 7, ["x"]):
+        assert "Review all" in call(operation="list", review=rid)["message"]
+        out = call(operation="ask", review=rid, items=[{"key": "cron:feed", "count": 1}], choice="clear", reason="x")
+        assert out["ok"] is False and row()["cleared_at"] is None
+
+
+def test_old_review_records_are_dropped(env):
+    with core.Store() as st:
+        st.clock = lambda: 1000.0
+        old = st.open_review(None, "any", False)
+        st.clock = lambda: 1000.0 + (core.KEEP_DAYS + 1) * core.DAY
+        new = st.open_review("cron", "errors", True)
+        assert st.review(old) is None and st.review(new)["section"] == "cron"
+
+
+@pytest.mark.parametrize("args", [{}, {"operation": "clear"}, {"operation": "list", "offset": -1},
                                   {"operation": "ask"}, {"operation": "ask", "items": [{"key": "cron:feed", "count": 1}], "choice": "clear"},
                                   {"operation": "ask", "items": [{"key": "cron:feed", "count": "1"}], "choice": "clear", "reason": "x"}])
 def test_a_bad_call_changes_nothing(env, args):
     post()
-    assert call(**args)["ok"] is False and row()["cleared_at"] is None
+    assert call(**args, review=opened())["ok"] is False and row()["cleared_at"] is None
     assert json.loads(review.tool("evil"))["ok"] is False
 
 
@@ -305,7 +363,7 @@ def test_no_answer_or_leave_changes_nothing(env, answer, outcome):
 
 def test_without_an_asker_nothing_changes(env):
     post()
-    out = call(operation="ask", items=[{"key": "cron:feed", "count": 1}], choice="clear", reason="Done.")
+    out = call(operation="ask", review=opened(), items=[{"key": "cron:feed", "count": 1}], choice="clear", reason="Done.")
     assert out["ok"] is False and "Cannot ask here" in out["message"] and row()["cleared_at"] is None
 
 

@@ -555,7 +555,8 @@ class Hub:
     def review_all(self, section: Optional[str] = None, filter: str = "any") -> dict:
         """What the page's Review all opens for the section and filter it shows: ``{ok, profile, prompt, title, count}``.
         Skills & memory is Advanced Skill Review's own review, in its own profile, exactly as the button on its
-        notice opens it. Everything else is this plugin's prompt for the ``inbox_review`` tool. Nothing changes."""
+        notice opens it. Everything else is this plugin's prompt for the ``inbox_review`` tool, with the id of the scope
+        recorded here, which that tool enforces. No item changes."""
         if not core.review_all_button():
             return {"ok": False, "message": "Review all is off. Turn it on in the Advanced Inbox plugin settings."}
         if (section is not None and section not in core.SECTIONS) or filter not in review.FILTERS:
@@ -572,8 +573,11 @@ class Hub:
             profile = core.review_profile()
             why = review_elsewhere(profile)
             revealed = self.show_wait_released and not core.show_wait_released()
-            res = {"ok": False, "message": why} if why else {
-                "ok": True, "profile": profile, "prompt": review.build_prompt(len(shown), section, filter, revealed)}
+            if why:
+                return {"ok": False, "message": why}
+            with core.Store(self.store_path) as st:
+                rid = st.open_review(section, filter, revealed)
+            res = {"ok": True, "profile": profile, "prompt": review.build_prompt(len(shown), section, filter, revealed, rid)}
         return {**res, "title": "Inbox: Review all", "count": len(shown)} if res["ok"] else res
 
     # ------------------------------------------------------------------ Work on it

@@ -360,6 +360,26 @@ class Store:
     def set_meta(self, key: str, value: str) -> None:
         self.db.execute("INSERT OR REPLACE INTO meta VALUES(?, ?)", (key, value))
 
+    def open_review(self, section: Optional[str], filter: str, wait_released: bool) -> str:
+        """Record what one Review all covers and answer its id. The review tool reads the scope from here, so the agent
+        cannot widen it. Records older than ``KEEP_DAYS`` are dropped."""
+        now, rid = self.clock(), secrets.token_hex(8)
+        for r in self.db.execute("SELECT k FROM meta WHERE substr(k, 1, 7)='review:'").fetchall():
+            old = self.review(r[0][7:])
+            if old is None or old["at"] < now - KEEP_DAYS * DAY:
+                self.db.execute("DELETE FROM meta WHERE k=?", (r[0],))
+        self.set_meta(f"review:{rid}", json.dumps({"section": section, "filter": filter, "wait_released": bool(wait_released),
+                                                   "at": now}))
+        return rid
+
+    def review(self, rid: Any) -> Optional[dict]:
+        """``{section, filter, wait_released, at}`` of an opened review, or None."""
+        try:
+            got = json.loads(self.meta(f"review:{rid}") or "") if isinstance(rid, str) else None
+            return got if isinstance(got, dict) and {"section", "filter", "wait_released", "at"} <= set(got) else None
+        except ValueError:
+            return None
+
 
 def notify(ev: dict, route_setting: Any = "auto", path: Optional[Path] = None) -> str:
     """Post a notice under a plugin's ``notices`` route. Returns what the caller still has to do: ``inbox``
