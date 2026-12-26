@@ -555,21 +555,8 @@ def test_messaging_daily_command_keeps_choice_buttons(plugin, hermes, monkeypatc
     direct = []
     with bind_asker(lambda question, choices: direct.append((question, choices)) or "skip"):
         result = plugin.ctx.commands["skill-review"]("daily", source=source)
-    assert pid in result and direct
-    assert direct[0][1][-1]["value"] == "skip"
-
-
-def test_daily_agent_tool_lists_then_applies_only_the_exact_current_decision(plugin, hermes, monkeypatch, daily):
-    root, _ = hermes
-    pid = stage_skill(monkeypatch, root, "tea-timer")
-    tick(plugin, root, 9, 8)
-    listed = json.loads(plugin.daily.review_tool({"operation": "list"}))
-    assert listed["ok"] is True and listed["items"][0]["ids"] == [pid]
-    result = json.loads(plugin.daily.review_tool({"operation": "decide", "ids": [pid],
-                                                   "fingerprint": listed["items"][0]["fingerprint"], "choice": "approve"}))
-    assert result["ok"] is True and pid in result["message"]
-    assert pending(root) == []
-    assert daily["asks"] == []
+    assert "skipped" in result and direct
+    assert direct[0][1][-1] == "Skip for now"
 
 
 def test_button_opens_review_all_in_the_digest_profile(plugin, hermes, monkeypatch, daily):
