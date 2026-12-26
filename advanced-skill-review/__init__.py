@@ -448,6 +448,44 @@ def _changed(root: Path, group: consolidate.Group) -> str:
     return ""
 
 
+def _owners(recs: list[dict]) -> list[str]:
+    """The profiles whose skills or memory these proposals change."""
+    return list(dict.fromkeys(str(op.get("target_profile") or rec["_profile"])
+                              for rec in recs for op in consolidate._ops(rec) or [{}]))
+
+
+def _applies(root: Path, recs: list[dict], shared: bool = True) -> str:
+    """The line every question carries: the profiles whose skills or memory these proposals change, and with
+    ``shared`` the ones a published skill change reaches afterwards."""
+    owners, later = _owners(recs), set()
+    for rec in recs:
+        if shared and publish.enabled(root, _publish_cfg()):
+            later.update(publish.shared_with(root, rec["_profile"], publish.skill_names(rec)))
+    line = f"Applies to profile{'' if len(owners) == 1 else 's'}: {', '.join(owners)}."
+    also = sorted(later - set(owners))
+    return line + (f" Once published, also: {', '.join(also)}." if also else "")
+
+
+def _elsewhere(root: Path, home: Optional[str]) -> dict:
+    return {"home": Path(home)} if home and Path(home) != asker._home(root) else {}
+
+
+def _clear(root: Path, key: str, home: Optional[str] = None) -> None:
+    """Withdraw a question from the profile home that asked it. Never raises."""
+    try:
+        asker.clear(root, key, **_elsewhere(root, home))
+    except Exception as exc:
+        log.warning("could not clear %s: %s", key, exc)
+
+
+def _read(root: Path, key: str, home: Optional[str] = None) -> None:
+    """Mark a notice read in the profile home that posted it. Never raises."""
+    try:
+        asker.read(root, [key], **_elsewhere(root, home))
+    except Exception as exc:
+        log.warning("could not mark %s read: %s", key, exc)
+
+
 def _outdated_note(exp: Optional[dict], group: consolidate.Group) -> str:
     review = store.recorded_review(exp)
     if review and (review.get("group") or "") != group.hash:
@@ -700,7 +738,7 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
         for key, ent in list(entries.items()):
             pid = key.split(":", 1)[1]
             if not ent.get("resolved") and not store.pending_path(Path(ent.get("home", root)), pid).exists():
-                _close(ent, "Proposal no longer pending (approved or rejected).", now)
+                _close(ent, key, "Proposal no longer pending (approved or rejected).", now)
                 if publish.enabled(root, _publish_cfg()):  # a reject leaves the copy unchanged: nothing goes out
                     publish.queue(state, root, {"_profile": key.split(":", 1)[0], "id": pid,
                                                 "summary": ent.get("summary")}, "resolved outside /skill-review",
@@ -879,13 +917,18 @@ def _apply_answer(root: Path, rec: dict, picked: str, options: dict) -> None:
         _request_revision(root, rec, picked.split(":", 1)[-1].strip())
 
 
-def _close(ent: dict, result: str, now: float, *, close_review: bool = True) -> None:
+def _settle_failure(ent: dict, key: str) -> None:
+    """The failed approval of proposal *key* is settled: its own Inbox notice, if it had one, is read."""
+    fail = ent.get("apply_failure")
+    if ent.get("failed_notice") or (fail and not fail.get("held")):
+        _read(store.root_home(), FAILED_PREFIX + key, ent.pop("failed_notice", None))
+
+
+def _close(ent: dict, key: str, result: str, now: float, *, close_review: bool = True) -> None:
     ent["resolved"] = int(now)
     if ent.get("inbox_key") and not ent.get("inbox_done"):  # decided another way: the Inbox question goes
-        try:
-            asker.clear(store.root_home(), ent["inbox_key"])
-        except Exception as exc:
-            log.warning("could not clear %s: %s", ent["inbox_key"], exc)
+        _clear(store.root_home(), ent["inbox_key"], ent.get("inbox_home"))
+    _settle_failure(ent, key)
     if ent.get("ask_key"):  # take the buttons off a pre-1.5.2 Telegram question
         try:
             asker.clear(store.root_home(), ent["ask_key"])
@@ -966,14 +1009,14 @@ def inbox_pass(root: Optional[Path] = None, now: Optional[float] = None) -> None
 def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
     on = not once_a_day and _inbox_on(root)
     profile, everyone = _caller_profile(), bool(_setting("all_profiles"))
-    asks, reads, clears = [], [], []
+    asks, reads, clears, here = [], [], [], str(asker._home(root))
     with store.locked_state(root, wait=False) as state:
         entries, recs = state["proposals"], _proposals(root)
         for rec in recs:
             ent = entries.get(rec["_key"]) or {}
-            if ent.get("revision") and ent.get("inbox_key") and not ent.get("inbox_done") \
-                    and _with_author(state, rec["_key"], now):
-                clears.append(ent.pop("inbox_key"))
+            if ent.get("inbox_key") and not ent.get("inbox_done") and _with_author(state, rec["_key"], now):
+                clears.append((ent.pop("inbox_key"), ent.get("inbox_home")))  # decided or sent back another way
+                ent.pop("inbox_withdrawn", None)
         ready, waiting = _decisions(root, state, recs, now)
         for group, held in [(g, False) for g in ready] + [(g, True) for g in waiting]:
             rec = group.leader
@@ -982,7 +1025,7 @@ def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
             for member in group.members:  # a question about different content is withdrawn, answered or not
                 other = entries.get(member["_key"]) or {}
                 if other.get("inbox_key") and (member is not rec or other["inbox_key"] != want):
-                    clears.append(other.pop("inbox_key"))
+                    clears.append((other.pop("inbox_key"), other.get("inbox_home")))
                     other.pop("inbox_done", None)
                     other.pop("inbox_withdrawn", None)
             ent = entries.get(rec["_key"])
@@ -995,7 +1038,7 @@ def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
                 if not ent.get("inbox_done"):
                     reads.append(("skill", group, ent["inbox_key"]))
             elif on and not held:
-                ent["inbox_key"] = want
+                ent.update(inbox_key=want, inbox_home=here)
                 asks.append(("skill", group, want))
         mem, live = state.setdefault("memory", {}), set()
         pending = memory.pending(root, profile=profile, all_profiles=everyone)
@@ -1007,7 +1050,7 @@ def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
                 other = mem.get(member["_key"])
                 if other and (member is not rec or other["inbox_key"] != want):
                     if other["inbox_key"] != want:
-                        clears.append(other["inbox_key"])
+                        clears.append((other["inbox_key"], other.get("inbox_home")))
                     del mem[member["_key"]]
             ent = mem.get(rec["_key"])
             if ent and ent.get("inbox_withdrawn") and on:
@@ -1016,28 +1059,30 @@ def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
             if ent and not ent.get("done"):
                 reads.append(("memory", group, want))
             elif ent is None and on:
-                mem[rec["_key"]] = {"inbox_key": want, "asked": int(now), "home": rec["_home"]}
+                mem[rec["_key"]] = {"inbox_key": want, "asked": int(now), "home": rec["_home"],
+                                    "inbox_home": here}
                 asks.append(("memory", group, want))
         for key in [k for k in mem if k not in live]:  # decided elsewhere (/memory) or applied
+            if not everyone and key.split(":", 1)[0] != profile:
+                continue  # not read here, so not known to be gone
             if not mem[key].get("done"):
-                clears.append(mem[key]["inbox_key"])
+                clears.append((mem[key]["inbox_key"], mem[key].get("inbox_home")))
             del mem[key]
-    for key in clears:  # withdraw first: a replaced question must not linger beside the new one
-        try:
-            asker.clear(root, key)
-        except Exception as exc:
-            log.warning("could not clear %s: %s", key, exc)
+    for key, home in clears:  # withdraw first: a replaced question must not linger beside the new one
+        _clear(root, key, home)
     for kind, group, key in asks:
-        rec = group.leader
+        rec, applies = group.leader, _applies(root, group.members)
+        room = CLARIFY_TEXT - len(applies) - 1
         if kind == "skill":
             title = f"Skill: {store.skill_names(rec)} ({rec['_profile']})"
-            text = _describe_group(root, group, limit=CLARIFY_TEXT)
+            text = _describe_group(root, group, limit=room)
         else:
-            title, text = memory.describe_group(group)
+            title, text = memory.describe_group(group, room)
+        text = f"{applies}\n{text}"[:CLARIFY_TEXT]
         if group.conflict:
             title = f"Needs resolution: {title}"[:120]
         ok, out = asker.ask(root, key, title=title, text=text, options=_options(group, kind == "skill"),
-                            inbox_only=True, profile=rec["_profile"])
+                            inbox_only=True, profile=rec["_profile"], profiles=_owners(group.members))
         if not ok:
             log.warning("inbox ask %s failed: %s", key, out[:200])
     for kind, group, key in reads:
@@ -1236,6 +1281,8 @@ def _approve_failed(root: Path, rec: dict, out: str, direct: bool = False) -> No
         ent = state["proposals"].setdefault(rec["_key"], {"first_seen": int(time.time()), "home": rec["_home"]})
         ent["apply_failure"] = {"reason": out[:1000], "at": int(time.time()), "content_hash": store.content_hash(rec),
                                 **({"held": True} if held else {})}
+        if not held:
+            ent["failed_notice"] = str(asker._home(root))  # where the notice below is posted
         if ent.get("retrying"):
             ent["apply_failure"]["item"] = ent["retrying"]
             state.setdefault("daily", {})["dirty"] = True
@@ -1248,9 +1295,12 @@ def _approve_failed(root: Path, rec: dict, out: str, direct: bool = False) -> No
                      {"id": "reject", "label": "Reject proposal", "args": fix_args}])
 
 
+FAILED_PREFIX = "skill-review:failed:"
+
+
 def _failed_key(rec: dict) -> str:
     """The one Inbox notice per failed approval; a retry's outcome is posted under the same key."""
-    return f"skill-review:failed:{rec['_profile']}:{rec['id']}"
+    return f"{FAILED_PREFIX}{rec['_profile']}:{rec['id']}"
 
 
 def _record_decision(state: dict, rec: dict, action: str, by: str, now: float) -> None:
@@ -1295,6 +1345,8 @@ def _approve_in_background(root: Path, rec: dict, *, validate: Optional[Callable
                 elif retried:  # the failure notice in the Inbox resolves under its own key
                     _notice(root, f"Approved on retry: {store.skill_names(rec)} ({rec['_profile']}, {rec['id']}).",
                             level="success", key=_failed_key(rec), direct=direct)
+                    if direct:
+                        _read(root, _failed_key(rec))
             except Exception as exc:
                 log.warning("could not record failed approve of %s: %s", rec["_key"], exc)
             finally:
@@ -1336,7 +1388,7 @@ def _decide(root: Path, rec: dict, action: str, result_note: str = "", *, close_
             ent = state["proposals"][rec["_key"]]
             ent.pop("deciding", None)
             how = "via /skill-review" if by == "owner" else "automatically"
-            _close(ent, f"{PAST[action].capitalize()} {how}. {result_note}".strip(), time.time(),
+            _close(ent, rec["_key"], f"{PAST[action].capitalize()} {how}. {result_note}".strip(), time.time(),
                    close_review=close_review)
             if action == "approve" and publish.enabled(root, _publish_cfg()):
                 queued = publish.queue(state, root, rec, "approved with /skill-review")
@@ -1347,6 +1399,8 @@ def _decide(root: Path, rec: dict, action: str, result_note: str = "", *, close_
 
 
 SEND_BACK = "Send back to improve"
+HOW_TO_COMMENT = ("Text typed instead of a choice cannot be read here; send a skill back with "
+                  "/skill-review revise <id> <what to change>.")
 SEND_BACK_BRIEF = "Bring it up to date with the live skill and improve it, or retire it."
 
 
@@ -1356,7 +1410,9 @@ def _request_revision(root: Path, rec: dict, option: str, stale: bool = False) -
     ``revise: <text>`` and command-supplied text are explicit owner overrides.
     """
     pid = rec["id"]
-    group = None if stale else _group_of(root, rec)
+    with store.locked_state(root) as state:
+        failed = bool((state["proposals"].get(rec["_key"]) or {}).get("apply_failure"))
+    group = None if stale or failed else _group_of(root, rec)  # a failed approval is a decision of its own
     members = group.members if group else [rec]
     explanation = store.load_explanation(root, rec["_key"])
     desc = _describe_group(root, group) if group and group.combined else store.describe(rec, explanation)
@@ -1395,18 +1451,27 @@ def _request_revision(root: Path, rec: dict, option: str, stale: bool = False) -
                 f"\n\n{desc}\n\nStage a revised proposal that addresses the review points above, then call "
                 f"skill_proposal_explain for the new id with supersedes={pid} and identify the review points "
                 f"addressed. The original is then rejected automatically. Do not stage anything else for it.")
+        if owner_override:
+            body += (f"\n\nThe owner's own words come first. If they give this to another profile, stage nothing here: "
+                     f"create a card for that profile with his words and this proposal, and say so in one line. "
+                     f"{pid} then stays pending for the owner to reject.")
         title = f"Revise skill proposal: {store.skill_names(rec)}"
         if len(members) > 1:
             body += (f"\n\nStage ONE proposal that reconciles all of {', '.join(r['id'] for r in members)}; "
                      f"superseding {pid} rejects the others too.")
     card = actions.revision_card(rec["_key"], rec["_profile"], title, body, board=_setting("board") or "default",
-                                 hold=_batch_hold(), budget=max(0, _int("max_batches_per_day")))
+                                 hold=_batch_hold(), budget=max(0, _int("max_batches_per_day")),
+                                 comment=f"Owner override (revise:): {owner_override}" if owner_override else "")
     now = int(time.time())
     with store.locked_state(root) as state:
         for member in members:
             ent = state["proposals"].setdefault(member["_key"], {"first_seen": now, "home": member["_home"]})
             ent["revision"] = {"option": owner_pick, "owner_override": owner_override, "card": card,
                                "stale": stale, "at": now, "members": [r["id"] for r in members]}
+            if failed:  # the approval that failed is withdrawn
+                _settle_failure(ent, member["_key"])
+                for name in ("apply_failure", "decision", "retrying"):
+                    ent.pop(name, None)
             if not stale:  # the owner's call: the same content restaged unchanged is closed, not asked again
                 phash = ent.setdefault("payload_hash", store.payload_hash(member))
                 state.setdefault("decided", {})[phash] = {"action": "revise", "key": member["_key"], "at": now}
@@ -1460,11 +1525,12 @@ def _group_choices(group: consolidate.Group) -> list[dict]:
 
 def _question(root: Path, group: consolidate.Group, fresh: dict) -> tuple[str, list[dict]]:
     """The choice card for one skill decision: what to show and the choices, Skip last."""
-    rec = group.leader
+    rec, applies = group.leader, _applies(root, group.members)
     if group.combined:
-        return _describe_group(root, group, _reviewer(), fresh), _group_choices(group)
+        return f"{applies}\n{_describe_group(root, group, _reviewer(), fresh)}", _group_choices(group)
     exp = store.load_explanation(root, rec["_key"])
-    return store.card(rec, exp, _reviewer(), fresh.get(rec["_key"])) + _outdated_note(exp, group), _group_choices(group)
+    text = store.card(rec, exp, _reviewer(), fresh.get(rec["_key"])) + _outdated_note(exp, group)
+    return f"{applies}\n{text}", _group_choices(group)
 
 
 def _is_local(source: Any) -> bool:
@@ -1509,7 +1575,8 @@ def _bulk(root: Path, action: str, args: list[str], source: Any) -> str:
             from hermes_cli.plugin_choices import asker_bound
             if not asker_bound():
                 return f"Confirmation unavailable for {len(recs)} proposals; use an interactive session."
-            pick = _ctx.ask_choice(f"{action.capitalize()} all {len(recs)} pending skill proposals?",
+            pick = _ctx.ask_choice(f"{action.capitalize()} all {len(recs)} pending skill proposals?\n"
+                                   + _applies(root, recs, shared=action == "approve"),
                                    [{"value": "yes", "label": "Yes"}, {"value": "no", "label": "No"}])
         except Exception:
             return "Confirmation unavailable; nothing changed."
@@ -1621,7 +1688,7 @@ def _command(raw_args: str = "", source: Any = None, **_: Any) -> str:
         question, choices = _question(root, group, fresh)
         pick = _ctx.ask_choice(f"Proposal {n} of {len(ready)}\n\n{question}", choices)
         if pick is None:
-            report.append("No answer; stopped. The rest stay pending.")
+            report.append(f"No answer; stopped. The rest stay pending. {HOW_TO_COMMENT}")
             break
         if pick == "skip":
             report.append(f"{', '.join(group.ids)}: skipped.")

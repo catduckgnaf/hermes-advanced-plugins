@@ -92,6 +92,14 @@ def copy_keys(root: Path, profile: str, names: list[str]) -> list[str]:
                   and k.split("|", 1)[1].rsplit("/", 1)[-1] in want)
 
 
+def shared_with(root: Path, profile: str, names: list[str]) -> list[str]:
+    """The other profiles whose managed copies come from the same source: a published change reaches them too."""
+    copies = _copies(root)
+    sources = {copies[k].get("source") for k in copy_keys(root, profile, names)} - {None}
+    homes = {k.split("|", 1)[0] for k, c in copies.items() if c.get("source") in sources}
+    return sorted({"default" if h == "root" else h for h in homes} - {profile})
+
+
 def dhash(d: Path) -> str:
     """Same digest as skills_sync.py: relative paths plus bytes (link targets for links)."""
     h = hashlib.sha256()

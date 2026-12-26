@@ -76,13 +76,13 @@ def describe(rec: dict) -> tuple[str, str]:
     return title[:120], f"{target} of profile {rec['_profile']}, staged from {origin} ({rec['id']}).\n\n{text}"[:2000]
 
 
-def describe_group(group) -> tuple[str, str]:
+def describe_group(group, limit: int = 2000) -> tuple[str, str]:
     """``(title, text)`` for one decision on a memory entry: every different change and what results."""
     title, text = describe(group.leader)
     if not group.combined:
         if len(group.members) > 1:
             text = f"Staged {len(group.members)} times ({', '.join(group.ids)}); one decision.\n\n{text}"
-        return title, text[:2000]
+        return title, text[:limit]
     blocks = [f"#{n}\n{describe(r)[1]}" for n, r in enumerate(group.distinct, 1)]
     if group.conflict:
         head = [f"These changes conflict: {group.conflict}. Pick the version to keep."]
@@ -92,7 +92,7 @@ def describe_group(group) -> tuple[str, str]:
             head.append(f"Use #{n} rejects: {', '.join(dropped) or 'nothing'}.")
     else:
         head = ["Approving gives:\n" + "\n".join(consolidate.entry_results(group))]
-    return f"{title}: {len(group.distinct)} changes"[:120], consolidate.fit(head, blocks, 2000)
+    return f"{title}: {len(group.distinct)} changes"[:120], consolidate.fit(head, blocks, limit)
 
 
 def replay(home: Path, pid: str, payload: dict) -> tuple[bool, str]:

@@ -101,12 +101,13 @@ def test_revise_with_kanban_runbook_creates_card(env, monkeypatch):
     calls = []
     monkeypatch.setattr(acl, "_hermes", lambda *a, **k: (calls.append(a), (True, "ok"))[1])
     st = acl.store()
-    delivered(st, key="fleet-export:a", text="gitleaks found a token")
+    delivered(st, key="fleet-export:a", text="gitleaks found a token", profiles=["coding", "homelab"])
     assert acl.handle_reply(42, 7, "Rotate the token first", 111) == "Revision saved; card created for homelab."
     argv = calls[0]
     assert argv[:2] == ("kanban", "create") and argv[argv.index("--assignee") + 1] == "homelab"
     body = argv[argv.index("--body") + 1]
     assert "Rotate the token first" in body and "remove it" in body and "gitleaks found a token" in body
+    assert "Applies to: coding, homelab" in body
     assert argv[argv.index("--idempotency-key") + 1].endswith(":revise")
     row = st.get("fleet-export:a")
     assert row["answer"] == "revise: Rotate the token first" and row["note"] == "card for homelab"
@@ -123,7 +124,8 @@ def test_revise_kept_even_when_card_fails(env, monkeypatch):
 
 def test_revise_reaches_worker_card_as_comment(env, monkeypatch):
     monkeypatch.setenv("HERMES_KANBAN_TASK", "t_7")
-    out = json.loads(acl._tool({"question": "Which DNS?", "why": "cutover"}))
+    out = json.loads(acl._tool({"question": "Which DNS?", "why": "cutover", "profiles": ["coding", "homelab"]}))
+    assert out["profiles"] == ["coding", "homelab"]
     st = acl.store()
     st.ingest_spool(env)
     st.mark_delivered(out["key"], "42", "9")
@@ -132,6 +134,7 @@ def test_revise_reaches_worker_card_as_comment(env, monkeypatch):
     acl.handle_reply(42, 9, "Neither, ask the ISP", 111)
     acl.housekeeping(st, {})
     assert calls[0][1] == "comment" and "revise: Neither, ask the ISP" in calls[0][-1]
+    assert "Applies to: coding, homelab" in calls[0][-1]
     assert st.get(out["key"])["kanban"] == "done"
 
 
@@ -244,6 +247,7 @@ def test_fast_path_answer_and_data_dir(env, monkeypatch, tmp_path):
     assert fast.answer("k1") == (1, "", "open")
     st.revise("k1", "add a disk")
     assert fast.answer("k1") == (0, "revise: add a disk", "answered")
+    assert st.get("k1")["read_at"] is not None
     monkeypatch.delenv("ADVANCED_CLARIFY_DIR")
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes" / "profiles" / "coding"))
     assert fast.data_dir() == tmp_path / ".hermes" / "profiles" / "coding" / "plugin-data" / "advanced-clarify"

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.7
+
+- `inbox_spool.py read --key KEY` marks notices read, so a plugin can settle a notice once what it was about is decided.
+- A question that applies to several profiles lists all of them (needs Advanced Clarify 1.2.2).
+
 ## 0.3.6
 
 - Review all uses the updated single owner confirmation flow in Advanced Skill Review.
