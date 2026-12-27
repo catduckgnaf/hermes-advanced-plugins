@@ -612,8 +612,8 @@ function applySelected(ctx, selected, action) {
   })()
 }
 
-function selectedNotices(items, selected) {
-  return Object.keys(selected).map(key => items.find(i => i.key === key)).filter(i => i &&
+function selectedNotices(items, selected, selectionOrder) {
+  return selectionOrder.map(key => items.find(i => i.key === key)).filter(i => i &&
     selected[i.key].count === i.count && selected[i.key].last_seen === i.last_seen && i.type === 'notice' && !i.cleared)
 }
 
@@ -877,12 +877,14 @@ function Item({ ctx, item, act, busy, showSection, active, reviewInBar, selected
 function InboxPage({ ctx }) {
   const [view, setView] = useState('waiting')
   const [selected, setSelected] = useState({})
+  const [selectionOrder, setSelectionOrder] = useState([])
   const [multiBusy, setMultiBusy] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
   const [section, setSection] = useState(() => ctx.storage.get('section', 'all'))
   const pick = id => {
     setSection(id); ctx.storage.set('section', id)
     setSelected(current => Object.fromEntries(Object.entries(current).filter(([, i]) => id === 'all' || i.section === id)))
+    setSelectionOrder(current => current.filter(key => id === 'all' || selected[key]?.section === id))
   }
   const [filter, setFilter] = useState(() => {
     const saved = ctx.storage.get('filter', 'any')
@@ -892,6 +894,10 @@ function InboxPage({ ctx }) {
     setFilter(id); ctx.storage.set('filter', id)
     setSelected(current => Object.fromEntries(Object.entries(current).filter(([, i]) =>
       id === 'any' || (id === 'unread' ? !i.read : i.type === 'notice' && i.level === 'error'))))
+    setSelectionOrder(current => current.filter(key => {
+      const item = selected[key]
+      return item && (id === 'any' || (id === 'unread' ? !item.read : item.type === 'notice' && item.level === 'error'))
+    }))
   }
   const filtered = filter !== 'any'
   // "Show them here": successful Wait released notices the setting hides, for this page visit only.
@@ -915,15 +921,18 @@ function InboxPage({ ctx }) {
   const sections = data?.sections || {}
   const items = (data?.items || []).filter(i => section === 'all' || i.section === section)
   const scope = section === 'all' ? null : section
-  const selectedItems = selectedNotices(items, selected)
+  const selectedItems = selectedNotices(items, selected, selectionOrder)
   const staleSelected = items.filter(i => selected[i.key] && (selected[i.key].count !== i.count || selected[i.key].last_seen !== i.last_seen))
-  const toggleSelected = item => setSelected(current => {
-    const next = { ...current }
-    if (next[item.key]) delete next[item.key]
-    else next[item.key] = { key: item.key, count: item.count, last_seen: item.last_seen, section: item.section,
-      type: item.type, level: item.level, read: item.read }
-    return next
-  })
+  const toggleSelected = item => {
+    if (selected[item.key]) {
+      setSelected(current => { const next = { ...current }; delete next[item.key]; return next })
+      setSelectionOrder(current => current.filter(key => key !== item.key))
+    } else {
+      setSelected(current => ({ ...current, [item.key]: { key: item.key, count: item.count, last_seen: item.last_seen, section: item.section,
+        type: item.type, level: item.level, read: item.read } }))
+      setSelectionOrder(current => [...current, item.key])
+    }
+  }
   const bulkSelected = async action => {
     setMultiBusy(true)
     const current = selectedItems.slice()
@@ -933,7 +942,11 @@ function InboxPage({ ctx }) {
       host.notify({ kind: 'warning', message: `${current.length - failed.length} notice${current.length - failed.length === 1 ? '' : 's'} updated; ${failed.length} could not be updated and remain selected.` })
       const remaining = new Set(failed.map(item => item.key))
       setSelected(Object.fromEntries(current.filter(item => remaining.has(item.key)).map(item => [item.key, selected[item.key]])))
-    } else setSelected({})
+      setSelectionOrder(currentOrder => currentOrder.filter(key => remaining.has(key)))
+    } else {
+      setSelected({})
+      setSelectionOrder([])
+    }
     setMultiBusy(false)
     queryClient.invalidateQueries({ queryKey: KEY })
   }

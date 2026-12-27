@@ -192,7 +192,14 @@ out.selectionOrder = __t.selectedNotices([
 ], {
   'cron:second': { count: 2, last_seen: 2000 },
   'cron:first': { count: 1, last_seen: 1000 },
-}).map(item => item.key)
+}, ['cron:second', 'cron:first']).map(item => item.key)
+out.integerSelectionOrder = __t.selectedNotices([
+  { key: '10', count: 1, last_seen: 1000, type: 'notice' },
+  { key: '2', count: 1, last_seen: 1000, type: 'notice' },
+], {
+  '10': { count: 1, last_seen: 1000 },
+  '2': { count: 1, last_seen: 1000 },
+}, ['10', '2']).map(item => item.key)
 out.selectedActions = {}
 for (const action of ['read', 'snooze', 'clear']) {
   out.selectedActions[action] = await run({}, () => __t.applySelected(ctx, [
@@ -426,6 +433,7 @@ def test_open_in_new_chat_marks_the_notice_read_only_after_the_chat_opens(page):
 def test_batch_chat_profile_label_matches_backend_profile_selection(page):
     assert page["profileNames"] == ["garden", "kitchen", "active", "kitchen"]
     assert page["selectionOrder"] == ["cron:second", "cron:first"]
+    assert page["integerSelectionOrder"] == ["10", "2"]
 
 
 def test_several_selected_notices_open_one_chat_with_one_draft_and_mark_only_them_read(page):
