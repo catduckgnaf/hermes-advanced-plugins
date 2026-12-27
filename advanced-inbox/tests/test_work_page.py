@@ -68,6 +68,7 @@ const backend = async (path, opts) => {
   if (path === '/work-prompt') return { ok: true, profile: body.profile, prompt: 'PROMPT' }
   if (path === '/work-many') return conf.workMany
   if (path === '/work-read') return { ok: true, marked: true }
+  if (path === '/act' && body.key === conf.failActKey) throw new Error('socket closed')
   if (path === '/chat-action') return conf.chat
   if (path === '/run-start') {
     if (record && open(record)) return { ok: true, started: false, run: { ...record }, message: 'Already working on this notice.' }
@@ -186,6 +187,11 @@ for (const action of ['read', 'snooze', 'clear']) {
   ], action))
   out.selectedActions[action + 'Bodies'] = rest.map(r => r[1])
 }
+reset({ failActKey: 'cron:second' })
+out.selectedActionFailure = await __t.applySelected(ctx, [
+  { key: 'cron:first', count: 1, last_seen: 1000 }, { key: 'cron:second', count: 2, last_seen: 2000 }
+], 'clear')
+out.selectedActionFailureBodies = rest.map(r => r[1])
 
 // ---- chat action
 out.chat = await run({ chat: { ok: true, profile: 'kitchen', prompt: 'Review these daily skill decisions.' } }, () => __t.chatAction(ctx, item(), 'review'))
@@ -415,11 +421,17 @@ def test_several_selected_notices_open_one_chat_with_one_draft_and_mark_only_the
         ["/work-read", {"key": "cron:second", "count": 2, "first_seen": 2000}],
     ]
     for action in ('read', 'snooze', 'clear'):
-        assert page['selectedActions'][action] == {'skipped': 0}
+        assert page['selectedActions'][action] == {'skipped': 0, 'failed': []}
         assert page['selectedActions'][action + 'Bodies'] == [
             {'key': 'cron:first', 'count': 1, 'last_seen': 1000, 'action': action},
             {'key': 'cron:second', 'count': 2, 'last_seen': 2000, 'action': action},
         ]
+    assert page['selectedActionFailure'] == {
+        'skipped': 0, 'failed': [{'key': 'cron:second', 'count': 2, 'last_seen': 2000}]}
+    assert page['selectedActionFailureBodies'] == [
+        {'key': 'cron:first', 'count': 1, 'last_seen': 1000, 'action': 'clear'},
+        {'key': 'cron:second', 'count': 2, 'last_seen': 2000, 'action': 'clear'},
+    ]
 
 
 def test_a_chat_action_waits_for_session_hydration_before_submitting(page):

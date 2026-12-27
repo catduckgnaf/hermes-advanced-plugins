@@ -598,12 +598,17 @@ function draftWork(ctx, item, { profile, instructions = '' }) {
 function applySelected(ctx, selected, action) {
   return (async () => {
     let skipped = 0
+    const failed = []
     for (const item of selected) {
-      const res = await ctx.rest('/act', { method: 'POST', body: { key: item.key, count: item.count,
-        last_seen: item.last_seen, action } })
-      if (res?.changed) skipped++
+      try {
+        const res = await ctx.rest('/act', { method: 'POST', body: { key: item.key, count: item.count,
+          last_seen: item.last_seen, action } })
+        if (res?.changed) skipped++
+      } catch (err) {
+        failed.push(item)
+      }
     }
-    return { skipped }
+    return { skipped, failed }
   })()
 }
 
@@ -912,12 +917,13 @@ function InboxPage({ ctx }) {
   const bulkSelected = async action => {
     setMultiBusy(true)
     const current = selectedItems.slice()
-    const { skipped } = await applySelected(ctx, current, action).catch(err => {
-      host.notifyError(err, 'Could not update selected notices')
-      return { skipped: 0 }
-    })
+    const { skipped, failed } = await applySelected(ctx, current, action)
     if (skipped) host.notify({ kind: 'info', message: `Skipped ${skipped} notice${skipped === 1 ? '' : 's'} that changed since selection.` })
-    setSelected({})
+    if (failed.length) {
+      host.notify({ kind: 'warning', message: `${current.length - failed.length} notice${current.length - failed.length === 1 ? '' : 's'} updated; ${failed.length} could not be updated and remain selected.` })
+      const remaining = new Set(failed.map(item => item.key))
+      setSelected(Object.fromEntries(current.filter(item => remaining.has(item.key)).map(item => [item.key, selected[item.key]])))
+    } else setSelected({})
     setMultiBusy(false)
     queryClient.invalidateQueries({ queryKey: KEY })
   }
