@@ -1,6 +1,6 @@
 # Hermes Advanced Plugins
 
-Six plugins by catduck for the parts of Hermes I kept coming back to check: CI, questions from workers, proposed changes, failed scheduled jobs, and slow or broken compaction summaries. Install the ones you need. They extend stock [Hermes Agent](https://github.com/NousResearch/hermes-agent) without patching it.
+Seven plugins by catduck for the parts of Hermes I kept coming back to check: CI, questions from workers, proposed changes, failed scheduled jobs, slow or broken compaction summaries, and which chat is waiting on me. Install the ones you need. They extend stock [Hermes Agent](https://github.com/NousResearch/hermes-agent) without patching it.
 
 A worker could finish its part of a PR and still need me to come back when CI finished. Apparently I was the callback. Now the card waits for its own checks and comes back with the result.
 
@@ -12,6 +12,7 @@ A worker could finish its part of a PR and still need me to come back when CI fi
 | Hear about a failed scheduled job and decide what to do | [Advanced Cron](advanced-cron/) |
 | Deal with those notices and questions in Hermes Desktop | [Advanced Inbox](advanced-inbox/) |
 | Compact in seconds on a local model, and never keep a summary that isn't one | [Advanced Compression](advanced-compression/) |
+| See recent chats from every profile in one Desktop list | [Advanced Sidebar](advanced-sidebar/) |
 
 ![Advanced Inbox sample data showing its title, category tabs, and actions on a skill proposal](assets/advanced-inbox-sample.png)
 
@@ -59,9 +60,13 @@ Ready means eligible for stock Kanban to pick up, not that a worker starts immed
 
 [Advanced Inbox](advanced-inbox/) is a separate page from Hermes' built-in Inbox for scheduled job results. It groups notices from the advanced plugins and your own scripts. With Clarify enabled in the active profile, you can answer questions from the page. Inbox storage is profile-local by default; check each plugin's delivery settings before assuming a notice will also appear in Telegram.
 
+### Find the chat that needs you
+
+[Advanced Sidebar](advanced-sidebar/) adds **Recent chats** to the Hermes Desktop sidebar: one list of the last 24 hours across every profile, with chats waiting on an answer first and working ones next. Scheduled jobs, Kanban workers and other background runs are left out. Inbox view adds the latest message under each chat. You can hide the built-in Chats panel from the header; it stays visible until you do.
+
 ## Install and update
 
-Advanced Kanban, Clarify, Skill Review, Cron, and Compression require Hermes Agent 0.23.5 or later. Advanced Inbox requires Hermes Agent and Hermes Desktop 1.0 or later.
+Advanced Kanban, Clarify, Skill Review, Cron, and Compression require Hermes Agent 0.23.5 or later. Advanced Inbox and Advanced Sidebar require Hermes Agent and Hermes Desktop 1.0 or later.
 
 ```bash
 hermes plugins install 'catduckgnaf/hermes-advanced-plugins#advanced-kanban' --enable
@@ -69,7 +74,7 @@ hermes plugins install 'catduckgnaf/hermes-advanced-plugins#advanced-kanban' --e
 
 Replace `advanced-kanban` with the plugin you want. Follow its README for which profiles to enable it in and whether to restart the gateway. Use `hermes plugins list` to confirm the source, `hermes plugins check-updates` to see what's available, and `hermes plugins update <name>` to apply a specific update.
 
-Advanced Kanban, Clarify, Skill Review, Cron and Inbox are in the [Hermes plugin catalog](https://github.com/NousResearch/hermes-agent/tree/main/plugin-catalog), so they also install by name: `hermes plugins install advanced-kanban --enable`. A catalog install gets the commit a Nous maintainer reviewed, which can be older than this repository, and `hermes plugins update <name>` moves it to the next reviewed pin. Advanced Compression is not in the catalog yet; install it from Git as above. A Git install follows this repository and is not a reviewed catalog install.
+Advanced Kanban, Clarify, Skill Review, Cron and Inbox are in the [Hermes plugin catalog](https://github.com/NousResearch/hermes-agent/tree/main/plugin-catalog), so they also install by name: `hermes plugins install advanced-kanban --enable`. A catalog install gets the commit a Nous maintainer reviewed, which can be older than this repository, and `hermes plugins update <name>` moves it to the next reviewed pin. Advanced Compression and Advanced Sidebar are not in the catalog; install them from Git as above. A Git install follows this repository and is not a reviewed catalog install.
 
 For maintainers: a release reaches catalog users only through a pull request on `hermes-agent` that moves each entry's pin. The **Catalog bump** workflow (Actions) writes the updated entries and the pull request text with `tools/catalog_entries.py`; **Catalog validate** runs Nous's `hermes plugins validate` on every pull request here.
 

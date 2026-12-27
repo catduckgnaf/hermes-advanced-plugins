@@ -45,6 +45,10 @@ GLYPHS = {
     "compression": """<path d="M100 10v44M76 32l24 24 24-24"/><path d="M100 190v-44M76 168l24-24 24 24"/>
       <rect x="22" y="74" width="156" height="52" rx="8"/><g class="f"><rect x="40" y="88" width="76" height="9"/>
       <rect x="40" y="104" width="120" height="9"/></g>""",
+    "sidebar": """<rect x="14" y="22" width="172" height="156" rx="10"/><path d="M88 22v156"/>
+      <path d="M112 62h50M112 100h50M112 138h30"/><g class="f"><circle cx="38" cy="58" r="8"/><circle cx="38" cy="92" r="8"/>
+      <circle cx="38" cy="126" r="8"/><rect x="52" y="53" width="24" height="9"/><rect x="52" y="87" width="24" height="9"/>
+      <rect x="52" y="121" width="24" height="9"/></g>""",
 }
 
 PLUGINS = {
@@ -55,6 +59,7 @@ PLUGINS = {
     "advanced-skill-review": ("Skill Review", "skill-review", ["Proposal"], ["Explain", "Approve", "Reject"]),
     "advanced-compression": ("Compression", "compression", ["Tool calls", "Errors", "Your words"], ["Checked summary"]),
     "advanced-inbox": ("Inbox", "inbox", ["Questions", "Skills", "Cron", "Alerts"], ["One page"]),
+    "advanced-sidebar": ("Sidebar", "sidebar", ["Waiting", "Working", "Recent"], ["One list"]),
     "advanced-drive": ("Drive", "drive", ["Google Drive", "NAS share", "Any folder"], ["Side by side"]),
     "advanced-github": ("GitHub", "github", ["Notifications", "Pull requests", "Reviews"], ["Mark done"]),
     "advanced-vault": ("Vault", "vault", ["Notes", "Wikilinks", "Backlinks"], ["Read-only view"]),

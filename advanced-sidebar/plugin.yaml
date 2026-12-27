@@ -1,0 +1,18 @@
+name: advanced-sidebar
+label: Advanced Sidebar
+kind: standalone
+version: 0.1.0
+author: catduck
+homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-sidebar
+image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/main/advanced-sidebar/assets/catalog-banner.png
+description: >
+  Recent chats in the Hermes Desktop sidebar: one list of the chats active in the last 24 hours across every profile,
+  plus older ones still working or waiting on an answer. Waiting chats come first, then working, then the newest.
+  Scheduled jobs, Kanban workers, subagents and other background runs are left out. An optional inbox view shows the
+  latest message under each chat, and a header button hides or shows the built-in Chats panel (shown by default).
+  Reads chat titles and, in inbox view, the latest messages from your own gateway through the app's
+  window.hermesDesktop.api bridge. Desktop only: no tools, no hooks, no commands.
+requires_hermes: ">=1.0.0"
+provides_tools: []
+hooks: []
+provides_hooks: []

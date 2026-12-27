@@ -25,6 +25,7 @@ jobs:
           - advanced-cron
           - advanced-inbox
           - advanced-kanban
+          - advanced-sidebar
           - advanced-skill-review
     steps:
       - uses: actions/checkout@v4
