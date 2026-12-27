@@ -612,6 +612,11 @@ function applySelected(ctx, selected, action) {
   })()
 }
 
+function selectedNotices(items, selected) {
+  return Object.keys(selected).map(key => items.find(i => i.key === key)).filter(i => i &&
+    selected[i.key].count === i.count && selected[i.key].last_seen === i.last_seen && i.type === 'notice' && !i.cleared)
+}
+
 function selectedProfileName(items, activeProfile) {
   const profiles = items.map(item => item.profile)
   return profiles.length > 0 && profiles.every(profile => profile && profile === profiles[0])
@@ -910,8 +915,7 @@ function InboxPage({ ctx }) {
   const sections = data?.sections || {}
   const items = (data?.items || []).filter(i => section === 'all' || i.section === section)
   const scope = section === 'all' ? null : section
-  const selectedItems = items.filter(i => selected[i.key] && selected[i.key].count === i.count && selected[i.key].last_seen === i.last_seen &&
-    i.type === 'notice' && !i.cleared)
+  const selectedItems = selectedNotices(items, selected)
   const staleSelected = items.filter(i => selected[i.key] && (selected[i.key].count !== i.count || selected[i.key].last_seen !== i.last_seen))
   const toggleSelected = item => setSelected(current => {
     const next = { ...current }

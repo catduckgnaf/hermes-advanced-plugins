@@ -186,6 +186,13 @@ out.profileNames = [
   __t.selectedProfileName([{ profile: 'garden' }, { profile: 'kitchen' }], 'active'),
   __t.selectedProfileName([{}], 'kitchen'),
 ]
+out.selectionOrder = __t.selectedNotices([
+  { key: 'cron:first', count: 1, last_seen: 1000, type: 'notice' },
+  { key: 'cron:second', count: 2, last_seen: 2000, type: 'notice' },
+], {
+  'cron:second': { count: 2, last_seen: 2000 },
+  'cron:first': { count: 1, last_seen: 1000 },
+}).map(item => item.key)
 out.selectedActions = {}
 for (const action of ['read', 'snooze', 'clear']) {
   out.selectedActions[action] = await run({}, () => __t.applySelected(ctx, [
@@ -326,7 +333,7 @@ def page(tmp_path_factory):
     source = (SRC.replace("'@hermes/plugin-sdk'", "'./sdk.mjs'").replace("from 'react'", "from './react.mjs'")
               .replace("'react/jsx-runtime'", "'./jsx.mjs'"))
     (tmp / "plugin.mjs").write_text(source + "\nexport const __t = { startWork, retryWork, draftWork, chatAction, cancelRun, "
-                                    "parseJson, JsonView, RunStatus, WorkForm, Item, Button, Badge, Select, openManyWork, applySelected, selectedProfileName }\n", encoding="utf-8")
+                                    "parseJson, JsonView, RunStatus, WorkForm, Item, Button, Badge, Select, openManyWork, applySelected, selectedProfileName, selectedNotices }\n", encoding="utf-8")
     shutil.copy(Path(__file__).with_name("desktop_gateway.mjs"), tmp)
     (tmp / "run.mjs").write_text(HARNESS, encoding="utf-8")
     done = subprocess.run(["node", "run.mjs"], cwd=tmp, text=True, capture_output=True, timeout=60)
@@ -418,6 +425,7 @@ def test_open_in_new_chat_marks_the_notice_read_only_after_the_chat_opens(page):
 
 def test_batch_chat_profile_label_matches_backend_profile_selection(page):
     assert page["profileNames"] == ["garden", "kitchen", "active", "kitchen"]
+    assert page["selectionOrder"] == ["cron:second", "cron:first"]
 
 
 def test_several_selected_notices_open_one_chat_with_one_draft_and_mark_only_them_read(page):
