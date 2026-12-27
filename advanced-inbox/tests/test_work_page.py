@@ -365,6 +365,11 @@ def test_background_start_is_detached_and_names_its_profile(page):
                                                 "instructions": "be brief", "retry": False}]
 
 
+def test_successful_multi_open_clears_selection_and_its_order():
+    assert "if (result.ok) clearSelection(setSelected, setSelectionOrder)" in SRC
+    assert "if (result.ok) setSelected({})" not in SRC
+
+
 def test_unselect_button_clears_selection_and_its_order():
     assert "onClick: () => clearSelection(setSelected, setSelectionOrder), children: 'Unselect'" in SRC
 

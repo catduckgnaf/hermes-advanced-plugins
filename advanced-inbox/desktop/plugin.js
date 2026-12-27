@@ -1003,7 +1003,7 @@ function InboxPage({ ctx }) {
           selectedItems.length > 0 && jsx('span', { role: 'status', children: `${selectedItems.length} selected${selectedItems.length > 10 ? ' · Open a chat supports up to 10 notices' : ''}` }),
           jsx(Button, { size: 'sm', disabled: multiBusy || selectedItems.length === 0 || selectedItems.length > 10, onClick: async () => {
             setMultiBusy(true); const result = await openManyWork(ctx, selectedItems); setMultiBusy(false)
-            if (result.ok) setSelected({})
+            if (result.ok) clearSelection(setSelected, setSelectionOrder)
           }, children: `Open ${selectedItems.length} in one chat in ${selectedProfileName(selectedItems, data?.active_profile)}` }),
           jsx(Button, { size: 'sm', variant: 'ghost', disabled: multiBusy || selectedItems.length === 0, onClick: () => void bulkSelected('read'), children: 'Mark read' }),
           jsx(Button, { size: 'sm', variant: 'ghost', disabled: multiBusy || selectedItems.length === 0, onClick: () => void bulkSelected('snooze'), children: 'Snooze 1d' }),
