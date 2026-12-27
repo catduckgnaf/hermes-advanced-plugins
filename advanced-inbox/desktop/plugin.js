@@ -612,6 +612,11 @@ function applySelected(ctx, selected, action) {
   })()
 }
 
+function staleSelectedNotices(items, selected) {
+  return items.filter(item => selected[item.key] && (item.cleared ||
+    selected[item.key].count !== item.count || selected[item.key].last_seen !== item.last_seen))
+}
+
 function selectedNotices(items, selected, selectionOrder) {
   return selectionOrder.map(key => items.find(i => i.key === key)).filter(i => i &&
     selected[i.key].count === i.count && selected[i.key].last_seen === i.last_seen && i.type === 'notice' && !i.cleared)
@@ -927,7 +932,7 @@ function InboxPage({ ctx }) {
   const items = (data?.items || []).filter(i => section === 'all' || i.section === section)
   const scope = section === 'all' ? null : section
   const selectedItems = selectedNotices(items, selected, selectionOrder)
-  const staleSelected = items.filter(i => selected[i.key] && (selected[i.key].count !== i.count || selected[i.key].last_seen !== i.last_seen))
+  const staleSelected = staleSelectedNotices(items, selected)
   const toggleSelected = item => {
     if (selected[item.key]) {
       setSelected(current => { const next = { ...current }; delete next[item.key]; return next })
@@ -994,7 +999,7 @@ function InboxPage({ ctx }) {
     // Bulk actions work on the whole section; under Errors they would reach notices the filter hides.
     jsxs('div', { className: 'acl-inbox-bulk', children: [
       (selectedItems.length > 0 || staleSelected.length > 0) && jsxs('div', { className: 'acl-inbox-bulk', role: 'group', 'aria-label': 'Selected notices', children: [
-          staleSelected.length > 0 && jsx('span', { role: 'status', children: `${staleSelected.length} changed notice${staleSelected.length === 1 ? ' was' : 's were'} skipped. Unselect and choose the current notice.` }),
+          staleSelected.length > 0 && jsx('span', { role: 'status', children: `${staleSelected.length} changed or cleared notice${staleSelected.length === 1 ? ' was' : 's were'} skipped. Unselect and choose the current notice.` }),
           selectedItems.length > 0 && jsx('span', { role: 'status', children: `${selectedItems.length} selected${selectedItems.length > 10 ? ' · Open a chat supports up to 10 notices' : ''}` }),
           jsx(Button, { size: 'sm', disabled: multiBusy || selectedItems.length === 0 || selectedItems.length > 10, onClick: async () => {
             setMultiBusy(true); const result = await openManyWork(ctx, selectedItems); setMultiBusy(false)
