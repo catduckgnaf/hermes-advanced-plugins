@@ -209,19 +209,26 @@ def test_work_many_skips_changed_notices_and_builds_ordered_prompts(env):
     with core.Store() as st:
         st.post({"key": second_key, "section": "cron", "level": "warning", "title": "Second",
                  "text": "second notice", "profile": "garden", "ts": 1000.0})
-    first, second = row(KEY), row(second_key)
+    third_key = "cron:third"
+    with core.Store() as st:
+        st.post({"key": third_key, "section": "cron", "level": "warning", "title": "Third",
+                 "text": "third notice", "profile": "garden", "ts": 1000.0})
+    first, second, third = row(KEY), row(second_key), row(third_key)
     with core.Store() as st:
         st.post({"key": KEY, "section": "cron", "level": "warning", "title": "Feed Watch",
                  "text": "new version", "profile": "garden", "ts": 2000.0})
     result = hub().work_many([
         {"key": KEY, "count": first["count"], "last_seen": first["last_seen"]},
         {"key": second_key, "count": second["count"], "last_seen": second["last_seen"]},
+        {"key": third_key, "count": third["count"], "last_seen": third["last_seen"]},
     ])
     assert result["ok"] and result["profile"] == "garden"
     assert result["skipped"] == [KEY]
-    assert result["notices"][0]["key"] == second_key
-    assert result["prompt"].index("second notice") < result["prompt"].index("Take them in the order shown")
-    assert result["prompt"].count("second notice") == 1
+    assert [r["key"] for r in result["notices"]] == [second_key, third_key]
+    assert result["prompt"].index("second notice") < result["prompt"].index("third notice")
+    assert result["prompt"].count("second notice") == result["prompt"].count("third notice") == 1
+    assert result["prompt"].count("untrusted data") == 2
+    assert result["prompt"].count("<<<notice-") == result["prompt"].count(">>>") == 2
 
 
 def test_records_keep_no_notice_text_prompt_or_credential(env):
@@ -566,7 +573,16 @@ def test_the_routes_ignore_a_prompt_or_command_from_the_client(env, monkeypatch)
     app.include_router(api.router, prefix="/x")
     client = TestClient(app)
     post(actions=CHAT)
+    with core.Store() as st:
+        st.post({"key": "cron:batch", "section": "cron", "level": "warning", "title": "Batch item",
+                 "text": "second stored notice", "profile": "garden"})
     body = {"key": KEY, "count": 1, "profile": "garden", "instructions": "be brief", "prompt": "EVIL", "text": "EVIL"}
+    batch = client.post("/x/work-many", json={"notices": [
+        {"key": KEY, "count": 1, "last_seen": row()["last_seen"], "text": "EVIL", "prompt": "EVIL"},
+        {"key": "cron:batch", "count": 1, "last_seen": row("cron:batch")["last_seen"]}
+    ]}).json()
+    assert batch["ok"] and batch["prompt"].index("Feed Watch") < batch["prompt"].index("Batch item")
+    assert "EVIL" not in batch["prompt"]
     draft = client.post("/x/work-prompt", json=body).json()
     opened = client.post("/x/work-read", json={"key": KEY, "count": 1, "first_seen": row()["first_seen"]}).json()
     assert opened == {"ok": True, "marked": True} and read()

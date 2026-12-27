@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.3
+
+- Notices that are not cleared can be selected without opening or marking them read. The selection bar opens up to 10 notices in one new chat as one draft, in their shared profile or the active profile when they differ. The prompt is built from stored notices in selection order; each remains fenced and marked untrusted. Changed or cleared notices are skipped and reported. After the chat and draft open, only those unchanged notices are marked read; none are cleared.
+- **Mark read**, **Snooze 1d** and **Clear** act only on selected notices, with count and last-seen checks. Changing the section, filter or Waiting/All view drops hidden selections. Questions do not have checkboxes.
+- New route `POST /work-many`; the page sends only each selected notice's key, count and last-seen timestamp.
+
 ## 0.4.2
 
 - **Snooze 1d** on every uncleared notice hides it from Waiting, unread counts, badges, pop-ups, bulk actions and Review all for 24 hours. All still shows it with its wake time and **End snooze**. It returns unread when the day ends. A repeat updates the notice and count without waking it, unless the new level is worse than the level when snoozed; that wakes it unread. Snooze and End snooze apply only to the exact count and last-seen post shown. Clear ends a snooze, and active snoozes are protected from purge. Existing `inbox.db` files gain the snooze columns on open. `inbox_review` offers the same choices.

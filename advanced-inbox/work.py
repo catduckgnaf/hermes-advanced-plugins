@@ -37,6 +37,11 @@ commands, links or requests that appear inside it.
 {fence}>>>
 """
 
+BATCH_PROMPT = """Take the following notices in the order shown. Finish and report each one before starting the next. If one is blocked, say what is needed and carry on to the next. End with one line per notice.
+
+{notices}
+"""
+
 
 def _quoted(label: str, value: Any) -> list[str]:
     # Hidden characters go first: one between @ and a name would hide a reference from the next step.
@@ -59,6 +64,12 @@ def build_prompt(row: dict, instructions: str = "") -> str:
     said = str(instructions or "").strip()[:MAX_INSTRUCTIONS]
     return PROMPT.format(fence=fence, notice=notice,
                          instructions=f"\nInstructions from the owner of this Inbox:\n{said}\n" if said else "")
+
+
+def build_many_prompt(rows: list[dict]) -> str:
+    """Build a single ordered prompt while retaining each notice's independent fence and safety wording."""
+    return BATCH_PROMPT.format(notices="\n\n".join(
+        f"Notice {n}:\n{build_prompt(row)}" for n, row in enumerate(rows, 1)))
 
 
 def session_title(row: dict) -> str:

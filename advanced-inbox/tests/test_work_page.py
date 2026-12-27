@@ -66,6 +66,7 @@ const backend = async (path, opts) => {
   const body = opts?.body
   rest.push([path, body])
   if (path === '/work-prompt') return { ok: true, profile: body.profile, prompt: 'PROMPT' }
+  if (path === '/work-many') return conf.workMany
   if (path === '/work-read') return { ok: true, marked: true }
   if (path === '/chat-action') return conf.chat
   if (path === '/run-start') {
@@ -171,6 +172,21 @@ out.draftFront = front; out.draftRest = rest; out.draftRpc = rpc.length
 await run({ draft: 'half a thought' }, () => __t.draftWork(ctx, item(), { profile: 'kitchen' })); out.draftKept = front.map(f => f[0])
 out.draftNoBox = await run({ composerAfter: 30 }, () => __t.draftWork(ctx, item(), { profile: 'garden', instructions: '' })); out.draftNoBoxNotes = notes; out.draftNoBoxRest = rest
 
+// ---- several notices in one new chat
+out.multi = await run({ workMany: { ok: true, profile: 'garden', prompt: 'TWO NOTICES', skipped: [], notices: [
+  { key: 'cron:first', count: 1, first_seen: 1000 }, { key: 'cron:second', count: 2, first_seen: 2000 }
+] } }, () => __t.openManyWork(ctx, [
+  { key: 'cron:first', count: 1, last_seen: 1000 }, { key: 'cron:second', count: 2, last_seen: 2000 }
+]))
+out.multiFront = front; out.multiRest = rest; out.multiNotes = notes
+out.selectedActions = {}
+for (const action of ['read', 'snooze', 'clear']) {
+  out.selectedActions[action] = await run({}, () => __t.applySelected(ctx, [
+    { key: 'cron:first', count: 1, last_seen: 1000 }, { key: 'cron:second', count: 2, last_seen: 2000 }
+  ], action))
+  out.selectedActions[action + 'Bodies'] = rest.map(r => r[1])
+}
+
 // ---- chat action
 out.chat = await run({ chat: { ok: true, profile: 'kitchen', prompt: 'Review these daily skill decisions.' } }, () => __t.chatAction(ctx, item(), 'review'))
 out.chatFront = front; out.chatRest = rest; out.chatRpc = rpc
@@ -219,6 +235,12 @@ const formNode = all(notice(), n => n.type === __t.WorkForm)[0]
 out.formOpen = !!formNode; out.formActive = formNode.props.active
 out.clearedButtons = names(draw({ cleared: true })())
 out.questionButtons = names(draw({ type: 'question', state: 'open', options: [] })())
+const checkboxActs = []
+const selectable = mount(__t.Item, { ctx, item: item(), act: b => checkboxActs.push(b), busy: false, active: 'garden',
+  selected: false, onSelect: value => checkboxActs.push(['select', value.key]) })
+const selectionControl = all(selectable(), n => n.type === 'input' && n.props.type === 'checkbox')[0]
+selectionControl.props.onChange()
+out.checkbox = [selectionControl.props['aria-label'], checkboxActs]
 const mixed = draw({ actions: [{ id: 'retry', label: 'Retry job' }, { id: 'review', label: 'Review now', kind: 'chat' }] })
 press(mixed(), 'Retry job'); out.fixAct = acts[0]
 conf.chat = { ok: true, profile: 'kitchen', prompt: 'Review these daily skill decisions.' }
@@ -292,7 +314,7 @@ def page(tmp_path_factory):
     source = (SRC.replace("'@hermes/plugin-sdk'", "'./sdk.mjs'").replace("from 'react'", "from './react.mjs'")
               .replace("'react/jsx-runtime'", "'./jsx.mjs'"))
     (tmp / "plugin.mjs").write_text(source + "\nexport const __t = { startWork, retryWork, draftWork, chatAction, cancelRun, "
-                                    "parseJson, JsonView, RunStatus, WorkForm, Item, Button, Badge, Select }\n", encoding="utf-8")
+                                    "parseJson, JsonView, RunStatus, WorkForm, Item, Button, Badge, Select, openManyWork, applySelected }\n", encoding="utf-8")
     shutil.copy(Path(__file__).with_name("desktop_gateway.mjs"), tmp)
     (tmp / "run.mjs").write_text(HARNESS, encoding="utf-8")
     done = subprocess.run(["node", "run.mjs"], cwd=tmp, text=True, capture_output=True, timeout=60)
@@ -382,6 +404,24 @@ def test_open_in_new_chat_marks_the_notice_read_only_after_the_chat_opens(page):
     assert [r[0] for r in page["draftNoBoxRest"]] == ["/work-prompt"]
 
 
+def test_several_selected_notices_open_one_chat_with_one_draft_and_mark_only_them_read(page):
+    assert page["multi"] == {"ok": True}
+    assert page["multiFront"] == [["newChat", "garden"], ["setDraft", "new", "TWO NOTICES"]]
+    assert page["multiRest"] == [
+        ["/work-many", {"notices": [
+            {"key": "cron:first", "count": 1, "last_seen": 1000},
+            {"key": "cron:second", "count": 2, "last_seen": 2000}]}],
+        ["/work-read", {"key": "cron:first", "count": 1, "first_seen": 1000}],
+        ["/work-read", {"key": "cron:second", "count": 2, "first_seen": 2000}],
+    ]
+    for action in ('read', 'snooze', 'clear'):
+        assert page['selectedActions'][action] == {'skipped': 0}
+        assert page['selectedActions'][action + 'Bodies'] == [
+            {'key': 'cron:first', 'count': 1, 'last_seen': 1000, 'action': action},
+            {'key': 'cron:second', 'count': 2, 'last_seen': 2000, 'action': action},
+        ]
+
+
 def test_a_chat_action_waits_for_session_hydration_before_submitting(page):
     opening = ["openSession", "visible-chat-1", "kitchen", {"profile": "kitchen", "awaitHydration": True, "expectHistory": False}]
     assert page["chatBeforeHydration"] == [opening]
@@ -408,6 +448,7 @@ def test_every_uncleared_notice_offers_it(page):
     assert page["itemButtons"] == ["Open chat in garden", "Work on it", "Mark unread", "Snooze 1d", "Clear"] and page["formOpen"] and page["formActive"] == "home"
     assert page["snoozeAct"] == {"key": "cron:feed-watch", "action": "snooze", "count": 1, "last_seen": 1000}
     assert page["clearedButtons"] == [] and "Work on it" not in page["questionButtons"]
+    assert page["checkbox"] == ["Select Feed Watch for bulk action", [["select", "cron:feed-watch"]]]
     assert (page["pickOwn"], page["pickActive"], page["pickGone"]) == ("garden", "kitchen", "kitchen")
     assert page["runDisabled"] == [False, True, True, False]
     assert "marked read when the background run starts" in page["formHint"][0] and page["formHint"][1] == "Already working on this notice."
