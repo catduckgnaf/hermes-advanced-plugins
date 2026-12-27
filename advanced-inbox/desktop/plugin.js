@@ -722,7 +722,7 @@ function Item({ ctx, item, act, busy, showSection, active, reviewInBar }) {
   // One Review all: with the button in the top bar, the skill review notice does not repeat it.
   const actions = (item.actions || []).filter(a => !(reviewInBar && a.kind === 'chat' && isSkillReview(item)))
   const answerable = question && (item.state === 'open' || item.state === 'snoozed')
-  const send = (action, extra) => act({ key: item.key, action, count: item.count, ...extra })
+  const send = (action, extra) => act({ key: item.key, action, count: item.count, last_seen: item.last_seen, ...extra })
   const options = question ? [...item.options].sort((a, b) => Number(b.recommended) - Number(a.recommended)) : []
   const long = (item.text || '').length > 280 || (item.text || '').split('\n').length > 4
   const json = question ? null : parseJson(item.text)
@@ -763,6 +763,8 @@ function Item({ ctx, item, act, busy, showSection, active, reviewInBar }) {
         ] }),
       question && (!answerable || item.state === 'snoozed') && STATE_LINE[item.state] &&
         jsx('div', { className: 'acl-item-status', children: STATE_LINE[item.state](item) }),
+      !question && item.snooze_until && jsx('div', { className: 'acl-item-status',
+        children: `Snoozed until ${new Date(item.snooze_until * 1000).toLocaleString()}` }),
       answerable && !revising && jsxs('div', { className: 'acl-actions', children: [
         ...options.map(o => jsx(Button, {
           key: o.action, size: 'sm', variant: o.recommended ? 'default' : 'outline', disabled: busy,
@@ -803,6 +805,9 @@ function Item({ ctx, item, act, busy, showSection, active, reviewInBar }) {
           onClick: () => { setWorkNote(''); setWorking(v => !v) }, children: 'Work on it' }),
         jsx(Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: () => send(item.read ? 'unread' : 'read'),
           children: item.read ? 'Mark unread' : 'Mark read' }),
+        jsx(Button, { size: 'sm', variant: 'ghost', disabled: busy,
+          onClick: () => send(item.snooze_until ? 'unsnooze' : 'snooze'),
+          children: item.snooze_until ? 'End snooze' : 'Snooze 1d' }),
         jsx(Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: () => send('clear'), children: 'Clear' })
       ] }),
       !question && !item.cleared && working && jsx(WorkForm, { ctx, item, active, note: workNote, close: () => setWorking(false) }, workNote),

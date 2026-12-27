@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.2
+
+- **Snooze 1d** on every uncleared notice hides it from Waiting, unread counts, badges, pop-ups, bulk actions and Review all for 24 hours. All still shows it with its wake time and **End snooze**. It returns unread when the day ends. A repeat updates the notice and count without waking it, unless the new level is worse than the level when snoozed; that wakes it unread. Snooze and End snooze apply only to the exact count and last-seen post shown. Clear ends a snooze, and active snoozes are protected from purge. Existing `inbox.db` files gain the snooze columns on open. `inbox_review` offers the same choices.
+
 ## 0.4.1
 
 - **Open in new chat** marks its notice read once the chat and draft open, for both the one-click notice action and Work on it. Failed opens leave it unread; opening the form alone changes nothing. The mark is conditional on the same count and first-seen timestamp, and never clears the notice or changes a newer repeat or cleared notice.

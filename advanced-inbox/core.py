@@ -49,12 +49,12 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS notice(
   key TEXT PRIMARY KEY, section TEXT NOT NULL, level TEXT NOT NULL, title TEXT, text TEXT, profile TEXT,
   source TEXT, task TEXT, board TEXT, count INTEGER NOT NULL DEFAULT 1, first_seen REAL, last_seen REAL,
-  read_at REAL, cleared_at REAL, actions TEXT, note TEXT, fix_claim REAL);
+  read_at REAL, cleared_at REAL, actions TEXT, note TEXT, fix_claim REAL, snooze_until REAL, snooze_level TEXT);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 """
 # Columns added after 0.1.5; an older inbox.db gets them on open. ``fix_claim``: when the last fix on this notice started,
 # negative once it ended, NULL when none ran.
-LATER_COLUMNS = {"actions": "TEXT", "note": "TEXT", "fix_claim": "REAL"}
+LATER_COLUMNS = {"actions": "TEXT", "note": "TEXT", "fix_claim": "REAL", "snooze_until": "REAL", "snooze_level": "TEXT"}
 
 
 def clean_actions(raw: Any, section: str) -> Optional[str]:
@@ -282,6 +282,12 @@ class Store:
                 sets = ", ".join(f"{k}=?" for k in fields)
                 self.db.execute(f"UPDATE notice SET {sets}, count=count+1, last_seen=?, read_at=NULL, "
                                 "cleared_at=NULL, note=NULL WHERE key=?", (*fields.values(), ev["ts"], ev["key"]))
+                # A worse repeat wakes a snoozed notice; compare against the level when snoozed, before updating it.
+                old = self.db.execute("SELECT snooze_until, snooze_level FROM notice WHERE key=?", (ev["key"],)).fetchone()
+                if old and old["snooze_until"] and old["snooze_until"] > self.clock():
+                    rank = {"info": 0, "success": 0, "warning": 1, "error": 2}
+                    if rank.get(ev["level"], 0) > rank.get(old["snooze_level"], 0):
+                        self.db.execute("UPDATE notice SET snooze_until=NULL, snooze_level=NULL WHERE key=?", (ev["key"],))
                 how = "repeat"
             else:
                 cols = ", ".join(fields)
@@ -324,19 +330,36 @@ class Store:
                                "AND cleared_at IS NULL AND read_at IS NULL",
                                (self.clock(), key, count, first_seen)).rowcount > 0
 
+    def waiting_notices(self) -> list[dict]:
+        """Uncleared notices not snoozed beyond the store's current time."""
+        return [dict(r) for r in self.db.execute("SELECT * FROM notice WHERE cleared_at IS NULL "
+                                                "AND (snooze_until IS NULL OR snooze_until<=?) ORDER BY last_seen DESC",
+                                                (self.clock(),))]
+
+    def snooze(self, key: str, count: int, last_seen: float) -> bool:
+        """Snooze exactly the post shown for 24 hours. A repeat or a cleared post is left alone."""
+        now = self.clock()
+        return self.db.execute("UPDATE notice SET snooze_until=?, snooze_level=level, read_at=NULL "
+                               "WHERE key=? AND count=? AND last_seen=? AND cleared_at IS NULL "
+                               "AND (snooze_until IS NULL OR snooze_until<=?)",
+                               (now + DAY, key, count, last_seen, now)).rowcount > 0
+
     def clear(self, keys: list) -> int:
         if not keys:
             return 0
         marks, now = ",".join("?" * len(keys)), self.clock()
-        return self.db.execute(f"UPDATE notice SET cleared_at=?, read_at=COALESCE(read_at, ?) WHERE key IN "
+        return self.db.execute(f"UPDATE notice SET cleared_at=?, read_at=COALESCE(read_at, ?), "
+                               f"snooze_until=NULL, snooze_level=NULL WHERE key IN "
                                f"({marks}) AND cleared_at IS NULL", (now, now, *keys)).rowcount
 
     def settle(self, key: str, count: int, last_seen: float, clear: bool) -> bool:
         """Mark one notice read, or clear it, only while it is still the post the owner decided on."""
         now = self.clock()
-        return self.db.execute("UPDATE notice SET read_at=COALESCE(read_at, ?), cleared_at=? WHERE key=? AND count=? "
-                               "AND last_seen=? AND cleared_at IS NULL",
-                               (now, now if clear else None, key, count, last_seen)).rowcount > 0
+        return self.db.execute("UPDATE notice SET read_at=COALESCE(read_at, ?), cleared_at=?, "
+                               "snooze_until=CASE WHEN ? THEN NULL ELSE snooze_until END, "
+                               "snooze_level=CASE WHEN ? THEN NULL ELSE snooze_level END "
+                               "WHERE key=? AND count=? AND last_seen=? AND cleared_at IS NULL",
+                               (now, now if clear else None, clear, clear, key, count, last_seen)).rowcount > 0
 
     @contextlib.contextmanager
     def fix_lock(self, key: str) -> Iterator[bool]:
@@ -397,9 +420,10 @@ class Store:
         by default and so may never be read or cleared: it also goes once it was last posted ``KEEP_DAYS`` ago."""
         cutoff = self.clock() - KEEP_DAYS * DAY
         return self.db.execute(
-            "DELETE FROM notice WHERE cleared_at<? OR (cleared_at IS NULL AND read_at<?) OR (section='kanban' AND "
-            "level='success' AND substr(key, 1, ?)=? AND last_seen<?)",
-            (cutoff, cutoff, len(WAIT_KEY_PREFIX), WAIT_KEY_PREFIX, cutoff)).rowcount
+            "DELETE FROM notice WHERE (snooze_until IS NULL OR snooze_until<=?) AND "
+            "(cleared_at<? OR (cleared_at IS NULL AND read_at<?) OR (section='kanban' AND "
+            "level='success' AND substr(key, 1, ?)=? AND last_seen<?))",
+            (self.clock(), cutoff, cutoff, len(WAIT_KEY_PREFIX), WAIT_KEY_PREFIX, cutoff)).rowcount
 
     def touch(self) -> None:
         """A Desktop window opened the Inbox: route ``auto`` sends notices here for a while."""
