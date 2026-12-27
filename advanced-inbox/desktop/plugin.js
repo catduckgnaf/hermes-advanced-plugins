@@ -52,7 +52,8 @@ const CSS = `
 .acl-inbox-bar-fill{flex:1}
 .acl-inbox-bulk{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .acl-inbox-list{display:flex;flex-direction:column}
-.acl-item{position:relative;padding:12px 0 12px 16px;border-top:1px solid var(--ui-stroke-secondary);display:flex;flex-direction:column;gap:5px}
+.acl-item{position:relative;padding:12px 0 12px 22px;border-top:1px solid var(--ui-stroke-secondary);display:flex;flex-direction:column;gap:5px}
+.acl-item-select{position:absolute;left:0;top:14px;width:16px;height:16px;accent-color:var(--ui-accent)}
 .acl-item:first-child{border-top:none;padding-top:4px}
 .acl-item-dot{position:absolute;left:2px;top:19px;width:6px;height:6px;border-radius:50%;background:var(--ui-accent)}
 .acl-item:first-child .acl-item-dot{top:11px}
@@ -594,6 +595,76 @@ function draftWork(ctx, item, { profile, instructions = '' }) {
   })
 }
 
+function applySelected(ctx, selected, action) {
+  return (async () => {
+    let skipped = 0
+    const failed = []
+    for (const item of selected) {
+      try {
+        const res = await ctx.rest('/act', { method: 'POST', body: { key: item.key, count: item.count,
+          last_seen: item.last_seen, action } })
+        if (res?.changed) skipped++
+      } catch (err) {
+        failed.push(item)
+      }
+    }
+    return { skipped, failed }
+  })()
+}
+
+function staleSelectedNotices(items, selected) {
+  const current = new Map(items.map(item => [item.key, item]))
+  return Object.keys(selected).filter(key => {
+    const item = current.get(key)
+    const snapshot = selected[key]
+    return !item || item.cleared || snapshot.count !== item.count || snapshot.last_seen !== item.last_seen
+  }).map(key => current.get(key) || selected[key])
+}
+
+function selectedNotices(items, selected, selectionOrder) {
+  return selectionOrder.map(key => {
+    const snapshot = selected[key]
+    if (!snapshot || snapshot.type !== 'notice') return null
+    // Keep the selection-time identity even if the current Waiting/filter view no longer returns it.
+    // The backend validates count and last_seen and reports changed or cleared notices as skipped.
+    const current = items.find(item => item.key === key)
+    return current && current.count === snapshot.count && current.last_seen === snapshot.last_seen && !current.cleared
+      ? { ...snapshot, ...current } : snapshot
+  }).filter(Boolean)
+}
+
+function selectedProfileName(items, activeProfile) {
+  const profiles = items.map(item => item.profile)
+  return profiles.length > 0 && profiles.every(profile => profile && profile === profiles[0])
+    ? profiles[0] : (activeProfile || 'active profile')
+}
+
+function openManyWork(ctx, selected) {
+  return (async () => {
+    try {
+      const requests = selected.map(i => ({ key: i.key, count: i.count, last_seen: i.last_seen }))
+      const res = await ctx.rest('/work-many', { method: 'POST', body: { notices: requests } })
+      if (!res?.ok) {
+        host.notify({ kind: 'info', message: res?.message || 'No selected notices are still available.' })
+        return { ok: false }
+      }
+      if (res.skipped?.length) host.notify({ kind: 'info', message: `Skipped ${res.skipped.length} changed or cleared notice${res.skipped.length === 1 ? '' : 's'}.` })
+      const opened = await inNewChat(ctx, res.profile, async box => ((await box.getDraft('new')) || '').trim()
+        ? box.insertText('new', res.prompt) : box.setDraft('new', res.prompt))
+      if (opened) {
+        for (const item of res.notices) {
+          try { await ctx.rest('/work-read', { method: 'POST', body: { key: item.key, count: item.count, first_seen: item.first_seen } }) }
+          catch (err) { host.notifyError(err, 'Could not mark a notice read') }
+        }
+      }
+      return { ok: opened }
+    } catch (err) {
+      host.notifyError(err, 'Could not open selected notices')
+      return { ok: false }
+    }
+  })()
+}
+
 // Chat actions submit the prompt the source plugin gives at click time, in a newly created visible chat.
 function chatAction(ctx, item, action) {
   return once(item, async () => {
@@ -708,7 +779,7 @@ function Meta({ item, showSection }) {
   ] })
 }
 
-function Item({ ctx, item, act, busy, showSection, active, reviewInBar }) {
+function Item({ ctx, item, act, busy, showSection, active, reviewInBar, selected, onSelect }) {
   const profileQuery = useProfiles()
   const from = sourceProfile(item, profileQuery.profiles, active)
   const [working, setWorking] = useState(false)
@@ -751,6 +822,9 @@ function Item({ ctx, item, act, busy, showSection, active, reviewInBar }) {
 
   return jsxs('article', { className: 'acl-item', 'data-state': item.state, 'data-read': item.read,
     'data-cleared': item.cleared, children: [
+      !question && !item.cleared && jsx('input', { type: 'checkbox', checked: !!selected,
+        'aria-label': `Select ${item.title || 'notice'} for bulk action`, onClick: e => e.stopPropagation(),
+        onChange: () => onSelect(item), className: 'acl-item-select' }),
       !item.read && jsx('span', { className: 'acl-item-dot', 'aria-label': 'Unread' }),
       jsxs('div', { className: 'acl-item-main', role: 'button', tabIndex: 0, onClick: onOpen,
         onKeyDown: e => { if (e.key === 'Enter') onOpen() }, children: [
@@ -816,16 +890,36 @@ function Item({ ctx, item, act, busy, showSection, active, reviewInBar }) {
     ] })
 }
 
+function clearSelection(setSelected, setSelectionOrder) {
+  setSelected({})
+  setSelectionOrder([])
+}
+
 function InboxPage({ ctx }) {
   const [view, setView] = useState('waiting')
+  const [selected, setSelected] = useState({})
+  const [selectionOrder, setSelectionOrder] = useState([])
+  const [multiBusy, setMultiBusy] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
   const [section, setSection] = useState(() => ctx.storage.get('section', 'all'))
-  const pick = id => { setSection(id); ctx.storage.set('section', id) }
+  const pick = id => {
+    setSection(id); ctx.storage.set('section', id)
+    setSelected(current => Object.fromEntries(Object.entries(current).filter(([, i]) => id === 'all' || i.section === id)))
+    setSelectionOrder(current => current.filter(key => id === 'all' || selected[key]?.section === id))
+  }
   const [filter, setFilter] = useState(() => {
     const saved = ctx.storage.get('filter', 'any')
     return FILTER_QUERY[saved] === undefined ? 'any' : saved
   })
-  const pickFilter = id => { setFilter(id); ctx.storage.set('filter', id) }
+  const pickFilter = id => {
+    setFilter(id); ctx.storage.set('filter', id)
+    setSelected(current => Object.fromEntries(Object.entries(current).filter(([, i]) =>
+      id === 'any' || (id === 'unread' ? !i.read : i.type === 'notice' && i.level === 'error'))))
+    setSelectionOrder(current => current.filter(key => {
+      const item = selected[key]
+      return item && (id === 'any' || (id === 'unread' ? !item.read : item.type === 'notice' && item.level === 'error'))
+    }))
+  }
   const filtered = filter !== 'any'
   // "Show them here": successful Wait released notices the setting hides, for this page visit only.
   const [revealed, setRevealed] = useState(false)
@@ -848,6 +942,35 @@ function InboxPage({ ctx }) {
   const sections = data?.sections || {}
   const items = (data?.items || []).filter(i => section === 'all' || i.section === section)
   const scope = section === 'all' ? null : section
+  const selectedItems = selectedNotices(items, selected, selectionOrder)
+  const staleSelected = staleSelectedNotices(items, selected)
+  const toggleSelected = item => {
+    if (selected[item.key]) {
+      setSelected(current => { const next = { ...current }; delete next[item.key]; return next })
+      setSelectionOrder(current => current.filter(key => key !== item.key))
+    } else {
+      setSelected(current => ({ ...current, [item.key]: { key: item.key, count: item.count, last_seen: item.last_seen, section: item.section,
+        type: item.type, level: item.level, read: item.read, profile: item.profile } }))
+      setSelectionOrder(current => [...current, item.key])
+    }
+  }
+  const bulkSelected = async action => {
+    setMultiBusy(true)
+    const current = selectedItems.slice()
+    const { skipped, failed } = await applySelected(ctx, current, action)
+    if (skipped) host.notify({ kind: 'info', message: `Skipped ${skipped} notice${skipped === 1 ? '' : 's'} that changed since selection.` })
+    if (failed.length) {
+      host.notify({ kind: 'warning', message: `${current.length - failed.length} notice${current.length - failed.length === 1 ? '' : 's'} updated; ${failed.length} could not be updated and remain selected.` })
+      const remaining = new Set(failed.map(item => item.key))
+      setSelected(Object.fromEntries(current.filter(item => remaining.has(item.key)).map(item => [item.key, selected[item.key]])))
+      setSelectionOrder(currentOrder => currentOrder.filter(key => remaining.has(key)))
+    } else {
+      setSelected({})
+      setSelectionOrder([])
+    }
+    setMultiBusy(false)
+    queryClient.invalidateQueries({ queryKey: KEY })
+  }
   // With a filter on, each tab counts what the filter keeps there; without one, what is unread.
   const tab = id => {
     const n = id === 'all' ? (filtered ? data?.matching : data?.unread)
@@ -876,7 +999,7 @@ function InboxPage({ ctx }) {
     query.isFetching && jsx(GlyphSpinner, { ariaLabel: 'Refreshing' }),
     jsx(Button, { size: 'sm', variant: showSettings ? 'secondary' : 'ghost', onClick: () => setShowSettings(v => !v),
       'aria-pressed': showSettings, children: 'Settings' }),
-    jsx(SegmentedControl, { value: view, onChange: setView,
+    jsx(SegmentedControl, { value: view, onChange: id => { setView(id); clearSelection(setSelected, setSelectionOrder) },
       options: [{ id: 'waiting', label: 'Waiting' }, { id: 'all', label: 'All' }] })
   ] })
 
@@ -885,15 +1008,27 @@ function InboxPage({ ctx }) {
     jsx(SegmentedControl, { value: filter, onChange: pickFilter, options: FILTERS }),
     jsx('span', { className: 'acl-inbox-bar-fill' }),
     // Bulk actions work on the whole section; under Errors they would reach notices the filter hides.
-    view === 'waiting' && jsxs('div', { className: 'acl-inbox-bulk', children: [
-      reviewInBar && jsx(Button, { size: 'sm', disabled: reviewing || !toReview, onClick: () => void review(),
+    jsxs('div', { className: 'acl-inbox-bulk', children: [
+      (selectedItems.length > 0 || staleSelected.length > 0) && jsxs('div', { className: 'acl-inbox-bulk', role: 'group', 'aria-label': 'Selected notices', children: [
+          staleSelected.length > 0 && jsx('span', { role: 'status', children: `${staleSelected.length} selected notice${staleSelected.length === 1 ? ' is' : 's are'} changed, cleared, or no longer in this view. Unselect and choose a current notice.` }),
+          selectedItems.length > 0 && jsx('span', { role: 'status', children: `${selectedItems.length} selected${selectedItems.length > 10 ? ' · Open a chat supports up to 10 notices' : ''}` }),
+          jsx(Button, { size: 'sm', disabled: multiBusy || selectedItems.length === 0 || selectedItems.length > 10, onClick: async () => {
+            setMultiBusy(true); const result = await openManyWork(ctx, selectedItems); setMultiBusy(false)
+            if (result.ok) clearSelection(setSelected, setSelectionOrder)
+          }, children: `Open ${selectedItems.length} in one chat in ${selectedProfileName(selectedItems, data?.active_profile)}` }),
+          jsx(Button, { size: 'sm', variant: 'ghost', disabled: multiBusy || selectedItems.length === 0, onClick: () => void bulkSelected('read'), children: 'Mark read' }),
+          jsx(Button, { size: 'sm', variant: 'ghost', disabled: multiBusy || selectedItems.length === 0, onClick: () => void bulkSelected('snooze'), children: 'Snooze 1d' }),
+          jsx(Button, { size: 'sm', variant: 'ghost', disabled: multiBusy || selectedItems.length === 0, onClick: () => void bulkSelected('clear'), children: 'Clear' }),
+          jsx(Button, { size: 'sm', variant: 'ghost', disabled: multiBusy, onClick: () => clearSelection(setSelected, setSelectionOrder), children: 'Unselect' })
+        ] }),
+        view === 'waiting' && reviewInBar && jsx(Button, { size: 'sm', disabled: reviewing || !toReview, onClick: () => void review(),
         title: section === 'skill-review'
           ? 'Opens a chat that goes through the waiting skill review and asks you before each decision. Proposals asked one by one are answered below.'
           : `Opens a chat that goes through the ${toReview === 1 ? 'item' : `${toReview} items`} shown here and asks you before each change.`,
         children: toReview ? `Review all ${toReview}` : 'Review all' }),
-      filter !== 'errors' && jsx(Button, { size: 'sm', variant: 'ghost', disabled: bulk.isPending || !unreadHere,
+      view === 'waiting' && filter !== 'errors' && jsx(Button, { size: 'sm', variant: 'ghost', disabled: bulk.isPending || !unreadHere,
         onClick: () => bulk.mutate({ action: 'read', section: scope }), children: 'Mark all read' }),
-      filter !== 'errors' && jsx(Button, { size: 'sm', variant: 'ghost', disabled: bulk.isPending || !readNotices,
+      view === 'waiting' && filter !== 'errors' && jsx(Button, { size: 'sm', variant: 'ghost', disabled: bulk.isPending || !readNotices,
         title: 'Clear the notices already read. Questions are never cleared in bulk.',
         onClick: () => bulk.mutate({ action: 'clear', section: scope }), children: 'Clear read' })
     ] })
@@ -914,7 +1049,8 @@ function InboxPage({ ctx }) {
         description: 'Questions, skill and memory proposals, cron failures, Kanban waits, alerts and custom notices show up here.' })
   } else {
     body = jsx('div', { className: 'acl-inbox-list', children: items.map(item =>
-      jsx(Item, { ctx, item, active: data.active_profile, busy: act.isPending, showSection: section === 'all', reviewInBar, act: b => act.mutate(b) },
+      jsx(Item, { ctx, item, active: data.active_profile, busy: act.isPending, showSection: section === 'all', reviewInBar,
+        selected: !!selected[item.key], onSelect: toggleSelected, act: b => act.mutate(b) },
         `${item.key}:${item.count}`)) })
   }
 

@@ -82,6 +82,10 @@ class WorkRead(BaseModel):
     first_seen: float
 
 
+class WorkMany(BaseModel):
+    notices: list[dict] = Field(min_length=1, max_length=10)
+
+
 class RunStart(Work):
     retry: bool = False
 
@@ -149,6 +153,12 @@ def bulk(body: Bulk) -> dict:
 def work_prompt(body: Work) -> dict:
     """The draft for Open in new chat. Records and sends nothing."""
     return _hub().work_prompt(body.key, body.count, body.profile, body.instructions)
+
+
+@router.post("/work-many")
+def work_many(body: WorkMany) -> dict:
+    """Build one draft from selected stored notices; the page sends identities, not notice text."""
+    return _hub().work_many(body.notices)
 
 
 @router.post("/work-read")

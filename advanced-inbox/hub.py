@@ -654,6 +654,31 @@ class Hub:
         before = [r for r in mine if r["count"] != row["count"] and r["state"] in runbook.ACTIVE]
         return {"run": runbook.public(now), "earlier_run": runbook.public(before[-1]) if before else None}
 
+    def work_many(self, requests: list[dict]) -> dict:
+        """Prepare one draft from the exact stored notice versions the page selected."""
+        if not requests or len(requests) > 10:
+            return {"ok": False, "message": "Choose between 1 and 10 notices."}
+        rows, skipped, used = [], [], set()
+        with core.Store(self.store_path) as st:
+            for req in requests:
+                key = str(req.get("key") or "")
+                if not key or key in used:
+                    continue
+                used.add(key)
+                row = st.get(key)
+                if (row is None or row["cleared_at"] is not None or row["count"] != req.get("count")
+                        or row["last_seen"] != req.get("last_seen")):
+                    skipped.append(key)
+                else:
+                    rows.append(row)
+        if not rows:
+            return {"ok": False, "message": "Those notices changed or were cleared. Refresh and select them again.",
+                    "skipped": skipped}
+        profiles = {r["profile"] for r in rows}
+        profile = next(iter(profiles)) if len(profiles) == 1 and next(iter(profiles)) else core.active_profile()
+        return {"ok": True, "profile": profile, "notices": rows, "skipped": skipped,
+                "prompt": work.build_many_prompt(rows)}
+
     def work_prompt(self, key: str, count: int, profile: str, instructions: str = "") -> dict:
         """The prompt for Open in new chat, as a draft the owner edits and sends. Nothing is recorded or sent."""
         if not core.PROFILE_RE.match(str(profile or "")):
