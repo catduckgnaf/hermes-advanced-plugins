@@ -612,6 +612,12 @@ function applySelected(ctx, selected, action) {
   })()
 }
 
+function selectedProfileName(items, activeProfile) {
+  const profiles = items.map(item => item.profile)
+  return profiles.length > 0 && profiles.every(profile => profile && profile === profiles[0])
+    ? profiles[0] : (activeProfile || 'active profile')
+}
+
 function openManyWork(ctx, selected) {
   return (async () => {
     try {
@@ -971,8 +977,7 @@ function InboxPage({ ctx }) {
           jsx(Button, { size: 'sm', disabled: multiBusy || selectedItems.length === 0 || selectedItems.length > 10, onClick: async () => {
             setMultiBusy(true); const result = await openManyWork(ctx, selectedItems); setMultiBusy(false)
             if (result.ok) setSelected({})
-          }, children: `Open ${selectedItems.length} in one chat in ${new Set(selectedItems.map(i => i.profile).filter(Boolean)).size === 1
-            ? selectedItems.find(i => i.profile)?.profile : (data?.active_profile || 'active profile')}` }),
+          }, children: `Open ${selectedItems.length} in one chat in ${selectedProfileName(selectedItems, data?.active_profile)}` }),
           jsx(Button, { size: 'sm', variant: 'ghost', disabled: multiBusy || selectedItems.length === 0, onClick: () => void bulkSelected('read'), children: 'Mark read' }),
           jsx(Button, { size: 'sm', variant: 'ghost', disabled: multiBusy || selectedItems.length === 0, onClick: () => void bulkSelected('snooze'), children: 'Snooze 1d' }),
           jsx(Button, { size: 'sm', variant: 'ghost', disabled: multiBusy || selectedItems.length === 0, onClick: () => void bulkSelected('clear'), children: 'Clear' }),

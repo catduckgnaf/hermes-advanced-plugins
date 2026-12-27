@@ -180,6 +180,12 @@ out.multi = await run({ workMany: { ok: true, profile: 'garden', prompt: 'TWO NO
   { key: 'cron:first', count: 1, last_seen: 1000 }, { key: 'cron:second', count: 2, last_seen: 2000 }
 ]))
 out.multiFront = front; out.multiRest = rest; out.multiNotes = notes
+out.profileNames = [
+  __t.selectedProfileName([{ profile: 'garden' }, { profile: 'garden' }], 'kitchen'),
+  __t.selectedProfileName([{ profile: 'garden' }, {}], 'kitchen'),
+  __t.selectedProfileName([{ profile: 'garden' }, { profile: 'kitchen' }], 'active'),
+  __t.selectedProfileName([{}], 'kitchen'),
+]
 out.selectedActions = {}
 for (const action of ['read', 'snooze', 'clear']) {
   out.selectedActions[action] = await run({}, () => __t.applySelected(ctx, [
@@ -320,7 +326,7 @@ def page(tmp_path_factory):
     source = (SRC.replace("'@hermes/plugin-sdk'", "'./sdk.mjs'").replace("from 'react'", "from './react.mjs'")
               .replace("'react/jsx-runtime'", "'./jsx.mjs'"))
     (tmp / "plugin.mjs").write_text(source + "\nexport const __t = { startWork, retryWork, draftWork, chatAction, cancelRun, "
-                                    "parseJson, JsonView, RunStatus, WorkForm, Item, Button, Badge, Select, openManyWork, applySelected }\n", encoding="utf-8")
+                                    "parseJson, JsonView, RunStatus, WorkForm, Item, Button, Badge, Select, openManyWork, applySelected, selectedProfileName }\n", encoding="utf-8")
     shutil.copy(Path(__file__).with_name("desktop_gateway.mjs"), tmp)
     (tmp / "run.mjs").write_text(HARNESS, encoding="utf-8")
     done = subprocess.run(["node", "run.mjs"], cwd=tmp, text=True, capture_output=True, timeout=60)
@@ -408,6 +414,10 @@ def test_open_in_new_chat_marks_the_notice_read_only_after_the_chat_opens(page):
     assert page["draftKept"] == ["newChat", "insertText"]  # text already waiting there is kept
     assert page["draftNoBox"] == {"ok": False} and "did not answer" in page["draftNoBoxNotes"][0]
     assert [r[0] for r in page["draftNoBoxRest"]] == ["/work-prompt"]
+
+
+def test_batch_chat_profile_label_matches_backend_profile_selection(page):
+    assert page["profileNames"] == ["garden", "kitchen", "active", "kitchen"]
 
 
 def test_several_selected_notices_open_one_chat_with_one_draft_and_mark_only_them_read(page):
