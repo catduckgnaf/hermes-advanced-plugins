@@ -482,3 +482,13 @@ def test_host_spool_shared_inbox_path_is_explicit(monkeypatch, tmp_path):
     monkeypatch.setenv('ADVANCED_CLARIFY_SHARED_INBOX', '1')
     monkeypatch.delenv('ADVANCED_CLARIFY_DIR', raising=False)
     assert spool.data_dir() == root / 'plugin-data' / 'advanced-clarify'
+
+
+def test_cli_profiles_flag_is_not_taken_by_hermes(env):
+    scan = pytest.importorskip("hermes_cli._parser").scan_profile_flag
+    argv = ["clarify", "ask", "--key", "dns:pick", "--for-profile", "work", "--for-profile", "home", "Which DNS?"]
+    assert scan(argv) == (None, 0, None)   # Hermes strips its own flags from argv before the plugin parses
+    assert _cli(argv[1:]) == 0
+    st = acl.store()
+    st.ingest_spool(env)
+    assert core.profiles_of(st.get("dns:pick")) == ["work", "home"]

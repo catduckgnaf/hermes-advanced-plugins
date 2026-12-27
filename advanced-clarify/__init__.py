@@ -824,7 +824,8 @@ def _cli_setup(parser: Any) -> None:
     a.add_argument("--need")
     a.add_argument("--option", action="append", default=[], metavar="LABEL")
     a.add_argument("--recommended")
-    a.add_argument("--profile", dest="profiles", action="append", help="Profile this question applies to (repeatable)")
+    # Not --profile: Hermes takes that one as its own profile switch before this parser sees it.
+    a.add_argument("--for-profile", dest="profiles", action="append", help="Profile this question applies to (repeatable)")
     a.add_argument("--inbox-only", action="store_true", help="Answer in the Advanced Inbox only, never Telegram")
     a.add_argument("text", nargs="?", default="")
     for name, text in (("clear", "The problem went away: mark it resolved"),

@@ -76,7 +76,7 @@ It also runs as `PYTHONPATH=<plugin dir> python3 -m clarify_spool ...`. It uses 
 
 | Command | What it does |
 | --- | --- |
-| `hermes clarify ask --key KEY [--title T] [--why W] [--need N] [--option LABEL ...] [--recommended LABEL] [--profile PROFILE ...] "text"` | Ask, or repeat, a question |
+| `hermes clarify ask --key KEY [--title T] [--why W] [--need N] [--option LABEL ...] [--recommended LABEL] [--for-profile PROFILE ...] "text"` | Ask, or repeat, a question |
 | `hermes clarify clear --key KEY` | The problem went away: resolve it and edit its message |
 | `hermes clarify answer --key KEY` | Print the last answer: a button label, or `revise: <text>` (exit 0 answered, 1 not yet, 2 unknown key) |
 | `hermes clarify ask ... --inbox-only` | Ask in the Advanced Inbox only, never on Telegram |
@@ -86,7 +86,7 @@ It also runs as `PYTHONPATH=<plugin dir> python3 -m clarify_spool ...`. It uses 
 | `/clarify-review revise KEY text` | Store a revision for an open question |
 | `clarify_later` tool | `question`, `why`, `options[{label, description}]`, `recommended`, optional `key` and `profiles` |
 
-Questions show their target profiles in the Inbox, Telegram and Kanban. Pass `profiles` to `clarify_later`, or repeat `--profile` on `hermes clarify ask`; if omitted, the asking profile is used. Keys: letters, digits and `._:/@-`, up to 120 characters, for example `backup:nightly`.
+Questions show their target profiles in the Inbox, Telegram and Kanban. Pass `profiles` to `clarify_later`, or repeat `--for-profile` on `hermes clarify ask`; if omitted, the asking profile is used. (`hermes --profile` picks which profile the command runs in, as everywhere in Hermes.) Keys: letters, digits and `._:/@-`, up to 120 characters, for example `backup:nightly`.
 
 ## Configure
 

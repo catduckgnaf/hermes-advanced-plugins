@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.3
+
+- `hermes clarify ask` names the profiles a question applies to with `--for-profile`. The `--profile` flag from 1.2.2 never reached the plugin: Hermes reads it as its own profile switch, so the question was filed in that profile. `clarify_spool.py ask` accepts both spellings.
+
 ## 1.2.2
 
 - Every question shows the profiles it applies to, in the Advanced Inbox, Telegram and Kanban. `clarify_later` takes `profiles`, and `hermes clarify ask` and `clarify_spool.py ask` take a repeatable `--profile`; the default is the asking profile.
