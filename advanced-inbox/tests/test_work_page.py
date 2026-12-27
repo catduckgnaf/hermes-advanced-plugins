@@ -362,6 +362,10 @@ def test_background_start_is_detached_and_names_its_profile(page):
                                                 "instructions": "be brief", "retry": False}]
 
 
+def test_unselect_button_clears_selection_and_its_order():
+    assert "onClick: () => clearSelection(setSelected, setSelectionOrder), children: 'Unselect'" in SRC
+
+
 def test_a_profile_on_the_shared_socket_is_checked_on_that_socket(page):
     # Desktop adds the profile to the first ask and the gateway refuses it, so the window's socket is asked without one;
     # it must also serve the profile, or its answer says nothing about the run's gateway.

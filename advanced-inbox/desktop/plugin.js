@@ -1003,7 +1003,7 @@ function InboxPage({ ctx }) {
           jsx(Button, { size: 'sm', variant: 'ghost', disabled: multiBusy || selectedItems.length === 0, onClick: () => void bulkSelected('read'), children: 'Mark read' }),
           jsx(Button, { size: 'sm', variant: 'ghost', disabled: multiBusy || selectedItems.length === 0, onClick: () => void bulkSelected('snooze'), children: 'Snooze 1d' }),
           jsx(Button, { size: 'sm', variant: 'ghost', disabled: multiBusy || selectedItems.length === 0, onClick: () => void bulkSelected('clear'), children: 'Clear' }),
-          jsx(Button, { size: 'sm', variant: 'ghost', disabled: multiBusy, onClick: () => setSelected({}), children: 'Unselect' })
+          jsx(Button, { size: 'sm', variant: 'ghost', disabled: multiBusy, onClick: () => clearSelection(setSelected, setSelectionOrder), children: 'Unselect' })
         ] }),
         view === 'waiting' && reviewInBar && jsx(Button, { size: 'sm', disabled: reviewing || !toReview, onClick: () => void review(),
         title: section === 'skill-review'
