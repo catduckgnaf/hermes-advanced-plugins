@@ -190,15 +190,21 @@ out.selectionOrder = __t.selectedNotices([
   { key: 'cron:first', count: 1, last_seen: 1000, type: 'notice' },
   { key: 'cron:second', count: 2, last_seen: 2000, type: 'notice' },
 ], {
-  'cron:second': { count: 2, last_seen: 2000 },
-  'cron:first': { count: 1, last_seen: 1000 },
+  'cron:second': { count: 2, last_seen: 2000, type: 'notice' },
+  'cron:first': { count: 1, last_seen: 1000, type: 'notice' },
 }, ['cron:second', 'cron:first']).map(item => item.key)
+out.missingSelection = __t.selectedNotices([], {
+  'cron:gone': { key: 'cron:gone', count: 4, last_seen: 4000, section: 'cron', type: 'notice', level: 'error', read: false, profile: 'garden' },
+}, ['cron:gone']).map(item => item.key)
+out.missingStale = __t.staleSelectedNotices([], {
+  'cron:gone': { key: 'cron:gone', count: 4, last_seen: 4000, section: 'cron', type: 'notice' },
+}).map(item => item.key)
 out.integerSelectionOrder = __t.selectedNotices([
   { key: '10', count: 1, last_seen: 1000, type: 'notice' },
   { key: '2', count: 1, last_seen: 1000, type: 'notice' },
 ], {
-  '10': { count: 1, last_seen: 1000 },
-  '2': { count: 1, last_seen: 1000 },
+  '10': { count: 1, last_seen: 1000, type: 'notice' },
+  '2': { count: 1, last_seen: 1000, type: 'notice' },
 }, ['10', '2']).map(item => item.key)
 out.clearedSelection = __t.staleSelectedNotices([
   { key: 'cron:cleared', count: 1, last_seen: 1000, type: 'notice', cleared: true },
@@ -363,6 +369,11 @@ def test_background_start_is_detached_and_names_its_profile(page):
     # Only the notice's identity, the profile and the owner's words leave the page.
     assert page["startRest"] == ["/run-start", {"key": "cron:feed-watch", "count": 1, "profile": "garden",
                                                 "instructions": "be brief", "retry": False}]
+
+
+def test_selected_notice_missing_from_current_results_is_reported_and_kept_for_backend_validation(page):
+    assert page["missingSelection"] == ["cron:gone"]
+    assert page["missingStale"] == ["cron:gone"]
 
 
 def test_successful_multi_open_clears_selection_and_its_order():

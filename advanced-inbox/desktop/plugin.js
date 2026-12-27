@@ -613,13 +613,24 @@ function applySelected(ctx, selected, action) {
 }
 
 function staleSelectedNotices(items, selected) {
-  return items.filter(item => selected[item.key] && (item.cleared ||
-    selected[item.key].count !== item.count || selected[item.key].last_seen !== item.last_seen))
+  const current = new Map(items.map(item => [item.key, item]))
+  return Object.keys(selected).filter(key => {
+    const item = current.get(key)
+    const snapshot = selected[key]
+    return !item || item.cleared || snapshot.count !== item.count || snapshot.last_seen !== item.last_seen
+  }).map(key => current.get(key) || selected[key])
 }
 
 function selectedNotices(items, selected, selectionOrder) {
-  return selectionOrder.map(key => items.find(i => i.key === key)).filter(i => i &&
-    selected[i.key].count === i.count && selected[i.key].last_seen === i.last_seen && i.type === 'notice' && !i.cleared)
+  return selectionOrder.map(key => {
+    const snapshot = selected[key]
+    if (!snapshot || snapshot.type !== 'notice') return null
+    // Keep the selection-time identity even if the current Waiting/filter view no longer returns it.
+    // The backend validates count and last_seen and reports changed or cleared notices as skipped.
+    const current = items.find(item => item.key === key)
+    return current && current.count === snapshot.count && current.last_seen === snapshot.last_seen && !current.cleared
+      ? { ...snapshot, ...current } : snapshot
+  }).filter(Boolean)
 }
 
 function selectedProfileName(items, activeProfile) {
@@ -939,7 +950,7 @@ function InboxPage({ ctx }) {
       setSelectionOrder(current => current.filter(key => key !== item.key))
     } else {
       setSelected(current => ({ ...current, [item.key]: { key: item.key, count: item.count, last_seen: item.last_seen, section: item.section,
-        type: item.type, level: item.level, read: item.read } }))
+        type: item.type, level: item.level, read: item.read, profile: item.profile } }))
       setSelectionOrder(current => [...current, item.key])
     }
   }
@@ -999,7 +1010,7 @@ function InboxPage({ ctx }) {
     // Bulk actions work on the whole section; under Errors they would reach notices the filter hides.
     jsxs('div', { className: 'acl-inbox-bulk', children: [
       (selectedItems.length > 0 || staleSelected.length > 0) && jsxs('div', { className: 'acl-inbox-bulk', role: 'group', 'aria-label': 'Selected notices', children: [
-          staleSelected.length > 0 && jsx('span', { role: 'status', children: `${staleSelected.length} changed or cleared notice${staleSelected.length === 1 ? ' was' : 's were'} skipped. Unselect and choose the current notice.` }),
+          staleSelected.length > 0 && jsx('span', { role: 'status', children: `${staleSelected.length} selected notice${staleSelected.length === 1 ? ' is' : 's are'} changed, cleared, or no longer in this view. Unselect and choose a current notice.` }),
           selectedItems.length > 0 && jsx('span', { role: 'status', children: `${selectedItems.length} selected${selectedItems.length > 10 ? ' · Open a chat supports up to 10 notices' : ''}` }),
           jsx(Button, { size: 'sm', disabled: multiBusy || selectedItems.length === 0 || selectedItems.length > 10, onClick: async () => {
             setMultiBusy(true); const result = await openManyWork(ctx, selectedItems); setMultiBusy(false)
