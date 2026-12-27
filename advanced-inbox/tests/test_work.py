@@ -585,7 +585,9 @@ def test_the_routes_ignore_a_prompt_or_command_from_the_client(env, monkeypatch)
     assert "EVIL" not in batch["prompt"]
     draft = client.post("/x/work-prompt", json=body).json()
     opened = client.post("/x/work-read", json={"key": KEY, "count": 1, "first_seen": row()["first_seen"]}).json()
-    assert opened == {"ok": True, "marked": True} and read()
+    assert opened == {"ok": True, "marked": True}
+    assert item(hub())["read"] and not item(hub(), "cron:batch")["read"]
+    assert hub().items()["unread"] == 1  # the other stored notice remains unread
     started = client.post("/x/run-start", json=body).json()
     assert draft["prompt"] == started["plan"]["prompt"] and "EVIL" not in json.dumps([draft, started])
     run = started["run"]["id"]
