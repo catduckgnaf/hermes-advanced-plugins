@@ -874,6 +874,11 @@ function Item({ ctx, item, act, busy, showSection, active, reviewInBar, selected
     ] })
 }
 
+function clearSelection(setSelected, setSelectionOrder) {
+  setSelected({})
+  setSelectionOrder([])
+}
+
 function InboxPage({ ctx }) {
   const [view, setView] = useState('waiting')
   const [selected, setSelected] = useState({})
@@ -978,7 +983,7 @@ function InboxPage({ ctx }) {
     query.isFetching && jsx(GlyphSpinner, { ariaLabel: 'Refreshing' }),
     jsx(Button, { size: 'sm', variant: showSettings ? 'secondary' : 'ghost', onClick: () => setShowSettings(v => !v),
       'aria-pressed': showSettings, children: 'Settings' }),
-    jsx(SegmentedControl, { value: view, onChange: id => { setView(id); setSelected({}) },
+    jsx(SegmentedControl, { value: view, onChange: id => { setView(id); clearSelection(setSelected, setSelectionOrder) },
       options: [{ id: 'waiting', label: 'Waiting' }, { id: 'all', label: 'All' }] })
   ] })
 
