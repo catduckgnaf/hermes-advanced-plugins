@@ -350,7 +350,7 @@ def test_he_is_asked_once_with_the_recommendation_first_and_his_pick_wins(env):
     post()
     out, asked = decide("Mark read", "clear")
     assert len(asked) == 1 and len(asked[0]) == 1
-    assert asked[0][0]["choices"] == ["Clear", "Work on it in garden", "Mark read", "Leave as is"]
+    assert asked[0][0]["choices"] == ["Clear", "Work on it in garden", "Mark read", "Snooze 1d", "Leave as is"]
     assert asked[0][0]["question"].startswith("Recommended: Clear. It keeps failing.") and "> Feed Watch failed" in asked[0][0]["question"]
     assert out["ok"] and out["choice"] == "read" and row()["read_at"] and row()["cleared_at"] is None
 
