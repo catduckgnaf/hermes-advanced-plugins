@@ -203,6 +203,27 @@ def test_opening_the_inbox_creates_no_run_file(env):
     assert not (env / "runs.db").exists()
 
 
+def test_work_many_skips_changed_notices_and_builds_ordered_prompts(env):
+    post(ts=1000.0)
+    second_key = "cron:second"
+    with core.Store() as st:
+        st.post({"key": second_key, "section": "cron", "level": "warning", "title": "Second",
+                 "text": "second notice", "profile": "garden", "ts": 1000.0})
+    first, second = row(KEY), row(second_key)
+    with core.Store() as st:
+        st.post({"key": KEY, "section": "cron", "level": "warning", "title": "Feed Watch",
+                 "text": "new version", "profile": "garden", "ts": 2000.0})
+    result = hub().work_many([
+        {"key": KEY, "count": first["count"], "last_seen": first["last_seen"]},
+        {"key": second_key, "count": second["count"], "last_seen": second["last_seen"]},
+    ])
+    assert result["ok"] and result["profile"] == "garden"
+    assert result["skipped"] == [KEY]
+    assert result["notices"][0]["key"] == second_key
+    assert result["prompt"].index("second notice") < result["prompt"].index("Take them in the order shown")
+    assert result["prompt"].count("second notice") == 1
+
+
 def test_records_keep_no_notice_text_prompt_or_credential(env):
     post()
     run = hub().run_start(KEY, 1, "garden")["run"]
