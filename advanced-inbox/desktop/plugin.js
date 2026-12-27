@@ -578,8 +578,16 @@ function draftWork(ctx, item, { profile, instructions = '' }) {
     try {
       const res = await ctx.rest('/work-prompt', { method: 'POST', body: { key: item.key, count: item.count, profile, instructions } })
       if (!res?.ok) return { ok: false, why: res?.message || 'Could not prepare the message.' }
-      return { ok: await inNewChat(ctx, res.profile, async box => ((await box.getDraft('new')) || '').trim()
-        ? box.insertText('new', res.prompt) : box.setDraft('new', res.prompt)) }
+      const opened = await inNewChat(ctx, res.profile, async box => ((await box.getDraft('new')) || '').trim()
+        ? box.insertText('new', res.prompt) : box.setDraft('new', res.prompt))
+      if (opened) {
+        try {
+          await ctx.rest('/work-read', { method: 'POST', body: { key: item.key, count: item.count, first_seen: item.first_seen } })
+        } catch (err) {
+          host.notifyError(err, 'Could not mark the notice read')
+        }
+      }
+      return { ok: opened }
     } catch (err) {
       return { ok: false, why: err?.message || 'Could not open a new chat.' }
     }

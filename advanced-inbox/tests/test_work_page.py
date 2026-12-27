@@ -66,6 +66,7 @@ const backend = async (path, opts) => {
   const body = opts?.body
   rest.push([path, body])
   if (path === '/work-prompt') return { ok: true, profile: body.profile, prompt: 'PROMPT' }
+  if (path === '/work-read') return { ok: true, marked: true }
   if (path === '/chat-action') return conf.chat
   if (path === '/run-start') {
     if (record && open(record)) return { ok: true, started: false, run: { ...record }, message: 'Already working on this notice.' }
@@ -94,7 +95,7 @@ const ctx = { rest: backend, setTimeout: fn => { if (!hang) setImmediate(fn); re
 const run = async (over, fn) => { reset(over); hang = false; const res = await fn(); await settle(); hang = true; return res }
 const methods = () => rpc.map(c => c[0]).filter(m => m !== 'retain' && m !== 'release')
 const states = () => rest.filter(r => r[0] === '/run-report').map(r => r[1].state).filter(Boolean)
-const item = (over = {}) => ({ key: 'cron:feed-watch', count: 1, type: 'notice', section: 'cron', level: 'warning', state: 'notice', title: 'Feed Watch',
+const item = (over = {}) => ({ key: 'cron:feed-watch', count: 1, first_seen: 1000, type: 'notice', section: 'cron', level: 'warning', state: 'notice', title: 'Feed Watch',
   text: '2 of 5 sources failed.', profile: 'garden', read: true, cleared: false, actions: [], run: null, earlier_run: null, ...over })
 const END = [{ status: 'terminal', outcome: 'completed' }]
 
@@ -168,7 +169,7 @@ out.retryProfile = rpc.find(c => c[0] === 'prompt.submit')[1].profile; await set
 out.draft = await run({ composerAfter: 2 }, () => __t.draftWork(ctx, item(), { profile: 'kitchen', instructions: 'be brief' }))
 out.draftFront = front; out.draftRest = rest; out.draftRpc = rpc.length
 await run({ draft: 'half a thought' }, () => __t.draftWork(ctx, item(), { profile: 'kitchen' })); out.draftKept = front.map(f => f[0])
-out.draftNoBox = await run({ composerAfter: 999 }, () => __t.draftWork(ctx, item(), { profile: 'kitchen' })); out.draftNoBoxNotes = notes
+out.draftNoBox = await run({ composerAfter: 30 }, () => __t.draftWork(ctx, item(), { profile: 'garden', instructions: '' })); out.draftNoBoxNotes = notes; out.draftNoBoxRest = rest
 
 // ---- chat action
 out.chat = await run({ chat: { ok: true, profile: 'kitchen', prompt: 'Review these daily skill decisions.' } }, () => __t.chatAction(ctx, item(), 'review'))
@@ -237,7 +238,7 @@ press(cannot(), 'Open in new chat'); await settle(); out.formChat = front.map(f 
 const oneClick = async (over, known, active = 'home') => {
    reset(); globalThis.__query = known; hang = false
    const t = draw(over, active); press(t(), names(t()).find(n => /^Open chat in /.test(n))); await settle()
-   return [front, rest.map(r => r[0]), rpc.length]
+   return [front, rest.map(r => r[0]), rpc.length, rest.filter(r => r[0] === '/work-read').map(r => r[1])]
  }
  out.oneClick = await oneClick({}, ['default', 'garden', 'kitchen'])
  out.oneClickNone = (await oneClick({ profile: '' }, ['default', 'garden', 'kitchen']))[0][0]
@@ -370,12 +371,14 @@ def test_retry_repeats_the_last_attempt(page):
     assert page["retryBody"] == ["/run-start", {"key": "cron:feed-watch", "count": 1, "retry": True}]
 
 
-def test_open_in_new_chat_leaves_a_draft_and_sends_nothing(page):
+def test_open_in_new_chat_marks_the_notice_read_only_after_the_chat_opens(page):
     assert page["draft"] == {"ok": True} and page["draftRpc"] == 0
     assert page["draftFront"] == [["newChat", "kitchen"], ["setDraft", "new", "PROMPT"]]
-    assert page["draftRest"] == [["/work-prompt", {"key": "cron:feed-watch", "count": 1, "profile": "kitchen", "instructions": "be brief"}]]
+    assert page["draftRest"] == [["/work-prompt", {"key": "cron:feed-watch", "count": 1, "profile": "kitchen", "instructions": "be brief"}],
+                                ["/work-read", {"key": "cron:feed-watch", "count": 1, "first_seen": 1000}]]
     assert page["draftKept"] == ["newChat", "insertText"]  # text already waiting there is kept
     assert page["draftNoBox"] == {"ok": False} and "did not answer" in page["draftNoBoxNotes"][0]
+    assert [r[0] for r in page["draftNoBoxRest"]] == ["/work-prompt"]
 
 
 def test_a_chat_action_waits_for_session_hydration_before_submitting(page):
@@ -409,7 +412,8 @@ def test_every_uncleared_notice_offers_it(page):
 
 
 def test_one_click_opens_a_chat_where_the_notice_came_from(page):
-    assert page["oneClick"] == [[["newChat", "garden"], ["setDraft", "new", "PROMPT"]], ["/work-prompt"], 0]
+    assert page["oneClick"] == [[["newChat", "garden"], ["setDraft", "new", "PROMPT"]], ["/work-prompt", "/work-read"], 0,
+                                [{"key": "cron:feed-watch", "count": 1, "first_seen": 1000}]]
     assert page["oneClickNone"] == page["oneClickGone"] == ["newChat", "default"] and page["pickNone"] == "default"
     assert page["oneClickEmpty"] == ["newChat", "kitchen"]
     assert page["oneClickNoDefault"] == "Open chat in kitchen" and page["loadingDisabled"] is True

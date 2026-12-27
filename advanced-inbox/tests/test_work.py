@@ -372,6 +372,25 @@ def test_open_in_new_chat_leaves_it_unread(env):
     assert hub().work_prompt(KEY, 1, "garden")["ok"] and not read()
 
 
+def test_opening_a_chat_marks_only_the_exact_uncleared_notice_read(env):
+    post(ts=1000)
+    original = row()
+    assert hub().mark_chat_opened(KEY, 1, original["first_seen"])["marked"] and read()
+    assert row()["cleared_at"] is None
+
+    post(ts=2000)
+    repeat = row()
+    assert not read()
+    assert not hub().mark_chat_opened(KEY, 1, original["first_seen"])["marked"] and not read()
+    assert hub().mark_chat_opened(KEY, 2, repeat["first_seen"])["marked"] and read()
+
+    post(ts=3000)
+    cleared = row()
+    hub().act(KEY, "clear")
+    assert not hub().mark_chat_opened(KEY, cleared["count"], cleared["first_seen"])["marked"]
+    assert row()["cleared_at"] is not None
+
+
 # ------------------------------------------------------------------ the prompt
 
 def test_the_prompt_asks_for_the_work_and_quotes_the_notice_as_data(env):
@@ -528,6 +547,8 @@ def test_the_routes_ignore_a_prompt_or_command_from_the_client(env, monkeypatch)
     post(actions=CHAT)
     body = {"key": KEY, "count": 1, "profile": "garden", "instructions": "be brief", "prompt": "EVIL", "text": "EVIL"}
     draft = client.post("/x/work-prompt", json=body).json()
+    opened = client.post("/x/work-read", json={"key": KEY, "count": 1, "first_seen": row()["first_seen"]}).json()
+    assert opened == {"ok": True, "marked": True} and read()
     started = client.post("/x/run-start", json=body).json()
     assert draft["prompt"] == started["plan"]["prompt"] and "EVIL" not in json.dumps([draft, started])
     run = started["run"]["id"]

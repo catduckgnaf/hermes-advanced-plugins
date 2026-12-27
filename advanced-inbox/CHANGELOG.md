@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- **Open in new chat** marks its notice read once the chat and draft open, for both the one-click notice action and Work on it. Failed opens leave it unread; opening the form alone changes nothing. The mark is conditional on the same count and first-seen timestamp, and never clears the notice or changes a newer repeat or cleared notice.
+
 ## 0.4.0
 
 - **Review all** for the whole Inbox, off by default (setting **Show Review all**). The button sits beside Mark all read and covers what the page shows: the section and Everything, Unread or Errors, with the number of items. One click opens a chat where the agent sums up the items and goes through them one question at a time, its recommendation first. On Skills & memory it opens Advanced Skill Review's own review. While it is on, the skill review notice does not repeat the button; while it is off, the notice keeps it.

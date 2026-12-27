@@ -318,6 +318,12 @@ class Store:
                                f"AND read_at IS {'NULL' if read else 'NOT NULL'}",
                                (self.clock() if read else None, key, count, first_seen)).rowcount > 0
 
+    def mark_chat_opened(self, key: str, count: int, first_seen: float) -> bool:
+        """Mark the exact, uncleared notice opened in chat as read; repeats and cleared notices stay untouched."""
+        return self.db.execute("UPDATE notice SET read_at=? WHERE key=? AND count=? AND first_seen=? "
+                               "AND cleared_at IS NULL AND read_at IS NULL",
+                               (self.clock(), key, count, first_seen)).rowcount > 0
+
     def clear(self, keys: list) -> int:
         if not keys:
             return 0
