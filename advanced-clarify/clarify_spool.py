@@ -100,7 +100,7 @@ def parser() -> argparse.ArgumentParser:
     a.add_argument("--need")
     a.add_argument("--option", action="append", default=[], metavar="LABEL")
     a.add_argument("--recommended")
-    a.add_argument("--profile", dest="profiles", action="append", help="Profile this question applies to (repeatable)")
+    a.add_argument("--for-profile", "--profile", dest="profiles", action="append", help="Profile this question applies to (repeatable)")
     a.add_argument("--inbox-only", action="store_true", help="Answer in the Advanced Inbox only, never Telegram")
     a.add_argument("text", nargs="?", default="")
     sub.add_parser("clear", help="The problem went away: mark it resolved").add_argument("--key", required=True)
