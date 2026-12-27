@@ -95,7 +95,7 @@ const ctx = { rest: backend, setTimeout: fn => { if (!hang) setImmediate(fn); re
 const run = async (over, fn) => { reset(over); hang = false; const res = await fn(); await settle(); hang = true; return res }
 const methods = () => rpc.map(c => c[0]).filter(m => m !== 'retain' && m !== 'release')
 const states = () => rest.filter(r => r[0] === '/run-report').map(r => r[1].state).filter(Boolean)
-const item = (over = {}) => ({ key: 'cron:feed-watch', count: 1, first_seen: 1000, type: 'notice', section: 'cron', level: 'warning', state: 'notice', title: 'Feed Watch',
+const item = (over = {}) => ({ key: 'cron:feed-watch', count: 1, first_seen: 1000, last_seen: 1000, type: 'notice', section: 'cron', level: 'warning', state: 'notice', title: 'Feed Watch',
   text: '2 of 5 sources failed.', profile: 'garden', read: true, cleared: false, actions: [], run: null, earlier_run: null, ...over })
 const END = [{ status: 'terminal', outcome: 'completed' }]
 
@@ -213,7 +213,8 @@ const acts = []
 const draw = (over, active = 'home') => mount(__t.Item, { ctx, item: item(over), act: b => acts.push(b), busy: false, active })
 globalThis.__query = ['garden']
 const notice = draw()
-out.itemButtons = names(notice()); press(notice(), 'Work on it')
+out.itemButtons = names(notice()); press(notice(), 'Snooze 1d'); out.snoozeAct = acts.pop()
+press(notice(), 'Work on it')
 const formNode = all(notice(), n => n.type === __t.WorkForm)[0]
 out.formOpen = !!formNode; out.formActive = formNode.props.active
 out.clearedButtons = names(draw({ cleared: true })())
@@ -400,11 +401,12 @@ def test_a_chat_action_submits_once_to_its_created_profile_session(page):
     assert not [call for call in page["chatOpenFailRpc"] if call[0] == "prompt.submit"]
     assert page["chatRefused"] == [[], ["Not enabled."]]
     assert page["chatButton"] == [front, 1]  # the button does not also run a fix
-    assert page["fixAct"] == {"key": "cron:feed-watch", "action": "fix", "count": 1, "fix": "retry"}
+    assert page["fixAct"] == {"key": "cron:feed-watch", "action": "fix", "count": 1, "last_seen": 1000, "fix": "retry"}
 
 
 def test_every_uncleared_notice_offers_it(page):
-    assert page["itemButtons"] == ["Open chat in garden", "Work on it", "Mark unread", "Clear"] and page["formOpen"] and page["formActive"] == "home"
+    assert page["itemButtons"] == ["Open chat in garden", "Work on it", "Mark unread", "Snooze 1d", "Clear"] and page["formOpen"] and page["formActive"] == "home"
+    assert page["snoozeAct"] == {"key": "cron:feed-watch", "action": "snooze", "count": 1, "last_seen": 1000}
     assert page["clearedButtons"] == [] and "Work on it" not in page["questionButtons"]
     assert (page["pickOwn"], page["pickActive"], page["pickGone"]) == ("garden", "kitchen", "kitchen")
     assert page["runDisabled"] == [False, True, True, False]

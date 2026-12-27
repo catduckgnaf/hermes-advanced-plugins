@@ -363,6 +363,7 @@ class Hub:
                 "source": row["source"] or "", "task": row["task"] or "", "board": row["board"] or "",
                 "first_seen": row["first_seen"], "last_seen": row["last_seen"], "needs_you": False,
                 "read": row["read_at"] is not None, "cleared": row["cleared_at"] is not None,
+                "snooze_until": row.get("snooze_until") if row.get("snooze_until") and row["snooze_until"] > core.time.time() else None,
                 # The page gets an action's id, label and kind only; its arguments stay in the store.
                 "actions": [{"id": a.get("id"), "label": a.get("label"),
                              **({"kind": "chat"} if a.get("kind") == "chat" else {})} for a in core.load_actions(row.get("actions"))
@@ -405,8 +406,10 @@ class Hub:
             if seen:
                 st.touch()
             notices = [{**self._notice(r), **self._run_of(r, runs)}
-                       for r in self._shown(st.notices(cleared=everything))]
-            waiting_notices = notices if not everything else [self._notice(r) for r in self._shown(st.notices())]
+                       for r in (st.notices(cleared=True) if everything else st.waiting_notices())
+                       if (self.show_wait_released or not core.is_wait_released(r))]
+            waiting_notices = [self._notice(r) for r in st.waiting_notices()
+                               if (self.show_wait_released or not core.is_wait_released(r))]
             hidden = 0 if self.show_wait_released else sum(core.is_wait_released(r) for r in st.notices())
         q = self._questions(everything)
         questions = q.get("items") or []
@@ -459,10 +462,21 @@ class Hub:
                     return again
                 if action == "fix":
                     return self._fix(st, row, str(fix or ""))
-                if seen is not None and action in ("read", "clear"):
-                    if not st.settle(row["key"], *seen, clear=action == "clear"):
+                if seen is not None and action in ("read", "clear", "snooze", "unsnooze"):
+                    if action == "snooze":
+                        ok = st.snooze(row["key"], *seen)
+                        said = "Snoozed for one day."
+                    elif action == "unsnooze":
+                        ok = st.db.execute("UPDATE notice SET snooze_until=NULL, snooze_level=NULL, read_at=NULL "
+                                           "WHERE key=? AND count=? AND last_seen=? AND cleared_at IS NULL "
+                                           "AND snooze_until IS NOT NULL", (row["key"], *seen)).rowcount > 0
+                        said = "Snooze ended."
+                    else:
+                        if not st.settle(row["key"], *seen, clear=action == "clear"):
+                            return again
+                        ok, said = True, "Marked read." if action == "read" else "Cleared."
+                    if not ok:
                         return again
-                    ok, said = True, "Marked read." if action == "read" else "Cleared."
                 elif action == "read":
                     ok, said = st.mark_read([row["key"]]) > 0, "Marked read."
                 elif action == "unread":
@@ -746,7 +760,7 @@ class Hub:
             return {"ok": False, "message": "Unknown action or section."}
         n = 0
         with core.Store(self.store_path) as st:
-            rows = [r for r in self._shown(st.notices()) if section is None or r["section"] == section]
+            rows = [r for r in self._shown(st.waiting_notices()) if section is None or r["section"] == section]
             if action == "read":
                 n += st.mark_read([r["key"] for r in rows])
             else:

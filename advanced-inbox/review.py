@@ -158,6 +158,9 @@ def _choices(items: list[dict]) -> list[dict]:
                 "Clear without answering" if item["type"] == "question" else "Clear"})
     if any(not i["read"] for i in items):
         out.append({"value": "read", "label": "Mark read"})
+    if item["type"] == "notice":
+        out.append({"value": "snooze" if not item.get("snooze_until") else "unsnooze",
+                    "label": "Snooze 1d" if not item.get("snooze_until") else "End snooze"})
     out.append({"value": "leave", "label": "Leave as is"})
     seen: set = set()
     for n, c in enumerate(out, 1):  # two answers with one label: the picked label must name one choice

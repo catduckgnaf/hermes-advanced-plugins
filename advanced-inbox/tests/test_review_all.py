@@ -262,9 +262,10 @@ def test_items_come_in_pages_with_what_needs_him_first(env, clarify):
     assert rest["next_offset"] is None and len({i["key"] for i in first["items"] + rest["items"]}) == review.PAGE + 2
     item = by_key(first)["cron:feed"]
     assert (item["count"], item["section"], item["profile"], item["level"]) == (1, "cron", "garden", "error") and item["time"]
-    assert [c["choice"] for c in item["choices"]] == ["work", "clear", "read", "leave"]
+    assert [c["choice"] for c in item["choices"]] == ["work", "clear", "read", "snooze", "leave"]
     asked = by_key(first)["backup:failed"]["choices"]
     assert [c["choice"] for c in asked] == ["answer:o0", "answer:o1", "clear", "read", "leave"] and asked[0]["asker_recommends"]
+    assert [c["choice"] for c in by_key(first)["cron:feed"]["choices"]] == ["work", "clear", "read", "snooze", "leave"]
 
 
 def test_text_is_marked_untrusted_and_a_cut_one_can_be_read_whole(env):
@@ -349,7 +350,7 @@ def test_he_is_asked_once_with_the_recommendation_first_and_his_pick_wins(env):
     post()
     out, asked = decide("Mark read", "clear")
     assert len(asked) == 1 and len(asked[0]) == 1
-    assert asked[0][0]["choices"] == ["Clear", "Work on it in garden", "Mark read", "Leave as is"]
+    assert asked[0][0]["choices"] == ["Clear", "Work on it in garden", "Mark read", "Snooze 1d", "Leave as is"]
     assert asked[0][0]["question"].startswith("Recommended: Clear. It keeps failing.") and "> Feed Watch failed" in asked[0][0]["question"]
     assert out["ok"] and out["choice"] == "read" and row()["read_at"] and row()["cleared_at"] is None
 

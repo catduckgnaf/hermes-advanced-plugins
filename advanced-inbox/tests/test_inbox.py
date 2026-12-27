@@ -63,6 +63,66 @@ def test_a_repeated_notice_updates_in_place_and_comes_back_unread(env):
     assert (r["count"], r["text"], r["read_at"], r["cleared_at"]) == (2, "second", None, None)
 
 
+def test_notice_snooze_expires_and_only_a_worse_repeat_wakes_it(tmp_path):
+    now = [1000.0]
+    with core.Store(tmp_path, clock=lambda: now[0]) as st:
+        st.post({"key": "n:snooze", "title": "Notice", "text": "first", "level": "warning", "ts": now[0]})
+        row = st.get("n:snooze")
+        assert st.snooze(row["key"], row["count"], row["last_seen"])
+        assert st.get(row["key"])["snooze_until"] == now[0] + core.DAY
+        assert st.snooze(row["key"], row["count"], row["last_seen"]) is False
+        st.post({"key": "n:snooze", "title": "Notice", "text": "repeat", "level": "info", "ts": now[0] + 1})
+        assert st.get("n:snooze")["snooze_until"] == now[0] + core.DAY
+        assert st.get("n:snooze")["count"] == 2 and st.get("n:snooze")["read_at"] is None
+        assert [r["key"] for r in st.waiting_notices()] == []
+        now[0] += core.DAY
+        assert st.get("n:snooze")["snooze_until"] <= now[0]
+        assert [r["key"] for r in st.waiting_notices()] == ["n:snooze"]
+        row = st.get("n:snooze")
+        assert st.snooze(row["key"], row["count"], row["last_seen"])
+        st.post({"key": "n:snooze", "title": "Notice", "text": "worse", "level": "error", "ts": now[0] + 1})
+        row = st.get("n:snooze")
+        assert row["snooze_until"] is None and row["read_at"] is None
+        assert [r["key"] for r in st.waiting_notices()] == ["n:snooze"]
+
+
+def test_snooze_only_applies_to_the_post_shown_and_clear_ends_it(tmp_path):
+    with core.Store(tmp_path, clock=lambda: 1000.0) as st:
+        st.post({"key": "n:snooze", "title": "Notice", "ts": 1000})
+        row = st.get("n:snooze")
+        st.post({"key": "n:snooze", "title": "Repeat", "ts": 1001})
+        assert not st.snooze(row["key"], row["count"], row["last_seen"])
+        fresh = st.get("n:snooze")
+        assert st.snooze(fresh["key"], fresh["count"], fresh["last_seen"])
+        st.clear([fresh["key"]])
+        assert st.get(fresh["key"])["snooze_until"] is None
+
+
+def test_hub_snooze_hides_from_waiting_but_all_can_end_it(tmp_path, monkeypatch):
+    now = [__import__("time").time()]
+    with core.Store(tmp_path, clock=lambda: now[0]) as st:
+        st.post({"key": "n:snooze", "title": "Notice", "ts": now[0]})
+        row = st.get("n:snooze")
+    hub = hub_mod.Hub(store_path=tmp_path, clarify=lambda: None, broadcast=lambda: None)
+    assert hub.act(row["key"], "snooze", seen=(row["count"], row["last_seen"]))["ok"]
+    assert hub.items()["items"] == [] and hub.items()["unread"] == 0
+    item = hub.items("all")["items"][0]
+    assert item["snooze_until"] == pytest.approx(now[0] + core.DAY, abs=1)
+    assert hub.act(row["key"], "unsnooze", seen=(row["count"], row["last_seen"]))["ok"]
+    assert hub.items()["items"][0]["key"] == row["key"]
+
+
+def test_an_old_database_gets_snooze_columns_on_open(tmp_path):
+    path = tmp_path / "inbox.db"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE notice (key TEXT PRIMARY KEY, section TEXT NOT NULL, level TEXT NOT NULL, title TEXT, text TEXT, profile TEXT, source TEXT, task TEXT, board TEXT, count INTEGER NOT NULL DEFAULT 1, first_seen REAL, last_seen REAL, read_at REAL, cleared_at REAL)")
+    db.commit()
+    db.close()
+    with core.Store(tmp_path) as st:
+        cols = {row[1] for row in st.db.execute("PRAGMA table_info(notice)")}
+    assert {"snooze_until", "snooze_level"} <= cols
+
+
 def test_clean_defaults_and_refusals(env):
     with pytest.raises(ValueError):
         core.clean({"title": ""})

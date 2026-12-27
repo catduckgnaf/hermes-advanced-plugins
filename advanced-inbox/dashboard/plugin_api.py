@@ -54,8 +54,9 @@ def _hub(wait_released: bool = False) -> Any:
 
 class Act(BaseModel):
     key: str = Field(min_length=1, max_length=120)
-    action: str = Field(min_length=1, max_length=6)
+    action: str = Field(min_length=1, max_length=8)
     count: Optional[int] = None
+    last_seen: Optional[float] = None
     text: Optional[str] = Field(default=None, max_length=2000)
     fix: Optional[str] = Field(default=None, max_length=32)  # with action ``fix``: the notice's fix action id
 
@@ -135,7 +136,8 @@ def items(view: str = "waiting", seen: bool = False, unread: bool = False, level
 
 @router.post("/act")
 def act(body: Act) -> dict:
-    return _hub().act(body.key, body.action, count=body.count, text=body.text, fix=body.fix)
+    return _hub().act(body.key, body.action, count=body.count, text=body.text, fix=body.fix,
+                      seen=(body.count, body.last_seen) if body.last_seen is not None and body.count is not None else None)
 
 
 @router.post("/bulk")
