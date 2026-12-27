@@ -75,6 +75,12 @@ class Work(BaseModel):
     instructions: str = Field(default="", max_length=2000)
 
 
+class WorkRead(BaseModel):
+    key: str = Field(min_length=1, max_length=120)
+    count: int
+    first_seen: float
+
+
 class RunStart(Work):
     retry: bool = False
 
@@ -141,6 +147,12 @@ def bulk(body: Bulk) -> dict:
 def work_prompt(body: Work) -> dict:
     """The draft for Open in new chat. Records and sends nothing."""
     return _hub().work_prompt(body.key, body.count, body.profile, body.instructions)
+
+
+@router.post("/work-read")
+def work_read(body: WorkRead) -> dict:
+    """Mark a notice read after its chat opened, only if it is still the same uncleared post."""
+    return _hub().mark_chat_opened(body.key, body.count, body.first_seen)
 
 
 @router.post("/run-start")

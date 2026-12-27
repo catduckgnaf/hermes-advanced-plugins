@@ -650,6 +650,14 @@ class Hub:
             return {"ok": False, "message": why}
         return {"ok": True, "profile": profile, "prompt": work.build_prompt(row, instructions)}
 
+    def mark_chat_opened(self, key: str, count: int, first_seen: float) -> dict:
+        """Mark only the exact notice opened by a successful chat action as read."""
+        with core.Store(self.store_path) as st:
+            changed = st.mark_chat_opened(key, count, first_seen)
+        if changed:
+            self.broadcast()
+        return {"ok": True, "marked": changed}
+
     def run_start(self, key: str, count: int, profile: Optional[str] = None, instructions: str = "",
                   retry: bool = False, handoff: bool = False) -> dict:
         """Open this notice's background run. ``started`` is true only for a new run: that caller sends the returned
