@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.18
+
+- **`/skill-review` no longer times out in Desktop.** Desktop ends a slash command after 30 seconds, for all its questions together, so the review failed while you were reading. In a Desktop chat with a daily review waiting, the command now starts the Review all agent turn in that chat, and every question carries a recommendation with a reason. It needs `plugins.entries.advanced-skill-review.allow_gateway_injection: true`; without it the command asks as before. Terminals and messaging chats are unchanged.
+- **New setting `answer_timeout_minutes`, default 5.** A question from the review agent closes after this long without an answer, the decision stays pending and the review stops instead of asking the next one. It waited for Hermes' `agent.clarify_timeout` before. `0` restores that, and a longer value is still capped by it.
+
 ## 1.7.17
 
 - **Cleanup in another profile gets only that profile's settings.** Withdrawing a question or marking a notice read in the profile that asked runs that profile's Clarify or Inbox helper. The helper now gets that home, that profile's name and that profile's own `shared_inbox`, and nothing else of the deciding process. Before, it also got the deciding profile's `HERMES_PROFILE`, `ADVANCED_CLARIFY_DIR` and `ADVANCED_INBOX_DIR`, so with an override set the cleanup could go to the wrong store.
