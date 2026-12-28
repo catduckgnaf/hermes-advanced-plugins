@@ -28,26 +28,27 @@ def waiting(plugin, hermes, monkeypatch, daily):
     return root, pid
 
 
-def command(plugin, surface, allowed=True, arg="", key="agent:main:local:dm:x", source=LOCAL):
+def command(plugin, *kinds, surface="local", allowed=True, arg="", key="agent:main:local:dm:x", source=LOCAL):
     from hermes_cli.plugin_choices import bind_asker
     sent, asked = [], []
-    plugin.ctx.session_surface = lambda: surface
+    plugin.ctx.session_surface = lambda: surface  # core says "local" for every local client during a command
+    plugin.ctx.session_viewers = lambda: [{"name": None, "kind": kind} for kind in kinds]
     plugin.ctx.inject_message = lambda text, session_key=None: allowed and (sent.append((text, session_key)) or True)
     with bind_asker(lambda question, labels: asked.append(question)):
         return plugin._command(arg, source=source, session_key=key), sent, asked
 
 
-@pytest.mark.parametrize("surface", ["desktop", "local"])
-def test_desktop_starts_the_agent_review_and_asks_nothing_itself(plugin, waiting, surface):
-    out, sent, asked = command(plugin, surface)
+@pytest.mark.parametrize("kinds", [("desktop",), ("webapp",), ("cli", "desktop")])
+def test_desktop_starts_the_agent_review_and_asks_nothing_itself(plugin, waiting, kinds):
+    out, sent, asked = command(plugin, *kinds)
     assert sent == [(plugin.daily.CHAT_PROMPT, "agent:main:local:dm:x")] and asked == []
     assert out.startswith("Reviewing 1 waiting decision in this chat")
 
 
-@pytest.mark.parametrize("kw", [{"surface": "cli"}, {"surface": "tui"}, {"surface": "desktop", "allowed": False},
-                                {"surface": "desktop", "key": ""}])
-def test_everywhere_else_the_command_still_asks(plugin, waiting, kw):
-    out, sent, asked = command(plugin, **kw)
+@pytest.mark.parametrize("kinds, kw", [(("cli",), {}), (("tui",), {}), ((None,), {}), ((), {"surface": "cli"}),
+                                       (("desktop",), {"allowed": False}), (("desktop",), {"key": ""})])
+def test_everywhere_else_the_command_still_asks(plugin, waiting, kinds, kw):
+    out, sent, asked = command(plugin, *kinds, **kw)
     assert sent == [] and len(asked) == 1 and "No answer; stopped" in out
 
 

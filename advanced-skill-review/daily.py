@@ -523,14 +523,21 @@ def _memory_question(root: Path, group: consolidate.Group) -> str:
     return f"{_sr()._applies(root, group.members)}\n{title}\n\n{text}"
 
 
+def _desktop_attached(ctx: Any) -> bool:
+    """Whether a Desktop or web app window shows the calling session. During a slash command ``session_surface()`` is
+    ``local`` for a terminal and Desktop alike, so the attached clients decide."""
+    return ctx.session_surface() == "desktop" or any(
+        viewer.get("kind") in ("desktop", "webapp") for viewer in ctx.session_viewers())
+
+
 def start_chat(root: Path, session_key: str) -> str:
     """``/skill-review`` in a Desktop chat: the Review all turn, in that chat. Desktop gives a slash command 30 seconds
     in all, so a command that asks there fails while the owner is still reading; a question from an agent turn has no
-    such limit, and carries a recommendation. Returns the reply, or "" to ask from the command as before: in a
-    terminal, with no daily review here, or when Hermes does not let the plugin start a turn."""
+    such limit, and carries a recommendation. Returns the reply, or "" to ask from the command as before: with only a
+    terminal attached, with no daily review here, or when Hermes does not let the plugin start a turn."""
     ctx = _sr()._ctx
     try:
-        if ctx.session_surface() in ("cli", "tui"):
+        if not _desktop_attached(ctx):
             return ""
         listed = listing(root)
         if not listed["ok"] or not listed["items"]:
