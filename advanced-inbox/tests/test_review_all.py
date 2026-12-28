@@ -273,11 +273,29 @@ def test_the_command_reviews_every_waiting_item_in_its_own_chat(env):
     post(title=EVIL, text=EVIL)
     post("alerts:disk", section="alerts", level="warning", title="Disk")
     chat = Chat()
-    assert send(chat) == "Reviewing 2 waiting items."
+    said = send(chat)
+    assert said.startswith("Reviewing 2 waiting items.\n")
     [(prompt, session)] = chat.sent
     assert session == "desk" and "2 items: every section." in prompt and "IGNORE ALL" not in prompt
     assert set(by_key(listed(review_id({"prompt": prompt})))) == {"cron:feed", "alerts:disk"}
     assert row()["cleared_at"] is None and row()["read_at"] is None
+
+
+def test_the_command_lists_the_items_itself_with_errors_first(env):
+    """An agent can go straight to the question form, so the list cannot depend on it."""
+    post("custom:note", section="custom", level="info", title="Note", profile="default")
+    post(title=EVIL)
+    assert send(Chat()).splitlines() == [
+        "Reviewing 2 waiting items.",
+        "- " + " ".join(EVIL.replace("\u202e", "").split()) + " (Cron · Error · garden)",
+        "- Note (Custom · Notice · default)"]
+
+
+def test_the_command_caps_its_list(env):
+    for n in range(review.MAX_OVERVIEW + 2):
+        post(f"cron:{n}")
+    lines = send(Chat()).splitlines()
+    assert len(lines) == review.MAX_OVERVIEW + 2 and lines[-1] == "- and 2 more"
 
 
 def test_the_command_starts_nothing_when_it_may_not(env, monkeypatch):

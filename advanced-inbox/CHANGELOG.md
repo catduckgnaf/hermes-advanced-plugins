@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.8
+
+- `/advanced-inbox-review` lists the waiting items in its own reply: title, section, kind and profile, with what needs you and the errors first, up to 30. In a live review the agent skipped the summary 0.4.7 asks for, so the list no longer depends on it. The titles go to your screen only, not into the prompt.
+
 ## 0.4.7
 
 - Review all and `/advanced-inbox-review` tell the agent to write its summary of the waiting items in the chat before the first question. In a live review of two items it went straight to the question form, which shows only the item it asks about.

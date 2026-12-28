@@ -66,7 +66,7 @@ The notice goes to the Inbox of the profile in `HERMES_HOME` (the root home with
 | `hermes advanced-inbox fix KEY ACTION_ID` | Run one of a notice's fix actions (ids are in `list --json`) |
 | `hermes advanced-inbox inbox-active` | Exit 0 when a Desktop window opened the Inbox in the last 14 days |
 | `hermes advanced-inbox list [--all] [--json] [--unread] [--level L] [--wait-released]` | Notices and questions, as the page shows them; `--unread` and `--level` are the page filter |
-| `/advanced-inbox-review` (in a chat) | Review all for every waiting item, in that chat. Needs **Show Review all** on and `plugins.entries.advanced-inbox.allow_gateway_injection: true` in that profile's `config.yaml`; refuses messaging chats |
+| `/advanced-inbox-review` (in a chat) | Review all for every waiting item, in that chat. Its reply lists the items (up to 30). Needs **Show Review all** on and `plugins.entries.advanced-inbox.allow_gateway_injection: true` in that profile's `config.yaml`; refuses messaging chats |
 | `python3 <plugin dir>/inbox_spool.py notify\|inbox-active ...` | The same without Hermes start-up |
 | `python3 <plugin dir>/inbox_spool.py read --key KEY [--key KEY]` | Mark notices read once what they were about is settled |
 
