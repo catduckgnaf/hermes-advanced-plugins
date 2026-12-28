@@ -15,6 +15,8 @@ import pytest
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 SKILL = "---\nname: demo-skill\ndescription: Demo skill for publishing\n---\n\n# Demo\n\nDo the thing.\n"
 REL = "skills/devops/demo-skill"
+SYNC = (f"git -C skills-repo pull --ff-only --quiet origin main && "
+        f"{{ '{sys.executable}' scripts/skills_sync.py sync --apply || true; }}")
 
 
 def sh(*args, cwd=None):
@@ -56,7 +58,7 @@ def fleet(hermes, plugin, monkeypatch, tmp_path):
     monkeypatch.setattr(plugin, "_spawn", lambda fn: None)
     sent = []
     monkeypatch.setattr(plugin.actions, "send_telegram", lambda t, text, **_: sent.append(text) or (True, ""))
-    plugin.ctx.settings.update(kanban_card=False)
+    plugin.ctx.settings.update(kanban_card=False, publish_sync_command=SYNC)
     return {"root": root, "prof": prof, "repo": repo, "origin": origin, "gh": gh, "sent": sent}
 
 
@@ -174,8 +176,7 @@ def test_external_reject_is_a_no_op(plugin, fleet, monkeypatch):
     assert plugin.actions.apply_decision(root, "coding", Path(rec["_home"]), "reject", pid, None)[0]
     plugin.scan(root, now=2)
     assert plugin._publish_now(root) == []
-    assert items(plugin, root)["coding|devops/demo-skill"]["status"] == "no_change"
-    assert fleet["gh"].calls == []
+    assert items(plugin, root) == {} and fleet["gh"].calls == []
 
 
 def test_upstream_change_is_a_conflict_not_an_overwrite(plugin, fleet, monkeypatch, tmp_path):
@@ -258,15 +259,73 @@ def test_pr_left_by_an_interrupted_run_is_reused(plugin, fleet, monkeypatch):
     assert items(plugin, root)["coding|devops/demo-skill"]["status"] == "adopted"
 
 
-def test_pr_title_says_what_changes_not_the_op_list():
-    import importlib.util, sys
-    from pathlib import Path
-    spec = importlib.util.spec_from_file_location("asr_publish_t", Path(__file__).resolve().parent.parent / "publish.py")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
+def test_pr_title_says_what_changes_not_the_op_list(plugin):
+    mod = plugin.publish
     ops = "batch(17 ops: patch, patch, patch, patch, patch, patch, patch, patch, write_file, patch) on pdf, xlsx"
     t = mod.pr_title("xlsx", {"changes": "Recalc writes a -Recalculated copy and fails when LibreOffice cannot convert."}, ops)
     assert t.startswith("xlsx: Recalc writes") and "patch, patch" not in t and len(t) <= 73
     assert mod.pr_title("xlsx", {}, ops) == "xlsx: approved skill change"
     assert mod.pr_title("docx", None, "Add a Markdown input mode") == "docx: Add a Markdown input mode"
+
+
+# --------------------------------------------------------------------------- only approved content goes out
+
+KEY = "coding|devops/demo-skill"
+
+
+def local_edit(prof):
+    path = prof / "skills/devops/demo-skill/SKILL.md"
+    path.write_text(path.read_text() + "\nA private local note.\n")
+
+
+def test_external_reject_does_not_publish_an_unrelated_local_edit(plugin, fleet, monkeypatch):
+    root, prof = fleet["root"], fleet["prof"]
+    local_edit(prof)
+    pid = stage_patch(monkeypatch, prof)
+    plugin.scan(root, now=1)
+    rec = plugin.store.find(root, pid)
+    assert plugin.actions.apply_decision(root, "coding", Path(rec["_home"]), "reject", pid, None)[0]
+    plugin.scan(root, now=2)
+    assert plugin._publish_now(root) == [] and items(plugin, root) == {} and fleet["gh"].calls == []
+
+
+@pytest.mark.parametrize("outside", [False, True])
+def test_a_copy_with_an_earlier_local_edit_is_reported_not_published(plugin, fleet, monkeypatch, outside):
+    root, prof = fleet["root"], fleet["prof"]
+    local_edit(prof)
+    pid = stage_patch(monkeypatch, prof)
+    plugin.scan(root, now=1)
+    rec, told = plugin.store.find(root, pid), []
+    monkeypatch.setattr(plugin, "_tell_owner", lambda root, text, **_: told.append(text))
+    if outside:
+        assert plugin.actions.apply_decision(root, "coding", Path(rec["_home"]), "approve", pid, None)[0]
+        plugin.scan(root, now=2)
+    else:
+        ok, out = plugin._decide(root, rec, "approve")
+        assert ok and "NOT published" in out
+    assert "twice" in (prof / "skills/devops/demo-skill/SKILL.md").read_text()
+    assert items(plugin, root) == {} and len(told) == 1 and "NOT published" in told[0]
+
+
+def test_a_copy_edited_after_the_approval_is_not_published(plugin, fleet, monkeypatch):
+    root, prof = fleet["root"], fleet["prof"]
+    pid = stage_patch(monkeypatch, prof)
+    assert plugin._decide(root, plugin.store.find(root, pid), "approve")[0]
+    local_edit(prof)
+    [text] = plugin._publish_now(root)
+    assert "edited after the approval" in text and items(plugin, root)[KEY]["status"] == "failed"
+    assert fleet["gh"].calls == []
+
+
+def test_without_a_sync_command_only_the_checkout_is_pulled(plugin, fleet, monkeypatch):
+    root, prof = fleet["root"], fleet["prof"]
+    plugin.ctx.settings["publish_sync_command"] = ""
+    for name in ("skills-repo-sync-now.sh", "skills_sync.py"):  # must never be looked up
+        (root / "scripts" / name).write_text("import pathlib; pathlib.Path('ran').touch()\n")
+    pid = stage_patch(monkeypatch, prof)
+    assert plugin._decide(root, plugin.store.find(root, pid), "approve")[0]
+    plugin._publish_now(root)
+    [text] = plugin._publish_now(root)
+    assert items(plugin, root)[KEY]["status"] == "adopted" and "next skills sync" in text
+    assert "twice" in (fleet["repo"] / REL / "SKILL.md").read_text()
+    assert "twice" not in (root / "skills/devops/demo-skill/SKILL.md").read_text() and not (root / "ran").exists()

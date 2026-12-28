@@ -52,8 +52,9 @@ def _ops(payload: dict) -> list[dict]:
     return [payload]
 
 
-def describe(rec: dict) -> tuple[str, str]:
-    """``(title, text)`` for the Inbox: which memory, and each change in full (entries are short)."""
+def describe(rec: dict, limit: int = 2000) -> tuple[str, str]:
+    """``(title, text)`` for the Inbox: which memory, and each change in full (entries are short). A text over
+    ``limit`` says that it was cut; 0 is no limit."""
     payload = rec["payload"]
     target = TARGETS.get(str(payload.get("target") or ""), str(payload.get("target") or "memory"))
     ops = _ops(payload)
@@ -76,17 +77,18 @@ def describe(rec: dict) -> tuple[str, str]:
     staged = str(rec.get("summary") or "").strip()
     text = "\n\n".join(lines) or staged or "(no detail)"
     origin = "a background review" if rec.get("origin") == "background_review" else "a chat"
-    return title[:120], f"{target} of profile {rec['_profile']}, staged from {origin} ({rec['id']}).\n\n{text}"[:2000]
+    text = f"{target} of profile {rec['_profile']}, staged from {origin} ({rec['id']}).\n\n{text}"
+    return title[:120], store.cut(text, limit) if limit else text
 
 
 def describe_group(group, limit: int = 2000) -> tuple[str, str]:
     """``(title, text)`` for one decision on a memory entry: every different change and what results."""
-    title, text = describe(group.leader)
+    title, text = describe(group.leader, 0)
     if not group.combined:
         if len(group.members) > 1:
             text = f"Staged {len(group.members)} times ({', '.join(group.ids)}); one decision.\n\n{text}"
-        return title, text[:limit]
-    blocks = [f"#{n}\n{describe(r)[1]}" for n, r in enumerate(group.distinct, 1)]
+        return title, store.cut(text, limit)
+    blocks = [f"#{n}\n{describe(r, 0)[1]}" for n, r in enumerate(group.distinct, 1)]
     if group.conflict:
         head = [f"These changes conflict: {group.conflict}. Pick the version to keep."]
         for n in range(1, len(group.distinct) + 1):
