@@ -711,13 +711,13 @@ class Hub:
         return {"ok": True, "marked": changed}
 
     def run_start(self, key: str, count: int, profile: Optional[str] = None, instructions: str = "",
-                  retry: bool = False, handoff: bool = False) -> dict:
+                  retry: bool = False, handoff: bool = False, connection: str = "") -> dict:
         """Open this notice's background run. ``started`` is true only for a new run: that caller sends the returned
         plan. An active run, or one already finished for this count, answers with that run and nothing to send. A
         failed or cancelled run starts again only with ``retry``; without a profile it repeats the last attempt.
-        ``handoff``: leave the start to an open Desktop window (``run_claim``) and return no plan. The owner approved
-        exactly this profile and these instructions, so it is refused when only an earlier, different request could be
-        repeated."""
+        ``handoff``: leave the start to an open Desktop window (``run_claim``) and return no plan. ``connection``: the
+        Desktop connection that gets the run. The owner chose exactly this profile and these instructions, so it is
+        refused when only an earlier, different request could be repeated."""
         if (profile or not retry) and not core.PROFILE_RE.match(str(profile or "")):
             return {"ok": False, "message": "Choose a profile."}
         with core.Store(self.store_path) as st:
@@ -727,16 +727,17 @@ class Hub:
         self._current_runs()
         said = str(instructions or "").strip()[:work.MAX_INSTRUCTIONS]
         how, run = self.runs.start(row["key"], row["count"], row["first_seen"], profile or None,
-                                   said, retry=retry is True, handoff=handoff)
+                                   said, retry=retry is True, handoff=handoff, connection=connection)
         if how == "error" or not run:
             return {"ok": False, "message": "The run record could not be written, so nothing was started."}
         if how == "held":
             when = datetime.fromtimestamp(run["created_at"]).strftime("%Y-%m-%d %H:%M")
             return {"ok": False, "started": False, "run": runbook.public(run), "message":
                     f"Not started. The gateway never said how an earlier request for this notice ended (attempt {run['attempt']} "
-                    f"in {run['profile']}, {when}), so it may still hold it, and its profile or instructions differ from the "
-                    f"ones just approved. On the Advanced Inbox page, Retry repeats that earlier request unchanged. To use the "
-                    f"new ones, make sure the earlier request is not running, then open the notice in a new chat."}
+                    f"in {run['profile']}, {when}), so it may still hold it, and its profile, instructions or connection "
+                    f"differ from the ones given now. On the Advanced Inbox page, Retry repeats that earlier request unchanged, "
+                    f"from a window on the connection it was sent over. To use the new ones, make sure the earlier request is "
+                    f"not running, then open the notice in a new chat."}
         if how != "started":
             note = {"active": "Already working on this notice.",
                     "done": "A run already finished for this notice. Open its result, or open a new chat.",
@@ -747,18 +748,16 @@ class Hub:
             return {"ok": True, "started": True, "run": runbook.public(run), "message":
                     f"Handed to Hermes Desktop, which starts it in {run['profile']} within a minute while the app is open. "
                     f"The notice is marked read when it starts, and shows how it goes."}
-        message = f"Working on it in the background as {run['profile']}."
-        if profile and (run["profile"], run["instructions"]) != (profile, said):
-            message += " The gateway may still hold the last request, so it was repeated unchanged."
-        return {"ok": True, "started": True, "run": runbook.public(run), "message": message,
+        return {"ok": True, "started": True, "run": runbook.public(run),
+                "message": f"Working on it in the background as {run['profile']}.",
                 "plan": {"title": work.session_title(row), "prompt": work.build_prompt(row, run["instructions"])}}
 
-    def run_claim(self, run_id: str) -> dict:
+    def run_claim(self, run_id: str, connection: str = "") -> dict:
         """A Desktop window takes a run the review tool handed off. The first one gets the plan to send, once; a run whose
         notice was posted again or cleared before that is cancelled instead."""
-        run = self.runs.claim(run_id)
+        run = self.runs.claim(run_id, connection=connection)
         if not run:
-            return {"ok": False, "message": "That run is already being started."}
+            return {"ok": False, "message": "That run is already being started, or belongs to another connection."}
         with core.Store(self.store_path) as st:
             row, why = self._workable(st, run["notice"], run["count"])
         if row is None or row["first_seen"] != run["since"]:

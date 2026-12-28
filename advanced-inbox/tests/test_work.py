@@ -118,19 +118,69 @@ def test_retry_repeats_the_last_attempt_unless_told_otherwise(env):
     assert third["run"]["profile"] == "kitchen" and "try the other feed" in third["plan"]["prompt"]
 
 
-def test_a_retry_of_an_unconfirmed_send_repeats_the_same_request_exactly(env):
+def unconfirmed(h, connection="c1"):
+    """A request the gateway may hold: claimed for sending, never confirmed."""
+    first = h.run_start(KEY, 1, "garden", "check the timeout", connection=connection)
+    h.run_report(first["run"]["id"], detail="Sending.", sending=True)
+    h.run_report(first["run"]["id"], "failed", "No answer.")
+    return first
+
+
+@pytest.mark.parametrize("asked", [{}, {"profile": "garden", "instructions": "check the timeout"}])
+def test_a_retry_of_an_unconfirmed_send_repeats_the_same_request_exactly(env, asked):
     # The gateway may hold the first request. Same ids, profile and prompt: it answers with what it holds.
     post()
     h = hub()
-    first = h.run_start(KEY, 1, "garden", "check the timeout")
-    h.run_report(first["run"]["id"], detail="Sending.", sending=True)
-    h.run_report(first["run"]["id"], "failed", "No answer.")
+    first = unconfirmed(h)
     with core.Store() as st:
         st.fixed(KEY, "a fix changed the note and level", "error", keep_actions=True)
-    again = h.run_start(KEY, 1, "kitchen", "different words", retry=True)
-    for field in ("request_id", "submission_id", "profile"):
+    again = h.run_start(KEY, 1, retry=True, connection="c1", **asked)
+    for field in ("request_id", "submission_id", "profile", "connection"):
         assert again["run"][field] == first["run"][field]
-    assert again["plan"]["prompt"] == first["plan"]["prompt"] and "repeated unchanged" in again["message"]
+    assert again["plan"]["prompt"] == first["plan"]["prompt"]
+
+
+@pytest.mark.parametrize("profile,words,connection", [("kitchen", "check the timeout", "c1"), ("garden", "different words", "c1"),
+                                                      ("garden", "", "c1"), ("garden", "check the timeout", "c2"),
+                                                      ("garden", "check the timeout", "")])
+def test_a_changed_retry_of_an_unconfirmed_send_is_refused_not_replaced(env, profile, words, connection):
+    post()
+    h = hub()
+    first = unconfirmed(h)
+    out = h.run_start(KEY, 1, profile, words, retry=True, connection=connection)
+    assert out["ok"] is False and out["started"] is False and "plan" not in out
+    assert "attempt 1 in garden" in out["message"] and "may still hold it" in out["message"]
+    assert runbook.Runs().current()[0]["id"] == first["run"]["id"]  # no attempt was added
+
+
+def test_a_retry_that_was_never_sent_still_remembers_the_request_before_it(env):
+    post()
+    h = hub()
+    first = unconfirmed(h)
+    second = h.run_start(KEY, 1, retry=True, connection="c1")["run"]
+    h.run_cancel(second["id"])  # before it was sent: attempt 1 may still be in the gateway
+    assert h.run_start(KEY, 1, "kitchen", "different words", retry=True, connection="c1")["ok"] is False
+    third = h.run_start(KEY, 1, retry=True, connection="c1")["run"]
+    assert third["attempt"] == 3 and third["submission_id"] == first["run"]["submission_id"]
+
+
+def test_a_retry_after_the_gateway_said_how_it_ended_may_change_everything(env):
+    post()
+    run = admit(hub(), hub().run_start(KEY, 1, "garden", "old", connection="c1")["run"])
+    hub(read=store(run, "failed")).run_report(run["id"], "failed")
+    again = hub().run_start(KEY, 1, "kitchen", "new", retry=True, connection="c2")
+    assert again["started"] and (again["run"]["profile"], again["run"]["connection"]) == ("kitchen", "c2")
+    assert again["run"]["submission_id"] != run["submission_id"]
+
+
+def test_only_a_window_on_the_same_connection_takes_a_repeated_handoff(env):
+    post()
+    h = hub()
+    unconfirmed(h)
+    run = h.run_start(KEY, 1, "garden", "check the timeout", retry=True, handoff=True)["run"]
+    assert run["connection"] == "c1"
+    assert not h.run_claim(run["id"], "c2")["ok"] and not h.run_claim(run["id"])["ok"]
+    assert h.run_claim(run["id"], "c1")["run"]["connection"] == "c1"
 
 
 # ------------------------------------------------------------------ who may end a run
@@ -605,7 +655,8 @@ def test_the_routes_ignore_a_prompt_or_command_from_the_client(env, monkeypatch)
     with core.Store() as st:
         st.post({"key": "cron:batch", "section": "cron", "level": "warning", "title": "Batch item",
                  "text": "second stored notice", "profile": "garden"})
-    body = {"key": KEY, "count": 1, "profile": "garden", "instructions": "be brief", "prompt": "EVIL", "text": "EVIL"}
+    body = {"key": KEY, "count": 1, "profile": "garden", "instructions": "be brief", "prompt": "EVIL", "text": "EVIL",
+            "connection": "c1"}
     batch = client.post("/x/work-many", json={"notices": [
         {"key": KEY, "count": 1, "last_seen": row()["last_seen"], "text": "EVIL", "prompt": "EVIL"},
         {"key": "cron:batch", "count": 1, "last_seen": row("cron:batch")["last_seen"]}
@@ -620,6 +671,8 @@ def test_the_routes_ignore_a_prompt_or_command_from_the_client(env, monkeypatch)
     started = client.post("/x/run-start", json=body).json()
     assert draft["prompt"] == started["plan"]["prompt"] and "EVIL" not in json.dumps([draft, started])
     run = started["run"]["id"]
+    assert started["run"]["connection"] == "c1"
+    assert client.post("/x/run-claim", json={"run": run, "connection": "c1"}).json()["ok"] is False  # not handed off
     held = client.post("/x/run-report", json={"run": run, "state": "running", "session_id": "s1", "admission_id": "adm1"}).json()
     assert held["run"]["state"] == "running"
     said = client.post("/x/run-report", json={"run": run, "state": "completed", "receipt": True, "settled_by": "gateway"}).json()

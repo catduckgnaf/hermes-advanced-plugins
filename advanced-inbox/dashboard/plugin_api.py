@@ -91,6 +91,12 @@ class WorkMany(BaseModel):
 
 class RunStart(Work):
     retry: bool = False
+    connection: str = Field(default="", max_length=160)  # the Desktop connection id that gets the run
+
+
+class RunClaim(BaseModel):
+    run: str = Field(min_length=1, max_length=64)
+    connection: str = Field(default="", max_length=160)
 
 
 class RunReport(BaseModel):
@@ -173,13 +179,14 @@ def work_read(body: WorkRead) -> dict:
 @router.post("/run-start")
 def run_start(body: RunStart) -> dict:
     """Open one background run for a notice and count; the page then starts it through the gateway."""
-    return _hub().run_start(body.key, body.count, body.profile, body.instructions, retry=body.retry)
+    return _hub().run_start(body.key, body.count, body.profile, body.instructions, retry=body.retry,
+                            connection=body.connection)
 
 
 @router.post("/run-claim")
-def run_claim(body: RunCancel) -> dict:
+def run_claim(body: RunClaim) -> dict:
     """Take a run the review tool handed off, to start it from this window."""
-    return _hub().run_claim(body.run)
+    return _hub().run_claim(body.run, body.connection)
 
 
 @router.post("/run-report")

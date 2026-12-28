@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.5
+
+- **Behavior change: a changed retry is refused, never replaced.** When the gateway may still hold an earlier request for a notice, Work on it with another profile, other instructions or another connection is refused, on the page as in a Review all chat. The answer names the earlier attempt. Before, the page sent the earlier profile and instructions again and said so only afterwards. **Retry** in the status line still repeats the earlier request exactly, under the same ids. This also holds when a later retry was cancelled before it was sent.
+- **A run stays on its connection.** The run record keeps the id of the Desktop connection it was sent over. Retry, Cancel, following a run and picking up a run from a Review all chat use only that connection. A profile of the same name on another connection is never used instead; without a route on this connection nothing is sent, and the page says why. The same goes for a window that moves to another connection while a run starts, and while the open chat is on another connection than the window.
+- `runs.db` gets a `connection` column. Runs from before the update have none and take the connection of their next retry.
+
 ## 0.4.4
 
 - **Behavior change:** `inbox_review` no longer works in messaging chats (Telegram, Discord and the like). It also refuses when Hermes cannot say where the turn comes from, and when **Show Review all** is off at the time of the call.

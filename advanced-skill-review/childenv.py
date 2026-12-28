@@ -20,6 +20,11 @@ def _pick(names: set, prefixes: tuple) -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k.upper() in names or k.startswith(prefixes)}
 
 
+def start() -> dict[str, str]:
+    """Only what a Python needs to start: a helper that works in another profile's home."""
+    return _pick({"LD_LIBRARY_PATH", "SYSTEMROOT"}, ())
+
+
 def helper() -> dict[str, str]:
     """Another plugin's stdlib helper."""
     return _pick(PYTHON, ("LC_",))

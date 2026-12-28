@@ -43,7 +43,8 @@ const reset = (over = {}) => {
     insertText: async (id, text) => ready() && (front.push(['insertText', id, text]), true),
     submit: (id, text) => ready() && (front.push(['submit', id, text]), true)
   }
-  host.state = { connectionId: { get: () => conf.connection } }
+  host.state = { connectionId: { get: () => conf.connection },
+    focusedSessionOwner: { get: () => (conf.chatOn ? { connectionId: conf.chatOn, profile: 'garden' } : null) } }
   host.profileRoutes = async () => conf.routes
   host.retainProfile = async () => { rpc.push(['retain']); return () => rpc.push(['release']) }
   connect(host, conf, sock, (method, params) => {
@@ -71,9 +72,11 @@ const backend = async (path, opts) => {
   if (path === '/act' && body.key === conf.failActKey) throw new Error('socket closed')
   if (path === '/chat-action') return conf.chat
   if (path === '/run-start') {
+    conf.onStart?.()
+    if (conf.startSays) return conf.startSays
     if (record && open(record)) return { ok: true, started: false, run: { ...record }, message: 'Already working on this notice.' }
     record = { id: `r${++runs}`, state: 'queued', detail: 'Starting.', profile: conf.profile || body.profile || record.profile,
-      request_id: 'req1', submission_id: 'sub1', session_id: '', admission_id: '', active: true }
+      request_id: 'req1', submission_id: 'sub1', connection: body.connection, session_id: '', admission_id: '', active: true }
     return { ok: true, started: true, run: { ...record }, plan: { title: 'Inbox: Feed Watch', prompt: 'PROMPT' }, message: 'Working on it.' }
   }
   if (path === '/run-report') {
@@ -124,6 +127,7 @@ await settle()  // let the open follow loop reach its timer and park there
 // ---- hosts that cannot
 for (const [name, over, prep] of [['noApi', {}, () => { host.requestProfile = undefined }], ['noCap', { caps: ['event-replay-v1'] }],
   ['describeFails', { fail: { 'runtime.describe': 'boom' } }], ['noRoute', { routes: [] }],
+  ['onlyElsewhere', { routes: [{ connectionId: 'c2', mode: 'local', profile: 'garden', targetProfile: 'garden' }] }], ['chatElsewhere', { chatOn: 'c2' }],
   ['otherProcess', { windowServes: ['base'] }], ['noSocket', {}, () => { host.getGateway = () => null }],
   ['moved', { after: () => { conf.connection = 'c2' } }]]) {
   reset(over); prep?.()
@@ -135,6 +139,16 @@ for (const [name, over, prep] of [['noApi', {}, () => { host.requestProfile = un
 await run({ receipts: END, own: ['home'], routes: [{ connectionId: 'c2', mode: 'local', profile: 'garden', targetProfile: 'garden' },
   { connectionId: 'c1', mode: 'remote', profile: 'home', targetProfile: 'garden' }] }, () => __t.startWork(ctx, item(), { profile: 'garden' }))
 out.connection = [...new Set(rpc.filter(c => c[3]).map(c => c[3]))]
+
+// ---- a run stays on the connection it was sent over
+await run({ onStart: () => { conf.connection = 'c2' } }, async () => { out.movedStart = await __t.startWork(ctx, item(), { profile: 'garden' }) })
+out.movedStartSent = methods().filter(m => m !== 'runtime.describe')
+out.heldStart = await run({ startSays: { ok: false, started: false, message: 'Not started. It may still hold it.' } },
+  () => __t.startWork(ctx, item(), { profile: 'garden', instructions: 'new words', retry: true }))
+out.heldSent = methods().filter(m => m !== 'runtime.describe')
+reset(); record = { id: 'away', state: 'running', sending: true, active: true, profile: 'garden', session_id: 's', admission_id: 'adm-1', connection: 'c2' }
+await __t.cancelRun(ctx, { ...record }); await settle()
+out.awayCancel = [methods(), record.state, notes, rest.filter(r => /Lost contact/.test(r[1]?.detail)).length]
 
 // ---- lost answers, refusals, cancels while starting
 out.lostOnce = await run({ failTimes: { 'prompt.submit': 1 }, receipts: END }, () => __t.startWork(ctx, item(), { profile: 'garden' }))
@@ -371,7 +385,7 @@ def test_background_start_is_detached_and_names_its_profile(page):
     assert page["startStates"] == ["running", "queued", "running", "completed"]
     # Only the notice's identity, the profile and the owner's words leave the page.
     assert page["startRest"] == ["/run-start", {"key": "cron:feed-watch", "count": 1, "profile": "garden",
-                                                "instructions": "be brief", "retry": False}]
+                                                "instructions": "be brief", "retry": False, "connection": "c1"}]
 
 
 def test_selected_notice_missing_from_current_results_is_reported_and_kept_for_backend_validation(page):
@@ -401,7 +415,7 @@ def test_a_double_click_or_second_window_starts_nothing_more(page):
     assert "Already working on this notice." in page["secondNotes"]
 
 
-@pytest.mark.parametrize("name", ["noApi", "noCap", "describeFails", "noRoute", "otherProcess", "noSocket", "moved"])
+@pytest.mark.parametrize("name", ["noApi", "noCap", "describeFails", "noRoute", "onlyElsewhere", "chatElsewhere", "otherProcess", "noSocket", "moved"])
 def test_a_host_that_cannot_run_in_the_background_says_so_and_leaves_no_run(page, name):
     got = page[name]
     assert got["unsupported"] is True and got["why"]
@@ -425,6 +439,16 @@ def test_the_run_goes_to_the_connection_the_inbox_is_on(page):
     assert page["connection"] == ["c1"]
 
 
+def test_a_run_is_never_sent_followed_or_cancelled_over_another_connection(page):
+    assert page["movedStart"]["ok"] is False and "another connection" in page["movedStart"]["why"] and page["movedStartSent"] == []
+    calls, state, notes, lost = page["awayCancel"]
+    assert (calls, state, lost) == ([], "running", 0) and "another connection" in notes[0]
+
+
+def test_a_refused_retry_sends_nothing_and_says_why(page):
+    assert page["heldStart"] == {"ok": False, "why": "Not started. It may still hold it."} and page["heldSent"] == []
+
+
 def test_a_lost_answer_is_asked_again_under_the_same_ids(page):
     assert page["lostOnce"]["ok"] and page["lostOnceIds"] == [["hidden-1", "sub1"]] * 2
     assert not page["noAnswer"]["ok"] and "never sent twice" in page["noAnswer"]["why"] and page["noAnswerState"] == "failed"
@@ -444,7 +468,7 @@ def test_losing_contact_is_not_an_outcome(page):
 
 def test_retry_repeats_the_last_attempt(page):
     assert page["retry"]["ok"] and page["retryProfile"] == "kitchen"
-    assert page["retryBody"] == ["/run-start", {"key": "cron:feed-watch", "count": 1, "retry": True}]
+    assert page["retryBody"] == ["/run-start", {"key": "cron:feed-watch", "count": 1, "connection": "c1", "retry": True}]
 
 
 def test_open_in_new_chat_marks_the_notice_read_only_after_the_chat_opens(page):
