@@ -1,7 +1,7 @@
 name: advanced-inbox
 label: Advanced Inbox
 kind: standalone
-version: 0.4.3
+version: 0.4.4
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-inbox
 image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/main/advanced-inbox/assets/catalog-banner.png
@@ -31,7 +31,7 @@ config_schema:
   review_all_button:
     type: boolean
     label: Show Review all
-    description: Off by default. On puts Review all in the top bar of the page. It opens a chat where the agent goes through the items the page shows and asks you before each change. It uses the model of the profile it opens in, and gives agents in this profile the inbox_review tool.
+    description: Off by default. On puts Review all in the top bar of the page. It opens a chat where the agent goes through the items the page shows and asks you before each change. It uses the model of the profile it opens in, and gives agents in this profile the inbox_review tool, which refuses messaging chats.
     default: false
   review_profile:
     type: string

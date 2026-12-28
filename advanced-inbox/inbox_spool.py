@@ -9,7 +9,8 @@ and the other advanced plugins post exactly what ``hermes advanced-inbox notify`
 
 It prints what is left for the caller: ``inbox`` (done), ``telegram`` (send it yourself) or
 ``inbox+telegram``. ``inbox-active`` exits 0 when a Desktop window opened the Inbox in the last 14 days.
-Data: ``ADVANCED_INBOX_DIR`` overrides; otherwise ``<root home>/plugin-data/advanced-inbox``.
+Data: ``ADVANCED_INBOX_DIR`` overrides; otherwise ``plugin-data/advanced-inbox`` in the active profile's home
+(``HERMES_HOME``), or in the root home when that profile sets ``shared_inbox: true``.
 """
 from __future__ import annotations
 

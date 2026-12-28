@@ -107,7 +107,9 @@ class Runs:
         dropped and posted again later, counting from 1, is not taken for the old one.
 
         A retry without a profile repeats the last attempt's profile and instructions. ``handoff``: the caller cannot
-        reach the gateway's session API itself (the review tool), so an open Desktop window takes the run (``claim``)."""
+        reach the gateway's session API itself (the review tool), so an open Desktop window takes the run (``claim``).
+        ``("held", last)``, and no new run, when a handoff would have to repeat an earlier request that the gateway may
+        still hold and whose profile or instructions are not the ones given."""
         now = time.time() if now is None else now
 
         def go(db: sqlite3.Connection) -> tuple[str, dict]:
@@ -127,6 +129,8 @@ class Runs:
             # second. Another profile's gateway would not know those ids, so the profile cannot change either.
             carry = bool(last and last["sending"] and last["settled_by"] != "gateway")
             who, what = profile, instructions
+            if handoff and carry and (who, what) != (last["profile"], last["instructions"]):
+                return "held", dict(last)  # the owner approved these words for this profile, not the earlier ones
             if last and (carry or not who):
                 who, what = last["profile"], last["instructions"]
             rid = f"r{uuid.uuid4().hex[:16]}"

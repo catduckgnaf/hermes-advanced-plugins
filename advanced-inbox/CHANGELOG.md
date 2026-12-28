@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.4
+
+- **Behavior change:** `inbox_review` no longer works in messaging chats (Telegram, Discord and the like). It also refuses when Hermes cannot say where the turn comes from, and when **Show Review all** is off at the time of the call.
+- **Behavior change:** Work on it chosen in a Review all chat is refused when an earlier request for the same notice may still be held by the gateway with another profile or other instructions. Before, the earlier ones were used instead of the ones you approved. The answer names the earlier attempt and what to do. Retry on the page works as before, and nothing is sent twice.
+- **Behavior change:** a failed skill approval (**Retry**, **Reject proposal**) can no longer be acted on in a Review all chat. Use its buttons on the page.
+- The question shows every line of the agent's instructions behind `| `, so they cannot pass for the item's own text.
+- `POST /work-many` returns only each notice's key, count and first-seen time, not the stored row with its fix action arguments.
+- **Open N in one chat** picks its profile as a single notice does: the notices' own when the app can reach it, else `default`. Notices from different profiles open in the active one.
+- `inbox_spool.py` follows `shared_inbox: true` under a Python without Hermes. It posted to the profile's own store, which nobody read.
+- The backend keeps one module per installed copy, and uses a running Advanced Clarify only when it belongs to the active profile.
+- README: the Hermes functions this plugin imports, `POST /work-prompt`, and where data is stored.
+
 ## 0.4.3
 
 - Notices that are not cleared can be selected without opening or marking them read. The selection bar opens up to 10 notices in one new chat as one draft, in their shared profile or the active profile when they differ. The prompt is built from stored notices in selection order; each remains fenced and marked untrusted. Changed or cleared notices are skipped and reported. After the chat and draft open, only those unchanged notices are marked read; none are cleared.
