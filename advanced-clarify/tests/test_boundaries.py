@@ -152,9 +152,41 @@ def test_a_repeat_that_removes_all_options_makes_their_buttons_stale(env):
     assert tool("disk:pick", options=[])["ok"]
     ingest(env)
     now = row("disk:pick")
-    assert now["nonce"] != old and json.loads(now["options"]) == []
+    assert now["nonce"] != old and core.view(now, {})["options"] == []
     assert acl.handle_tap(f"acl:{old}:o1", 111) == "Already handled or expired."
     assert row("disk:pick")["state"] == "open"
+
+
+@pytest.mark.parametrize("first", [{}, {"options": [{"label": "Keep"}]}])
+def test_removed_options_do_not_come_back_from_the_runbook(env, first):
+    (env / "runbooks.yaml").write_text(json.dumps({"runbooks": {"disk:*": {"options": [{"label": "Rerun"}]}}}))
+
+    def labels():
+        now = row("disk:pick")
+        return [o["label"] for o in core.view(now, core.match_runbook(acl.runbooks(), "disk:pick"))["options"]]
+    assert tool("disk:pick", **first)["ok"]
+    ingest(env)
+    old = row("disk:pick")["nonce"]
+    assert labels() == (["Keep"] if first else ["Rerun"])  # the runbook fills in only what was not mentioned
+    assert tool("disk:pick", options=[])["ok"]
+    ingest(env)
+    cleared = row("disk:pick")["nonce"]
+    assert labels() == [] and cleared != old
+    assert acl.handle_tap(f"acl:{old}:o0", 111) == "Already handled or expired."
+    for again in ({}, {"options": []}):  # neither brings them back nor replaces the message's buttons
+        assert tool("disk:pick", **again)["ok"]
+        ingest(env)
+        assert labels() == [] and row("disk:pick")["nonce"] == cleared
+    assert tool("disk:pick", options=[{"label": "Delete"}])["ok"]
+    ingest(env)
+    assert labels() == ["Delete"] and row("disk:pick")["nonce"] != cleared
+
+
+def test_a_question_stored_before_the_upgrade_keeps_its_runbook_options(env):
+    assert tool("disk:pick")["ok"]
+    ingest(env)
+    assert row("disk:pick")["options"] == "[]"  # what 1.2.3 stored for a question without options
+    assert core.view(row("disk:pick"), {"options": [{"label": "Rerun"}]})["options"][0]["label"] == "Rerun"
 
 
 def test_a_repeat_that_does_not_mention_options_keeps_them_and_their_buttons(env, fast):

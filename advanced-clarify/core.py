@@ -26,6 +26,7 @@ CB_RE = re.compile(r"^acl:([0-9a-f]{10}):(o[0-5]|s|a|r)$")
 KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,119}$")
 OPTION_ACTIONS = ("answer", "snooze", "ack", "kanban")
 MAX_OPTIONS = 6
+NO_OPTIONS = "null"  # stored for an empty options list: no buttons, not the runbook's either; "[]" is "not mentioned"
 MAX_PROFILES = 50
 PROFILE_LINE = 200  # characters of profile names in a message, so it stays under Telegram's 4096; the rest are counted
 # What a `hermes` child gets from this process (``child_env``); no model provider key is on the list.
@@ -175,8 +176,9 @@ def match_runbook(runbooks: dict, key: str) -> dict:
 
 def view(row: dict, rb: dict) -> dict:
     """What to show for a question: the script's own words win, the runbook fills the gaps."""
-    options = json.loads(row.get("options") or "[]") or []
-    if not options:
+    stored = json.loads(row.get("options") or "[]")
+    options = stored or []
+    if stored == []:  # not mentioned; NO_OPTIONS decodes to None and gets no runbook options
         for opt in (rb.get("options") or [])[:MAX_OPTIONS]:
             if isinstance(opt, dict) and opt.get("label"):
                 does = str(opt.get("does") or "answer")
@@ -356,7 +358,7 @@ class Store:
                 return "cleared"
             fields = {k: ev[k] for k in ("title", "text", "why", "need", "recommended", "profile", "profiles", "source",
                                          "task", "board", "section", "channel")}
-            fields["options"] = json.dumps(ev["options"] or [])
+            fields["options"] = NO_OPTIONS if ev["options"] == [] else json.dumps(ev["options"] or [])
             if not row:
                 cols = ", ".join(fields)
                 self.db.execute(f"INSERT INTO q(key, {cols}, first_seen, last_seen, nonce) "
@@ -373,7 +375,7 @@ class Store:
                                 (*vals, now, secrets.token_hex(5), key))
                 return "reopened"
             # Buttons carry an option's position, so buttons made for other options must go stale.
-            changed = ev["options"] is not None and ev["options"] != json.loads(row["options"] or "[]")
+            changed = ev["options"] is not None and json.loads(fields["options"]) != json.loads(row["options"] or "[]")
             nonce = secrets.token_hex(5) if changed and row["state"] == "open" else row["nonce"]
             self.db.execute(f"UPDATE q SET {sets}, count=count+1, last_seen=?, nonce=?, dirty=1 WHERE key=?",
                             (*vals, now, nonce, key))

@@ -26,7 +26,7 @@
 # This file lives in the plugin's data directory, which Hermes' own file tools can write; a `check` here is
 # ignored (with a warning in the gateway log) so the model can never add a command that runs unapproved.
 #   ttl          resolve by itself when not seen again for this long (90m, 12h, 3d, 1w)
-#   options      buttons, used when the question brings none:
+#   options      buttons, used when the question does not mention options (an empty list means no buttons):
 #                  label   button text (max 40 chars)
 #                  does    answer (default) | snooze | ack | kanban
 #                  for     snooze length (default 1d)
