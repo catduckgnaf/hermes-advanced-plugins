@@ -4,7 +4,7 @@
 
 Part of [Advanced plugins by catduckgnaf](../README.md).
 
-Simple on purpose: one tool and one hook. A worker wait schedules the current card; it does not create a gate or a follow-up card.
+Simple on purpose: one tool, a gateway pass for waits and model switches, and three hooks for delegation endings. A worker wait schedules the current card; it does not create a gate or a follow-up card.
 
 A worker that must wait on CI, a PR review, a merge or a time calls `kanban_wait_then`. The plugin records the condition, deadline, card ID and `then` instructions atomically under `<root home>/plugin-data/advanced-kanban/waits.json`, then parks that same card in Scheduled. On each gateway dispatcher tick it checks GitHub waits at most every 2 minutes using `gh` and existing `_check_*` logic (time waits are checked every tick). When met or timed out, it comments with the outcome and `then` instructions, unblocks that card back to Ready, and removes the wait record. The release comment writes PR links as `owner/repo#N`. It does not get the card past core's `active_pr` respawn guard, which holds a Ready card for 24 hours after a comment with a GitHub PR URL unless a handoff follows it: core decides when the released card respawns. So a released wait on a card that already links a PR can sit in Ready for up to 24 hours before a worker picks it up. The plugin does not write assignment events to get past the guard (core deliberately refuses to count a same-profile re-assign as a handoff); a release that counts sooner belongs in core, see NousResearch/hermes-agent#146101. The next worker reads the release comment and continues the same card. Repeated waits on that card do not create more cards.
 
@@ -37,7 +37,7 @@ The Blocked check is positional: only a last paragraph that begins with the bold
 
 **Disclosure:** with `delegation_endings` on (the default) it registers `pre_llm_call`, `post_tool_call` and `transform_llm_output`: it reads the turn's user message only to see whether a subagent's result arrived, reads `delegate_task` results and the names of tools called, keeps that per session in memory only, can add one `**Waiting:**` line under a reply, and can create one Kanban card holding the reply and the subagent's report and append its id to the reply. It also runs `gh` read-only from a short-lived background thread in the gateway after dispatcher ticks, writes current-card wait state only under `<root>/plugin-data/advanced-kanban/waits.json` (+ its lock file; an unreadable file is renamed to `waits.json.bad-<time>` with a logged warning), and comments on and unblocks the card on release, never re-assigns it, sets a card's model override (core `set_model_override`) when model escalation applies, blocks it when its release budget is spent, and schedules Ready cards stuck in a rate-limit streak. It creates no separate gate card. Legacy `WAIT:` gates continue to be completed by the existing compatibility path. With Advanced Inbox installed, each release, timeout and spent release budget is also a notice in its Desktop Inbox (Kanban section, one per card, updated in place), and so is a card that a block loop sends to triage ("Card needs you", once per triage entry; the entries already noticed are kept in `<root>/plugin-data/advanced-kanban/triage-notices.json`), posted by running Advanced Inbox's `inbox_spool.py notify` as a subprocess with only the active profile's `HERMES_HOME` (and `HERMES_PROFILE` and `ADVANCED_INBOX_DIR` when set) in its environment; setting `notices`: `auto` (only while a Desktop window reads the Inbox; the default), `inbox`, or `off`. Never Telegram. No GitHub writes, credentials handled or telemetry.
 
-**Design limits:** uses `hermes_cli.kanban_db` (`create_task`, `get_task`, `schedule_task`, `add_comment`, `unblock_task`, `block_task`, `set_model_override`, and legacy `complete_task`), reads the root `model-fleet-policy.yaml` and profile `config.yaml` files for the escalation chain, and reads `task_comments`, `task_events` and `task_runs` and `kanban_db_connect.connect` directly; `hermes plugins validate` may flag private imports. If an update breaks those APIs, waits remain Scheduled until manually unblocked or archived. No core patch, no GitHub writes, no network besides `gh`.
+**Design limits:** uses `hermes_cli.kanban_db` (`create_task`, `get_task`, `schedule_task`, `add_comment`, `unblock_task`, `block_task`, `set_model_override`, and legacy `complete_task`), reads the root `model-fleet-policy.yaml` and profile `config.yaml` files for the escalation chain, and reads `task_comments`, `task_events` and `task_runs` and `kanban_db_connect.connect` directly; it also imports core's Kanban visibility check (`tools.kanban_tools._check_kanban_mode`), platform toolset lookup, auto-subscribe helper, delegation context and redactor; `hermes plugins validate` may flag private imports. If an update breaks those APIs, waits remain Scheduled until manually unblocked or archived. No core patch, no GitHub writes, no network besides `gh`.
 
 ## Self-requeue guard
 
@@ -52,6 +52,8 @@ Every release returns the card to Ready, where core starts a fresh worker that r
 Core requeues a worker that exits rate-limited without counting a failure and retries it after a 5-minute cooldown, indefinitely. After 3 consecutive rate-limited runs on a Ready card, the gateway pass parks the card in Scheduled for 1 hour, then 2, 4 and at most 6 hours for each further rate-limited run, and releases it with no comment. It acts only within 4 minutes of the latest rate-limited run, while core's own cooldown still holds the card. Any other run outcome resets the streak. Set `rate_limit_streak: 0` in the plugin settings to turn this off.
 
 ## Model escalation
+
+A switch can move a card to another provider, which can change what its runs cost.
 
 A card that keeps coming back unfinished on the same model gets a different model for its next attempt. On each gateway pass the plugin looks at the runs of every open card (Ready, Running, Blocked, Todo, Triage) that started after the card's latest `model_override_set` event, newest first:
 
@@ -69,7 +71,7 @@ The chain is `escalation_chain` if set, else `chains.kanban_escalation` in the r
 
 `loop_runs` counts completed worker runs in the last 24 hours since the latest model switch, human or automatic unblock, or release from triage. A `scheduled` run counts, including waits on CI and review; plain time waits do not. `spawn_failed`, `rate_limited` and `reclaimed` runs are ignored. At the limit, the gateway selects the next untried route in the escalation chain and records it through core's `set_model_override`; core uses it on the next spawn and does not interrupt a live run. The limit is evaluated again on the new route. If no route remains, the card is blocked `needs_input` and gets one loop comment and one Advanced Inbox notice. Unblocking it starts a fresh count.
 
-`loop_switch_pinned: true` (default) allows the loop guard to replace a model set by a person. Set it false to stop a pinned card instead. Profiles in `escalation_exclude_profiles` are also stopped rather than switched. These loop rules are separate from `escalate_pinned_models`, which still controls the failure-streak escalation. `loop_runs: 0` leaves the loop guard off.
+A card whose model a person chose is stopped at the limit, not switched. Set `loop_switch_pinned: true` to let the loop guard replace that model too. Profiles in `escalation_exclude_profiles` are also stopped rather than switched. These loop rules are separate from `escalate_pinned_models`, which still controls the failure-streak escalation. `loop_runs: 0` leaves the loop guard off.
 
 ## Settings
 
@@ -84,7 +86,7 @@ Set these under `plugins.entries.advanced-kanban.settings` in each profile (the 
 | `verify_card_assignee` | `default` | Profile that gets verify cards. |
 | `verify_card_profiles` | `[]` | Other profiles a reply may send its verify card to by naming them, for example `["homeassistant"]`. |
 | `loop_runs` | `0` | Runs in 24 hours on one model before the loop guard switches to the next untried route or stops the card; `0` disables it. Scheduled CI/review waits count; plain time waits and neutral runs do not. |
-| `loop_switch_pinned` | `true` | Let the loop guard replace a model chosen by a person; when false, pinned cards stop at the limit. |
+| `loop_switch_pinned` | `false` | Let the loop guard replace a model chosen by a person; when false, pinned cards stop at the limit. |
 | `model_escalation` | `true` | Switch a card's model after repeated unfinished runs. |
 | `escalation_threshold` | `2` | Counted runs in a row on one route before switching; `0` disables escalation. |
 | `escalation_chain` | `[]` | Routes to try, `[{"provider": "cpa-main", "model": "luna-latest"}, ...]`; empty uses the fleet policy chain, then the profile's `fallback_providers`. |
