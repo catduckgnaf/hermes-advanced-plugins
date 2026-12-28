@@ -19,7 +19,7 @@ Nothing a cron job does gets lost in a bot chat. Stock Hermes records every cron
   - **Without Advanced Clarify**, the notice is plain text through `hermes send`, with the exact commands to run (Rerun, Ack, `hermes advanced-cron fix`, `hermes advanced-cron snooze`). Plain messages cannot be edited, so repeats stay quiet. Recovery sends one short "Recovered" line, and a re-opened incident sends a new notice.
 - **Bot Chat deliveries** (`bot_chat_output`, off by default). A job delivers into a Bot Chat when its `deliver` contains `bot-chat` (its own profile) or `bot-chat:<profile>`. That output becomes an inbound turn in that profile's Bot Chat on the same machine. `copy` also sends each new non-silent output to Telegram. `redirect` changes the job's delivery to Telegram with `hermes cron edit`, records the old value, and can be undone with one command. Jobs with `local` delivery are intentional and are never touched.
 - **Give-ups count as failures** (`halt_as_failure`, on by default). When Hermes' tool-loop guardrail stops a run ("I stopped retrying because I kept running <tool> 9 times without making progress"), core still marks the turn completed, so the cron scheduler saves `last_status: ok`, opens no incident and nobody hears about it, although the job produced nothing. A `transform_llm_output` hook puts `[CRON_FAILURE]` on the first line of that reply, on cron runs only. That is core's own agent-declared failure marker, so the scheduler records the run as failed, opens an incident, and the notice above goes out. The match uses the fixed 0.23.5 wording and will not detect a reworded reply. Core fix [#160090](https://github.com/NousResearch/hermes-agent/pull/160090) makes this workaround unnecessary. Every other turn is untouched. This hook runs in the profile that owns the job, so enable the plugin in every profile that has cron jobs; the incident scan still runs only in the root gateway.
-- **Review in chat.** `/cron-review` walks open incidents in the configured profile allowlist, one question each: Rerun, Ack, Fix, Skip, with the recommended choice first. `/cron-review list` shows them without asking. From a messaging chat only Telegram users listed in `owner_ids` may run it (an empty list refuses every chat); the local `hermes` CLI, TUI and Desktop need no id.
+- **Review in chat.** `/cron-review` walks open incidents in the configured profile allowlist, one question each: Rerun, Ack, Fix, Skip, with the recommended choice first. `/cron-review list` shows them without asking, and `/cron-review rerun|ack|fix PROFILE:INCIDENT` acts on one. Hermes Desktop ends a slash command after 30 seconds, so there `/cron-review` asks nothing: it lists the incidents with those commands. From a messaging chat only Telegram users listed in `owner_ids` may run it (an empty list refuses every chat); the local `hermes` CLI, TUI and Desktop need no id.
 
 ### Why the answer is carried out here, not by a runbook
 
@@ -45,7 +45,8 @@ Enable it in the root profile, the one that runs the Telegram gateway; that cove
 
 | Command | What it does |
 | --- | --- |
-| `/cron-review` | Walk open incidents: Rerun, Ack, Fix, Skip |
+| `/cron-review` | Walk open incidents: Rerun, Ack, Fix, Skip (in Desktop: list them with the commands below) |
+| `/cron-review rerun\|ack\|fix PROFILE:INCIDENT` | Act on one open incident without asking |
 | `/cron-review list` | List open incidents without asking |
 | `hermes advanced-cron list` | Open incidents in the configured profile allowlist, plus recorded redirects |
 | `hermes advanced-cron scan` | Run one pass now (same as a gateway tick) |

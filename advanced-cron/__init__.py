@@ -38,6 +38,7 @@ DEFAULTS = {"notify": "auto", "telegram_target": "telegram", "bot_chat_output": 
             "redirect_to": "telegram", "poll_seconds": 60, "max_age_days": 14, "notify_recovered": True,
             "halt_as_failure": True, "profiles": [], "owner_ids": [], "notices": "auto"}
 ANSWERS = {"Rerun": "rerun", "Fix": "fix"}
+REVIEW_ACTIONS = ("rerun", "ack", "fix")
 CARD_ID = re.compile(r"\bt_[0-9a-f]{6,}\b")
 IDLE_CARD = ("todo", "triage", "ready", "blocked", "scheduled")
 COPY_CHARS = 3500
@@ -508,7 +509,44 @@ def is_owner(source: Any) -> bool:
     return bool(ids) and "*" not in ids and str(getattr(source, "user_id", None)) in ids
 
 
+def on_desktop(source: Any) -> bool:
+    """Typed in Hermes Desktop (the app or its browser version), where a slash command gets 30 seconds in all: it must
+    not wait for an answer. During a command Hermes names every local client ``local``, so the clients attached to the
+    session tell them apart; terminals announce no such kind. With a terminal attached too, the command still asks."""
+    if not is_local(source):
+        return False
+    try:
+        kinds = [viewer.get("kind") for viewer in _S["ctx"].session_viewers()]
+    except Exception:
+        return False
+    return bool(kinds) and all(kind in ("desktop", "webapp") for kind in kinds)
+
+
+def _in_inbox() -> bool:
+    """Incidents are also questions on the Advanced Inbox page. Asks the plugin registry only: no command to wait for."""
+    if str(_setting("notify")).lower() in ("telegram", "off"):
+        return False
+    try:
+        return bool(_S["ctx"].has_plugin("advanced-clarify") and _S["ctx"].has_plugin("advanced-inbox"))
+    except Exception:
+        return False
+
+
+def desktop_listing(items: list[tuple[str, Path, dict]]) -> str:
+    """Every open incident with the commands that act on it, the recommended one first."""
+    blocks = [f"{len(items)} open cron incident{'' if len(items) == 1 else 's'}. Send a command below to act on one."
+              + (" Incidents you were notified of can also be answered on the Advanced Inbox page." if _in_inbox() else "")]
+    for profile, home, inc in items:
+        d = core.describe(profile, inc, core.read_jobs(home).get(inc["job_id"]), core.last_good_run(home, inc["job_id"]))
+        best = d["recommended"].lower()
+        lines = [("Recommended: " if a == best else "Or: ") + f"/cron-review {a} {profile}:{inc['id']}"
+                 for a in sorted(REVIEW_ACTIONS, key=lambda a: a != best)]
+        blocks.append("\n".join([d["title"], d["text"], *lines]))
+    return "\n\n".join(blocks)
+
+
 def review(raw_args: str = "", source: Any = None, **_: Any) -> str:
+    """Walk open incidents; ``/cron-review rerun|ack|fix PROFILE:INCIDENT`` acts on one without asking."""
     if not is_owner(source):
         return "Only the owner can review cron incidents from a chat (plugin setting owner_ids)."
     root = core.root_home()
@@ -517,6 +555,15 @@ def review(raw_args: str = "", source: Any = None, **_: Any) -> str:
         return "No open cron incidents."
     if (raw_args or "").strip() == "list":
         return listing(root)
+    verb, _sp, ref = (raw_args or "").strip().partition(" ")
+    if verb in REVIEW_ACTIONS:
+        ref = ref.strip()
+        found = next(((p, i["id"]) for p, _h, i in items if f"{p}:{i['id']}" == ref), None)
+        if not found:
+            return f"Usage: /cron-review {verb} PROFILE:INCIDENT (an open incident, see /cron-review list)"
+        return f"{found[1]}: {act(root, *found, verb)[1]}"
+    if on_desktop(source):
+        return desktop_listing(items)
     report = []
     for n, (profile, home, inc) in enumerate(items, 1):
         d = core.describe(profile, inc, core.read_jobs(home).get(inc["job_id"]), core.last_good_run(home, inc["job_id"]))
@@ -584,6 +631,6 @@ def register(ctx: Any) -> None:
     ctx.register_hook("on_kanban_dispatch_tick", _on_tick)
     ctx.register_hook("transform_llm_output", _on_llm_output)
     ctx.register_command("cron-review", review, description="Walk open cron incidents in every profile",
-                         args_hint="[list]")
+                         args_hint="[list | rerun|ack|fix PROFILE:INCIDENT]")
     ctx.register_cli_command(name="advanced-cron", help="Cron failure notices and Bot Chat delivery",
                              setup_fn=_cli_setup, handler_fn=_cli)
