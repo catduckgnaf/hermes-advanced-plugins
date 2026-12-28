@@ -1,9 +1,10 @@
 """advanced-inbox: one place in Hermes Desktop for everything the advanced plugins used to send to Telegram.
 
-Notices (news with nothing to answer) live in this plugin's store, one per Hermes install. Questions come from
-Advanced Clarify and are answered here through its seam, exactly as a Telegram tap would. The other advanced
-plugins, host scripts and watchdogs post notices with ``inbox_spool.py notify`` (stdlib, no Hermes start-up)
-or ``hermes advanced-inbox notify``, under a route each one takes from its own ``notices`` setting.
+Notices (news with nothing to answer) live in this plugin's store, one per profile unless profiles share the
+root one (``shared_inbox``). Questions come from Advanced Clarify and are answered here through its seam, exactly
+as a Telegram tap would. The other advanced plugins, host scripts and watchdogs post notices with
+``inbox_spool.py notify`` (stdlib, no Hermes start-up) or ``hermes advanced-inbox notify``, under a route each one
+takes from its own ``notices`` setting.
 
 The page is ``desktop/plugin.js`` (route ``/advanced-inbox``; Hermes' own Inbox of finished scheduled jobs is a
 separate page) and its backend ``dashboard/plugin_api.py``. In the gateway a Kanban dispatcher tick drops old
