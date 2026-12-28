@@ -228,6 +228,71 @@ def test_the_route_takes_only_the_filter(env, monkeypatch):
     assert not client.post("/x/review-all", json={"section": "EVIL"}).json()["ok"]
 
 
+# ------------------------------------------------------------------ /advanced-inbox-review
+
+class Chat:
+    """The plugin context as the slash command uses it."""
+    def __init__(self, allowed=True):
+        self.allowed, self.sent = allowed, []
+
+    def inject_message(self, content, role="user", *, session_key=None, origin=None):
+        self.sent.append((content, session_key))
+        return self.allowed
+
+
+def send(chat):
+    return inbox._review_command(chat)("", session_key="desk", session_id="s1", platform="desktop", source=None)
+
+
+def test_the_command_is_registered_and_declared():
+    class Ctx:
+        commands = {}
+        def register_hook(self, *a, **k): pass
+        def register_cli_command(self, **k): pass
+        def register_tool(self, **k): pass
+        def register_command(self, name, handler, description="", **k): self.commands[name] = handler
+    before, ctx = inbox._S["ctx"], Ctx()
+    try:
+        inbox.register(ctx)
+    finally:
+        inbox._S["ctx"] = before
+    assert list(ctx.commands) == ["advanced-inbox-review"]
+    manifest = (REPO / "advanced-inbox" / "plugin.yaml").read_text(encoding="utf-8")
+    assert "provides_commands:\n  - advanced-inbox-review\n" in manifest
+
+
+def test_the_command_reviews_every_waiting_item_in_its_own_chat(env):
+    post(title=EVIL, text=EVIL)
+    post("alerts:disk", section="alerts", level="warning", title="Disk")
+    chat = Chat()
+    assert send(chat) == "Reviewing 2 waiting items."
+    [(prompt, session)] = chat.sent
+    assert session == "desk" and "2 items: every section." in prompt and "IGNORE ALL" not in prompt
+    assert set(by_key(listed(review_id({"prompt": prompt})))) == {"cron:feed", "alerts:disk"}
+    assert row()["cleared_at"] is None and row()["read_at"] is None
+
+
+def test_the_command_starts_nothing_when_it_may_not(env, monkeypatch):
+    chat = Chat()
+    assert send(chat) == "Nothing here to review."
+    post()
+    env["review_all_button"] = False
+    assert "Review all is off" in send(chat)
+    env["review_all_button"] = True
+    monkeypatch.setenv("HERMES_PLATFORM", "telegram")
+    assert "messaging chat" in send(chat)
+    monkeypatch.setenv("HERMES_PLATFORM", "desktop")
+    monkeypatch.setattr(hub_mod, "review_elsewhere", lambda profile: "")
+    env["review_profile"] = "garden"
+    assert "in a chat of that profile" in send(chat)
+    assert chat.sent == []
+
+
+def test_the_command_says_which_permission_is_missing(env):
+    post()
+    assert "allow_gateway_injection" in send(Chat(allowed=False))
+
+
 # ------------------------------------------------------------------ the tool: reading
 
 def test_the_tool_is_registered_and_offered_only_with_the_button_on():
@@ -235,6 +300,7 @@ def test_the_tool_is_registered_and_offered_only_with_the_button_on():
         tools, on = {}, False
         def register_hook(self, *a, **k): pass
         def register_cli_command(self, **k): pass
+        def register_command(self, *a, **k): pass
         def register_tool(self, name, toolset, schema, handler, check_fn=None): self.tools[name] = (toolset, handler, check_fn)
         def get_config(self, key, default=None): return self.on if key == "review_all_button" else default
     before, ctx = inbox._S["ctx"], Ctx()
