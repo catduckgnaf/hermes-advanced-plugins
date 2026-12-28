@@ -6,6 +6,7 @@ is in ``plugins.enabled``, and only for authenticated dashboard and Desktop clie
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import sys
 import threading
@@ -16,7 +17,8 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
 _PKG = Path(__file__).resolve().parent.parent
-_NAME = "advanced_inbox_backend"
+# One name per installed copy, so a process that serves several profiles never hands one the other's package.
+_NAME = "advanced_inbox_backend_" + hashlib.sha256(str(_PKG).encode()).hexdigest()[:12]
 _lock = threading.Lock()
 
 router = APIRouter()
@@ -84,6 +86,7 @@ class WorkRead(BaseModel):
 
 class WorkMany(BaseModel):
     notices: list[dict] = Field(min_length=1, max_length=10)
+    profile: Optional[str] = Field(default=None, max_length=64)  # where the page opens the chat, as its button says
 
 
 class RunStart(Work):
@@ -157,8 +160,8 @@ def work_prompt(body: Work) -> dict:
 
 @router.post("/work-many")
 def work_many(body: WorkMany) -> dict:
-    """Build one draft from selected stored notices; the page sends identities, not notice text."""
-    return _hub().work_many(body.notices)
+    """Build one draft from selected stored notices; the page sends identities and a profile, not notice text."""
+    return _hub().work_many(body.notices, body.profile)
 
 
 @router.post("/work-read")

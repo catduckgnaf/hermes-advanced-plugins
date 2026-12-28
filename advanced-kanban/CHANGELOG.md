@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.9
+
+- **Core's exit check stays on.** A worker's wait no longer sets `HERMES_KANBAN_STOP_NUDGE`. The tool's answer tells the worker what to say if Hermes asks it to finish the card.
+- **A pinned model is left alone.** `loop_switch_pinned` is now off by default: at the loop limit a card whose model someone chose is stopped, not switched. Set it to `true` for the old behavior.
+- The loop guard counts runs of the last 24 hours, as documented. It counted 7 days.
+- A model the loop guard picked no longer counts as chosen by a person, so normal escalation still applies to that card.
+- `gh` gets a named list of environment variables instead of all of them.
+- Review text in a release comment is marked as quoted information, not instructions.
+- `kanban_wait_then` is hidden when core's Kanban check cannot be found. It was shown everywhere.
+
 ## 1.2.8
 
 - A worker that successfully registers an in-place `kanban_wait_then` wait turns off core's exit-check nudge for its process, since its card is already scheduled. Refused waits and chat-created continuation cards do not change the setting.
