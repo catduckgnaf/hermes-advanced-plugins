@@ -1,7 +1,7 @@
 name: advanced-skill-review
 label: Advanced Skill Review
 kind: standalone
-version: 1.7.15
+version: 1.7.16
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-skill-review
 image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/main/advanced-skill-review/assets/catalog-banner.png
@@ -168,7 +168,7 @@ config_schema:
   publish_sync_command:
     type: string
     label: Sync command
-    description: 'Shell command run after a merge instead of the default sync.'
+    description: 'Shell command run in the root home after a merge, instead of only git pull --ff-only. It must exit 0.'
     default: ""
   publish_notify:
     type: string

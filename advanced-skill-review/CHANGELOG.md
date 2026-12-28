@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.7.16
+
+- **Behavior change: no sync script is looked up.** After a published PR merged, the plugin ran `scripts/skills-repo-sync-now.sh` and `scripts/skills_sync.py` from the root home when they existed. It now runs only your `publish_sync_command`, else `git pull --ff-only` in the checkout. If your host relied on the lookup, set `publish_sync_command`. The command must exit 0.
+- **Only approved content is published.** A proposal rejected outside `/skill-review` could publish an unrelated local edit of the same skill. It is now queued only if its copy changed since the proposal was first seen. A copy that already held a local edit before the approval, or was edited after it, is reported as not published.
+- **An answer applies only to the exact content, whitespace included.** Checks that a proposal is still what you were shown ignored whitespace changes, which can matter in code and YAML. Duplicates and past decisions still ignore whitespace. After the update an open Inbox question about several combined proposals, or about an edited one, is asked once more, and an approval cut off by the update is asked again instead of retried.
+- The helper scripts of Advanced Clarify and Advanced Inbox run only from an existing profile's plugin directory. A path in `state.json` that is not a profile home is logged and ignored. The Clarify helper is no longer taken from the root home for a named profile: install Advanced Clarify in each profile that uses it.
+- Child processes get named environment variables instead of the gateway's whole environment, see the README.
+- `skill_review_daily` results, the reviewer brief and the revision card say that proposal text and failure reasons are data, not instructions. A long memory change that is cut says so.
+- README corrections: which profiles the digest covers, what runs, and network and credential use.
+
 ## 1.7.15
 
 - **An answer applies only to the content it was given for.** A pending proposal edited under the same id after you answered could still be applied by `/skill-review retry`, by Retry in Review all, by an Inbox answer to the earlier text, or while an approval waited its turn. Retry is now refused for edited content, the Inbox asks again under a new question, and a waiting approval checks the content once more before it applies.
@@ -67,7 +77,7 @@
 
 ## 1.7.3
 
-- **Review all no longer runs `/skill-review daily` in a chat.** The Inbox action starts a normal agent turn with a review prompt. The agent lists the current daily snapshot, inspects each proposal against the live skill, gives a one-line recommendation, asks with the recommended choice first, then applies only Andrew's answers through this plugin. Skipped and unanswered decisions remain pending. A new `skill_review_daily` tool safely lists and applies one exact current decision; `/skill-review daily` is now a noninteractive list. No blocking choice waits inside `slash.exec`.
+- **Review all no longer runs `/skill-review daily` in a chat.** The Inbox action starts a normal agent turn with a review prompt. The agent lists the current daily snapshot, inspects each proposal against the live skill, gives a one-line recommendation, asks with the recommended choice first, then applies only catduck's answers through this plugin. Skipped and unanswered decisions remain pending. A new `skill_review_daily` tool safely lists and applies one exact current decision; `/skill-review daily` is now a noninteractive list. No blocking choice waits inside `slash.exec`.
 
 ## 1.7.2
 

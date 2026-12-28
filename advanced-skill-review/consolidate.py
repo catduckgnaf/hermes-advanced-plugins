@@ -291,6 +291,11 @@ class Group:
         return hashlib.sha256(joined.encode()).hexdigest()[:10]
 
     @property
+    def exact(self) -> str:
+        """The exact content shown, whitespace included (``hash`` ignores it)."""
+        return hashlib.sha256("|".join(store.exact_hash(r) for r in self.distinct).encode()).hexdigest()[:10]
+
+    @property
     def replaces(self) -> list[str]:
         """Every skill the proposals here say they replace, with or without a pending removal."""
         return sorted({name for r in self.members for _, name in links(r)})
@@ -352,7 +357,7 @@ def fit(head: list[str], blocks: list[str], limit: int) -> str:
     """``head`` in full, then every block with an equal share of what is left, so no version is cut off unseen."""
     top = "\n\n".join(head)
     share = max(120, (limit - len(top)) // max(1, len(blocks)) - 2)
-    return "\n\n".join([top] + [b if len(b) <= share else b[:share - 1] + "…" for b in blocks])[:limit]
+    return store.cut("\n\n".join([top] + [store.cut(b, share) for b in blocks]), limit)
 
 
 def groups(kind: str, recs: list[dict], publish_repo: str = "skills-repo") -> list[Group]:

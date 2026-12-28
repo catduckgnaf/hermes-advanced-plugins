@@ -6,12 +6,12 @@ land in ONE profile's copy, where the sync reports it as a local edit and never 
 module carries it the rest of the way:
 
     queued -> pr_open -> merged -> adopted        (the normal path)
-    queued -> no_change | not_managed             (a reject, or a skill that is not a repo copy)
+    queued -> no_change | not_managed             (reverted meanwhile, or a skill that is not a repo copy)
     queued -> conflict | failed                   (the owner has to look; the copy is left alone)
 
 ``queue`` records which copies an approval touched. ``run`` does the slow work, never under the state
 lock: it opens a PR from a throwaway worktree of ``origin/main`` (the main checkout is never touched),
-watches it until the repo's automerge lands it, runs the sync so every profile holding the skill takes
+watches it until the repo's automerge lands it, runs ``publish_sync_command`` so every profile holding the skill takes
 it (the editing profile adopts its own edit because the content now matches the source), and returns
 one line per finished item for the caller to send. A copy edited again while its PR is open is
 published again after the sync. Every git/gh call goes through ``git``/``gh`` here, so tests replace
@@ -30,6 +30,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Optional
+
+from . import childenv
 
 try:
     import fcntl
@@ -120,14 +122,15 @@ def dhash(d: Path) -> str:
 # --------------------------------------------------------------------------- commands
 
 def git(repo: Path, *args: str, check: bool = True, timeout: int = 180) -> str:
-    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=timeout)
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=timeout,
+                       env=childenv.git())
     if check and r.returncode:
         raise RuntimeError(f"git {' '.join(args[:3])} failed: {(r.stderr or r.stdout).strip()[:300]}")
     return r.stdout.strip()
 
 
 def gh(*args: str) -> str:
-    r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=180)
+    r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=180, env=childenv.git())
     if r.returncode:
         raise RuntimeError(f"gh {' '.join(args[:2])} failed: {(r.stderr or r.stdout).strip()[:300]}")
     return r.stdout.strip()
@@ -142,23 +145,16 @@ def github_slug(repo: Path, cfg: dict) -> str:
 
 
 def run_sync(root: Path, repo: Path, cfg: dict) -> str:
-    """Fast-forward the checkout and refresh every managed copy."""
+    """Run the owner's ``publish_sync_command``, else only fast-forward the checkout. No script is looked up."""
     if cfg["sync_command"]:
-        cmds = [["bash", "-c", str(cfg["sync_command"])]]
+        cmd = ["bash", "-c", str(cfg["sync_command"])]
     else:
-        now = root / "scripts" / "skills-repo-sync-now.sh"
-        cmds = [["bash", str(now)] if now.is_file() else ["git", "-C", str(repo), "pull", "--ff-only", "--quiet",
-                                                          "origin", "main"]]
-        sync = root / "scripts" / "skills_sync.py"
-        if sync.is_file():
-            cmds.append(["python3", str(sync), "sync", "--apply"])
-    out = []
-    for cmd in cmds:
-        r = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True, timeout=600)
-        out.append((r.stdout + r.stderr).strip())
-        if r.returncode and "skills_sync.py" not in " ".join(cmd):  # sync exits 1 for unrelated drift
-            raise RuntimeError(f"sync failed: {out[-1][-300:]}")
-    return "\n".join(o for o in out if o)
+        cmd = ["git", "-C", str(repo), "pull", "--ff-only", "--quiet", "origin", "main"]
+    r = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True, timeout=600, env=childenv.git())
+    out = (r.stdout + r.stderr).strip()
+    if r.returncode:
+        raise RuntimeError(f"sync failed: {out[-300:]}")
+    return out
 
 
 # --------------------------------------------------------------------------- state
@@ -173,23 +169,64 @@ def _exclusive(data_dir: Path) -> Iterator[None]:
         yield
 
 
-def queue(state: dict, root: Path, rec: dict, via: str, names: Optional[list[str]] = None,
-          now: Optional[float] = None) -> list[str]:
-    """Record the managed copies an approved proposal touched. Idempotent per copy; a copy whose PR is
-    still open is marked ``again`` and published once more after that PR lands."""
+def copy_hashes(root: Path, profile: str, names: list[str]) -> dict[str, str]:
+    """The current content hash of each managed copy of these skills that exists."""
+    return {k: dhash(copy_path(root, k)) for k in copy_keys(root, profile, names) if copy_path(root, k).is_dir()}
+
+
+def _approved(state: dict, root: Path, key: str, digest: Optional[str]) -> bool:
+    """Whether this content of the copy holds nothing but synced or approved changes."""
+    item = (state.get("publish") or {}).get(key) or {}
+    if digest is None:
+        return False
+    if item.get("status") == "queued" and "approved_hash" not in item:  # queued by 1.7.15: goes out whole anyway
+        return True
+    return digest in (_copies(root).get(key, {}).get("hash"), item.get("approved_hash"), item.get("published_hash"),
+                      (item.get("again") or {}).get("approved_hash"))
+
+
+def note_copies(state: dict, root: Path, ent: dict, profile: str) -> None:
+    """Remember a pending proposal's copies as they are before it is applied: as first seen, moved on only to
+    content that is itself synced or approved (a sync, or another approval)."""
+    seen = ent.setdefault("copies", {})
+    for key, digest in copy_hashes(root, profile, ent.get("names") or []).items():
+        if key not in seen or _approved(state, root, key, digest):
+            seen[key] = digest
+
+
+def queue(state: dict, root: Path, rec: dict, via: str, before: dict[str, str], names: Optional[list[str]] = None,
+          now: Optional[float] = None, *, outside: bool = False) -> tuple[list[str], list[str]]:
+    """Record the managed copies a decided proposal changed. ``before``: their hashes before it was applied.
+    Returns ``(queued, refused)``; a copy that already held a local edit is refused, because publishing it would
+    publish that edit too. ``outside``: decided elsewhere, maybe rejected, so an unchanged copy is left alone.
+    Idempotent per copy; one whose PR is still open is marked ``again`` and published once more after it lands."""
     now = now or time.time()
     names = names if names is not None else skill_names(rec)
-    keys = copy_keys(root, rec["_profile"], names)
-    items = state.setdefault("publish", {})
-    for key in keys:
+    items, synced = state.setdefault("publish", {}), _copies(root)
+    queued, refused = [], []
+    for key, digest in copy_hashes(root, rec["_profile"], names).items():
+        if digest == synced[key].get("hash") or (outside and digest == before.get(key)):
+            continue
+        if not _approved(state, root, key, before.get(key)):
+            refused.append(key)
+            continue
+        queued.append(key)
         item = items.get(key)
         source = {"pending_id": rec.get("id"), "profile": rec["_profile"], "via": via,
-                  "summary": str(rec.get("summary") or "")[:200]}
+                  "summary": str(rec.get("summary") or "")[:200], "approved_hash": digest}
         if item and item.get("status") in ("pr_open", "merged"):
             item["again"] = source
-        elif not (item and item.get("status") == "queued"):  # a queued item already carries the whole copy
+        elif item and item.get("status") == "queued":  # already carries the whole copy
+            item["approved_hash"] = digest
+        else:
             items[key] = {"status": "queued", "queued_at": int(now), "rounds": 0, **source}
-    return keys
+    return queued, refused
+
+
+def refused_text(pid: str, keys: list[str]) -> str:
+    return (f"Proposal {pid} was NOT published: {', '.join(keys)} differs from its last sync by more than approved "
+            f"changes (a local edit from before, or no record of the copy before the decision). Nothing was sent to "
+            f"the skills repo; publish or reset that copy by hand.")
 
 
 def skill_names(rec: dict) -> list[str]:
@@ -241,6 +278,9 @@ def publish_copy(root: Path, repo: Path, cfg: dict, key: str, item: dict, why: A
     local = dhash(dest)
     if local == rec["hash"]:
         return {"status": "no_change", "note": "copy matches what was synced (rejected, or already adopted)"}
+    if item.get("approved_hash") not in (None, local):
+        return {"status": "failed", "note": "the copy was edited after the approval, so it holds more than what was "
+                                            "approved"}
     rel = src.relative_to(real)
     git(repo, "fetch", "--quiet", "origin", "main", timeout=300)
     name = rel.name
@@ -317,6 +357,12 @@ def adopted(root: Path, key: str) -> tuple[bool, int]:
     return ok, same
 
 
+def _in_checkout(root: Path, key: str) -> bool:
+    """The copy's source in the pulled checkout already has the same content."""
+    source, dest = Path(str(_copies(root).get(key, {}).get("source") or "")), copy_path(root, key)
+    return source.is_dir() and dest.is_dir() and dhash(source) == dhash(dest)
+
+
 def run(root: Path, cfg: dict, data_dir: Path, locked_state, explain=lambda key: "",
         now: Optional[float] = None) -> list[str]:
     """Advance every active item one step. ``locked_state`` is the plugin's state context manager.
@@ -350,6 +396,8 @@ def run(root: Path, cfg: dict, data_dir: Path, locked_state, explain=lambda key:
                     ok, count = adopted(root, key)
                     if ok:
                         upd.update(status="adopted", adopted_at=int(now), copies=count)
+                    elif not cfg["sync_command"] and _in_checkout(root, key):  # pulled; the copies are not ours to sync
+                        upd.update(status="adopted", adopted_at=int(now), copies=0)
                     elif dhash(copy_path(root, key)) != _copies(root).get(key, {}).get("hash"):
                         upd.update(status="queued", queued_at=int(now), note="still differs after the sync; publishing again")
                         if item.get("rounds", 0) >= MAX_ROUNDS:
@@ -380,8 +428,9 @@ def _message(key: str, item: dict, cfg: dict) -> list[str]:
         if item.get("told") == "adopted" or cfg["notify"] == "problems":
             return []
         item["told"] = "adopted"
-        return [f"Skill {name} (approved in {profile}) is published: {item.get('pr') or 'already on main'}; "
-                f"{item.get('copies', 0)} profile copies now carry it."]
+        copies = (f"{item['copies']} profile copies now carry it." if item.get("copies") else
+                  "other profiles take it at the next skills sync (publish_sync_command is not set).")
+        return [f"Skill {name} (approved in {profile}) is published: {item.get('pr') or 'already on main'}; {copies}"]
     if st in ("conflict", "failed") or (st == "pr_open" and item.get("warned") and item.get("told") != "warned"):
         item["told"] = "warned" if st == "pr_open" else st
         return [f"Skill {name} (approved in {profile}) was NOT published: {item.get('note')}. "

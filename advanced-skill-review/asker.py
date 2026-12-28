@@ -13,6 +13,8 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+from . import childenv
+
 KEY_PREFIX = "skill-review:"
 
 
@@ -38,20 +40,20 @@ def _shared_inbox(home: Path) -> bool:
 
 
 def script(root: Path, home: Optional[Path] = None) -> Optional[Path]:
-    """The installed clarify_spool.py (this profile's plugins, else the root's), or None."""
-    for base in dict.fromkeys((Path(home or _home(root)), Path(root))):
-        path = base / "plugins" / "advanced-clarify" / "clarify_spool.py"
-        if path.is_file():
-            return path
-    return None
+    """Advanced Clarify's ``clarify_spool.py`` from the active profile's own plugin directory, or None. No
+    root-home fallback, as for ``inbox_script``."""
+    path = Path(home or _home(root)) / "plugins" / "advanced-clarify" / "clarify_spool.py"
+    return path if path.is_file() else None
 
 
 def spool_env(root: Path, profile: str = "default", home: Optional[Path] = None) -> dict:
-    """Same inbox rule as Advanced Clarify: this profile's own inbox, or the root shared inbox only when
-    this profile opted in with ``shared_inbox``. ADVANCED_CLARIFY_DIR is never set here."""
+    """The whole environment the Clarify helper gets. Same inbox rule as Advanced Clarify: this profile's own
+    inbox, or the root shared inbox only when this profile opted in with ``shared_inbox``. Its data-directory
+    override is passed on when set, so the helper writes where that plugin reads."""
     home = Path(home or _home(root))
-    env = {**os.environ, "HERMES_HOME": str(home), "HERMES_PROFILE": profile}
-    env.pop("ADVANCED_CLARIFY_SHARED_INBOX", None)
+    env = {**childenv.helper(), "HERMES_HOME": str(home), "HERMES_PROFILE": profile}
+    if os.environ.get("ADVANCED_CLARIFY_DIR"):
+        env["ADVANCED_CLARIFY_DIR"] = os.environ["ADVANCED_CLARIFY_DIR"]
     if _shared_inbox(home):
         env["ADVANCED_CLARIFY_SHARED_INBOX"] = "1"
     return env

@@ -435,7 +435,7 @@ root="$HOME/.hermes"; home="$root/profiles/$1"; rec="$home/pending/skills/$3.jso
 echo "$2 $3" >> "$root/applied.log"
 [ ! -e "$root/fail-$3" ] || { echo "Failed: push rejected"; exit 1; }
 if [ "$2" = approve ]; then
-  "$PYTHON" - "$rec" "$home" "$root/skills-repo/skills" <<'PY'
+  "@PYTHON@" - "$rec" "$home" "$root/skills-repo/skills" <<'PY'
 import json, shutil, sys
 from pathlib import Path
 p, home, repo = json.load(open(sys.argv[1]))["payload"], Path(sys.argv[2]), Path(sys.argv[3])
@@ -462,8 +462,7 @@ def test_repo_backed_skills_go_through_the_apply_script(plugin, hermes, monkeypa
     (prof / "skills").mkdir()
     (prof / "skills" / OLD).symlink_to(real)
     (root / "scripts").mkdir()
-    (root / "scripts" / "act.sh").write_text(SCRIPT)
-    monkeypatch.setenv("PYTHON", sys.executable)
+    (root / "scripts" / "act.sh").write_text(SCRIPT.replace("@PYTHON@", sys.executable))  # it gets a named environment
     plugin.ctx.settings["apply_script"] = "scripts/act.sh"
     monkeypatch.setattr(sys.modules[__name__], "make_live", lambda home, name: None)  # it is a link into the repo
     new, gone = stage_pair(plugin, monkeypatch, prof, delete_first=True)
