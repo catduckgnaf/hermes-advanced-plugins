@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
-from . import freshness
+from . import childenv, freshness
 
 CREATED_BY = "advanced-skill-review"
 
@@ -45,7 +45,7 @@ def _hermes(*args: str, timeout: int = 120) -> tuple[bool, str]:
     exe = shutil.which("hermes")
     argv = ([exe] if exe else [sys.executable, "-m", "hermes_cli.main"]) + list(args)
     try:
-        out = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        out = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=childenv.hermes())
     except Exception as exc:
         return False, str(exc)
     return out.returncode == 0, (out.stdout + out.stderr).strip()[:300]
@@ -283,7 +283,7 @@ def apply_decision(root: Path, profile: str, home: Path, action: str, pid: str,
         path = root / path
     if path is not None and path.is_file():
         run = subprocess.run(["bash", str(path), profile, action, pid], capture_output=True, text=True,
-                             timeout=600)
+                             timeout=600, env=childenv.git())
         out = (run.stdout + run.stderr).strip()
         return run.returncode == 0 and "Failed:" not in out, out or f"exit {run.returncode}"
     from hermes_cli.write_approval_commands import handle_pending_subcommand

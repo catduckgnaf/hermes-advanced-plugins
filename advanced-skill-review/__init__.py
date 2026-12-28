@@ -17,7 +17,7 @@ With ``skills.write_approval: true`` Hermes stages each ``skill_manage`` write u
 * with ``inbox_mode: daily``, posts one Advanced Inbox item a day whose button opens ``/skill-review daily``
   (``daily.py``) instead of one question per proposal;
 * publishes an approved change to a profile's managed skill copy to the skills repo as a PR, waits for the
-  repo's automerge, then syncs so every profile holding the skill takes it (``publish.py``).
+  repo's automerge, then runs ``publish_sync_command`` so every profile holding the skill takes it (``publish.py``).
 
 A model is involved only where the owner or settings put it: an optional ``review_first`` profile writes a
 neutral explanation in one held daily batch, and revision cards go out only when the owner asks for a
@@ -485,10 +485,10 @@ def _changed(root: Path, group: consolidate.Group) -> str:
         recs = store.pending(root, profile=group.profile)
     else:
         recs = memory.pending(root, profile=group.profile)
-    present = {r["id"]: store.payload_hash(r) for r in recs}
+    present = {r["id"]: store.exact_hash(r) for r in recs}
     if any(r["id"] not in present for r in group.distinct):
         return "a proposal in it is no longer pending"
-    if any(present[r["id"]] != store.payload_hash(r) for r in group.distinct):
+    if any(present.get(r["id"], store.exact_hash(r)) != store.exact_hash(r) for r in group.members):
         return "a proposal in it was edited after it was shown"
     linked = {r["id"]: consolidate.links(r) for r in recs}
     if any(linked[r["id"]] != consolidate.links(r) for r in group.members if r["id"] in linked):
@@ -522,7 +522,13 @@ def _applies(root: Path, recs: list[dict], shared: bool = True) -> str:
 
 
 def _elsewhere(root: Path, home: Optional[str]) -> dict:
-    return {"home": Path(home)} if home and Path(home) != asker._home(root) else {}
+    """The other profile home whose helper to run. ``state.json`` names it, so it must be a live profile's home;
+    anything else raises, and the callers log it and run nothing."""
+    if not home or Path(home) == asker._home(root):
+        return {}
+    if Path(home) not in store.profile_homes(root).values():
+        raise ValueError(f"{home} is not the home of a profile here; nothing was run")
+    return {"home": Path(home)}
 
 
 def _clear(root: Path, key: str, home: Optional[str] = None) -> None:
@@ -700,7 +706,7 @@ def _approve_group(root: Path, group: consolidate.Group,
         if any(e.get("resolved") or now - (e.get("applying") or 0) < APPLYING_TTL for e in ents):
             return f"{ids}: already decided or applying."
         for ent, rec in zip(ents, group.members):
-            ent.update(applying=now, claimed=store.payload_hash(rec))
+            ent.update(applying=now, claimed=store.exact_hash(rec))
         for rec, act in group.steps(action):
             _record_decision(state, rec, act, "owner", now)
 
@@ -757,7 +763,7 @@ def _answer_group(root: Path, group: consolidate.Group, choice: str,
                 return False, f"{', '.join(kept.ids)}: approve failed: {out[:400]}"
             for rec in losers:
                 current = store.find(root, rec["_key"], all_profiles=True)
-                if not current or store.payload_hash(current) != store.payload_hash(rec):
+                if not current or store.exact_hash(current) != store.exact_hash(rec):
                     return False, f"{', '.join(kept.ids)}: approved; {rec['id']} changed and remains pending."
                 ok, out = _decide(root, rec, "reject", "The owner chose another version.", locked=True)
                 if not ok:
@@ -788,6 +794,7 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
     except Exception as exc:
         log.warning("could not open held skill batches: %s", exc)
     retire, revise, answered, withdraw, lost, digest = [], [], [], [], [], None
+    unpublished, publishing = [], publish.enabled(root, _publish_cfg())
     with store.locked_state(root, wait=False) as state:
         entries, decided = state["proposals"], state.setdefault("decided", {})
         live: dict[tuple[str, str], str] = {}
@@ -803,6 +810,9 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
             ent.setdefault("summary", str(rec.get("summary") or "")[:200])
             phash = store.payload_hash(rec)  # as it is now: an edited proposal is not what was decided before
             ent.setdefault("payload_hash", phash)
+            ent.setdefault("exact_hash", store.exact_hash(rec))
+            if publishing and not (ent.get("resolved") or ent.get("applying") or ent.get("deciding")):
+                publish.note_copies(state, root, ent, rec["_profile"])
             if ent.get("ask_key") and not ent.get("ask_done"):
                 # A per-proposal Telegram ask from before 1.5.2: honour an answer already given, else take
                 # the buttons off; from now on the daily digest is the only prompt.
@@ -884,10 +894,13 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
             pid = key.split(":", 1)[1]
             if not ent.get("resolved") and not store.pending_path(Path(ent.get("home", root)), pid).exists():
                 _close(ent, key, "Proposal no longer pending (approved or rejected).", now)
-                if publish.enabled(root, _publish_cfg()):  # a reject leaves the copy unchanged: nothing goes out
-                    publish.queue(state, root, {"_profile": key.split(":", 1)[0], "id": pid,
-                                                "summary": ent.get("summary")}, "resolved outside /skill-review",
-                                  names=ent.get("names") or [], now=now)
+                if publishing:  # a reject leaves the copy as it was first seen: nothing goes out
+                    _, refused = publish.queue(
+                        state, root, {"_profile": key.split(":", 1)[0], "id": pid, "summary": ent.get("summary")},
+                        "resolved outside /skill-review", ent.get("copies") or {}, names=ent.get("names") or [],
+                        now=now, outside=True)
+                    if refused:
+                        unpublished.append(publish.refused_text(pid, refused))
             elif ent.get("resolved") and now - ent["resolved"] > KEEP_RESOLVED_DAYS * 86400:
                 del entries[key]
                 store.explanation_path(root, key).unlink(missing_ok=True)
@@ -897,6 +910,8 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
         digest = _due_digest(root, state, now, skip={r["_key"] for r, _ in retire + revise})
     for rec in lost:  # outside the state lock
         _report_cut_off(root, rec)
+    for text in unpublished:
+        _tell_owner(root, text)
     for key in withdraw:
         try:
             asker.clear(root, key)
@@ -926,9 +941,9 @@ def _cut_off(ent: dict, now: float) -> bool:
 
 def _still_approved(state: dict, ent: dict, rec: dict) -> bool:
     """Whether *rec* is still the content the owner approved. Anything else about a decision that was cut off (a
-    rejection, or content edited since) is taken back, so the proposal is asked again."""
-    if (ent["decision"].get("action") == "approve"
-            and (ent.get("claimed") or ent.get("payload_hash")) == store.payload_hash(rec)):
+    rejection, or content edited since) is taken back, so the proposal is asked again. So is an approval that
+    1.7.15 or older left behind: its hash ignored whitespace and cannot vouch for the exact content."""
+    if ent["decision"].get("action") == "approve" and ent.get("claimed") == store.exact_hash(rec):
         return True
     decided = state.get("decided", {})
     for phash in [h for h, d in decided.items() if d.get("key") == rec["_key"]]:
@@ -964,13 +979,13 @@ def _review_brief(rec: dict, exp: Optional[dict]) -> str:
                 f"Inspect it with `/skills diff {rec['id']}` in profile {rec['_profile']} and compare it with the live "
                 f"skill. Then call skill_proposal_explain with pending_id {rec['id']}: preserve the author's proposal "
                 f"separately, and record your recommendation, what to check in a revision, and the available options "
-                f"verbatim. Do not approve, reject, retire or restage anything. The owner decides.")
+                f"verbatim. Do not approve, reject, retire or restage anything. The owner decides.\n\n{store.DATA_NOTE}")
     return (f"Explain this staged skill proposal for the owner's daily digest.\n\n{store.describe(rec, exp)}\n\n"
             f"Inspect it with `/skills diff {rec['id']}` in profile {rec['_profile']} and compare it with the live "
             f"skill. Then call skill_proposal_explain with pending_id {rec['id']}: in plain words what it changes and "
             f"why, and in notes any factual conflict with the live skill or another pending proposal. Stay neutral: "
             f"do NOT recommend approving, rejecting or revising it, and do not approve, reject, retire or restage "
-            f"anything. The owner decides.")
+            f"anything. The owner decides.\n\n{store.DATA_NOTE}")
 
 
 # --------------------------------------------------------------------------- the daily digest
@@ -1191,11 +1206,17 @@ def inbox_pass(root: Optional[Path] = None, now: Optional[float] = None) -> None
     daily.run(root, now)
 
 
-def _edited(rec: dict, first: Optional[str]) -> str:
-    """Key suffix for a proposal edited since it was first seen: a new question, so an answer to the old text is
-    never read for the new one."""
-    now = store.payload_hash(rec)
-    return f":e{now[:10]}" if first and first != now else ""
+def _edited(rec: dict, first: Optional[str], exact: Optional[str]) -> str:
+    """Key suffix for a proposal edited since it was first seen, whitespace included: a new question, so an answer
+    to the old text is never read for the new one. ``first`` is the payload hash and ``exact`` the exact hash at
+    first sight; state from 1.7.15 has only ``first``."""
+    now = store.exact_hash(rec)
+    edited = (first and first != store.payload_hash(rec)) or (exact and exact != now)
+    return f":e{now[:10]}" if edited else ""
+
+
+def _group_suffix(group: consolidate.Group) -> str:
+    return f":g{group.hash}-{group.exact}"
 
 
 def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
@@ -1212,9 +1233,11 @@ def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
         ready, waiting = _decisions(root, state, recs, now)
         for group, held in [(g, False) for g in ready] + [(g, True) for g in waiting]:
             rec = group.leader
+            seen = entries.get(rec["_key"]) or {}
+            seen.setdefault("exact_hash", store.exact_hash(rec))
             want = (f"skill-review:{rec['_profile']}:{rec['id']}"
-                    + (f":g{group.hash}" if group.hash
-                       else _edited(rec, (entries.get(rec["_key"]) or {}).get("payload_hash"))) + ":inbox")
+                    + (_group_suffix(group) if group.hash
+                       else _edited(rec, seen.get("payload_hash"), seen["exact_hash"])) + ":inbox")
             for member in group.members:  # a question about different content is withdrawn, answered or not
                 other = entries.get(member["_key"]) or {}
                 if other.get("inbox_key") and (member is not rec or other["inbox_key"] != want):
@@ -1238,7 +1261,8 @@ def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
         for group in consolidate.groups(consolidate.MEMORY, pending, _publish_repo()):
             rec = group.leader
             first = (mem.get(rec["_key"]) or {}).get("first") or store.payload_hash(rec)
-            want = memory.inbox_key(rec) + (f":g{group.hash}" if group.combined else _edited(rec, first))
+            exact = (mem.get(rec["_key"]) or {}).get("exact") or store.exact_hash(rec)
+            want = memory.inbox_key(rec) + (_group_suffix(group) if group.combined else _edited(rec, first, exact))
             live.update(r["_key"] for r in group.members)
             for member in group.members:
                 other = mem.get(member["_key"])
@@ -1252,11 +1276,12 @@ def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
                 ent = None
             if ent:
                 ent.setdefault("first", first)
+                ent.setdefault("exact", exact)
             if ent and not ent.get("done"):
                 reads.append(("memory", group, want))
             elif ent is None and on:
                 mem[rec["_key"]] = {"inbox_key": want, "asked": int(now), "home": rec["_home"],
-                                    "inbox_home": here, "first": first}
+                                    "inbox_home": here, "first": first, "exact": exact}
                 asks.append(("memory", group, want))
         for key in [k for k in mem if k not in live]:  # decided elsewhere (/memory) or applied
             if not everyone and key.split(":", 1)[0] != profile:
@@ -1274,7 +1299,7 @@ def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
             text = _describe_group(root, group, limit=room)
         else:
             title, text = memory.describe_group(group, room)
-        text = f"{applies}\n{text}"[:CLARIFY_TEXT]
+        text = store.cut(f"{applies}\n{text}", CLARIFY_TEXT)
         if group.conflict:
             title = f"Needs resolution: {title}"[:120]
         ok, out = asker.ask(root, key, title=title, text=text, options=_options(group, kind == "skill"),
@@ -1532,7 +1557,7 @@ def _approve_in_background(root: Path, rec: dict, *, validate: Optional[Callable
             return f"{rec['id']}: already decided."
         if now - (ent.get("applying") or 0) < APPLYING_TTL:  # another request already claimed it
             return f"{rec['id']}: already applying in the background."
-        ent.update(applying=now, claimed=store.payload_hash(rec))
+        ent.update(applying=now, claimed=store.exact_hash(rec))
         failure = ent.pop("apply_failure", None)
         retried = failure is not None
         direct = retried and not failure.get("held")  # that failure has its own notice in the Inbox
@@ -1579,10 +1604,13 @@ def _decide(root: Path, rec: dict, action: str, result_note: str = "", *, close_
     with store.locked_state(root) as state:
         if rec["_key"] in state["proposals"]:
             state["proposals"][rec["_key"]]["deciding"] = by
+    publishing, before = action == "approve" and publish.enabled(root, _publish_cfg()), {}
     try:
         with nullcontext() if locked else store.apply_lock(root):
             if validate is not None and not validate():
                 return False, "Not applied, the content changed after the owner confirmed it."
+            if publishing:
+                before = publish.copy_hashes(root, rec["_profile"], publish.skill_names(rec))
             blocked = _removal_blocked(root, rec, together) if action == "approve" else ""
             ok, out = (False, blocked) if blocked else actions.apply_decision(
                 root, rec["_profile"], Path(rec["_home"]), action, rec["id"], _setting("apply_script") or None)
@@ -1593,7 +1621,7 @@ def _decide(root: Path, rec: dict, action: str, result_note: str = "", *, close_
         with store.locked_state(root) as state:
             (state["proposals"].get(rec["_key"]) or {}).pop("deciding", None)
     if ok:
-        queued = []
+        queued, refused = [], []
         with store.locked_state(root) as state:
             _record_decision(state, rec, action, by, time.time())
             ent = state["proposals"][rec["_key"]]
@@ -1601,11 +1629,15 @@ def _decide(root: Path, rec: dict, action: str, result_note: str = "", *, close_
             how = "via /skill-review" if by == "owner" else "automatically"
             _close(ent, rec["_key"], f"{PAST[action].capitalize()} {how}. {result_note}".strip(), time.time(),
                    close_review=close_review)
-            if action == "approve" and publish.enabled(root, _publish_cfg()):
-                queued = publish.queue(state, root, rec, "approved with /skill-review")
+            if publishing:
+                queued, refused = publish.queue(state, root, rec, "approved with /skill-review", before)
         if queued:
             _spawn(_publish_now)
             out += f"\nPublishing to the skills repo as a PR: {', '.join(queued)}."
+        if refused:
+            text = publish.refused_text(rec["id"], refused)
+            out += f"\n{text}"
+            _tell_owner(root, text)
     return ok, out
 
 
@@ -1678,6 +1710,7 @@ def _request_revision(root: Path, rec: dict, option: str, stale: bool = False) -
             body += (f"\n\nThis new skill replaces {old}. Pass replaces={json.dumps(group.old_names)} for the new id too. "
                      f"The removal ({', '.join(r['id'] for r in removals)}) stays pending and is decided with your "
                      f"revision: do not stage it again.")
+    body += f"\n\n{store.DATA_NOTE}"
     card = actions.revision_card(rec["_key"], rec["_profile"], title, body, board=_setting("board") or "default",
                                  hold=_batch_hold(), budget=max(0, _int("max_batches_per_day")),
                                  comment=f"Owner override (revise:): {owner_override}" if owner_override else "")

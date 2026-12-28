@@ -10,14 +10,14 @@ def test_asks_use_this_profiles_clarify_inbox_unless_shared(plugin, hermes, monk
     assert plugin.asker.spool_env(root, "coding")["ADVANCED_CLARIFY_SHARED_INBOX"] == "1"
 
 
-def test_clarify_script_is_found_in_the_profile_then_the_root(plugin, hermes, monkeypatch):
+def test_clarify_script_is_only_the_profiles_own(plugin, hermes, monkeypatch):
     root, prof = hermes
     monkeypatch.setenv("HERMES_HOME", str(prof))
     assert plugin.asker.script(root) is None
     rooted = root / "plugins" / "advanced-clarify" / "clarify_spool.py"
     rooted.parent.mkdir(parents=True)
     rooted.write_text("")
-    assert plugin.asker.script(root) == rooted
+    assert plugin.asker.script(root) is None  # another install's helper
     local = prof / "plugins" / "advanced-clarify" / "clarify_spool.py"
     local.parent.mkdir(parents=True)
     local.write_text("")
