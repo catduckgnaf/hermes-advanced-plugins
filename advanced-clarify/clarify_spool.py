@@ -62,12 +62,15 @@ def spool(event: dict) -> str:
     except OSError as exc:
         if event.get("op") != "ask":
             return f"not recorded: {exc}"
+        if event.get("channel") == "inbox":  # asked to stay off Telegram
+            return f"not recorded: {exc}"
         exe = shutil.which("hermes")
         text = "\n".join(x for x in (event.get("title"), event.get("text"), event.get("why")) if x)
         if not exe:
             return f"not delivered: {exc}; no hermes on PATH"
         try:
-            out = subprocess.run([exe, "send", "-t", "telegram", text], capture_output=True, text=True, timeout=120)
+            out = subprocess.run([exe, "send", "-t", "telegram", text], capture_output=True, text=True, timeout=120,
+                                 env=core.child_env(send=True))
         except Exception as run_exc:
             return f"not delivered: {exc}; {run_exc}"
         return "sent with hermes send (spool not writable)" if out.returncode == 0 else \
@@ -119,7 +122,7 @@ def main(argv: Optional[list] = None) -> int:
         return code
     ev = {"op": args.clarify_cmd, "key": args.key}
     if args.clarify_cmd == "ask":
-        ev.update(title=args.title, text=args.text, why=args.why, need=args.need, options=args.option,
+        ev.update(title=args.title, text=args.text, why=args.why, need=args.need, options=args.option or None,
                   recommended=args.recommended, profile=os.environ.get("HERMES_PROFILE") or "default",
                   profiles=args.profiles,
                   source="script", channel="inbox" if args.inbox_only else None)

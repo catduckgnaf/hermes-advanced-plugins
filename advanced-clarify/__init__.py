@@ -17,6 +17,7 @@ import logging
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -55,16 +56,9 @@ def data_dir() -> Path:
     """Use the active profile's plugin data unless a shared inbox is explicitly enabled."""
     if os.environ.get("ADVANCED_CLARIFY_DIR"):
         return Path(os.environ["ADVANCED_CLARIFY_DIR"])
-    try:
-        from hermes_constants import get_default_hermes_root, get_hermes_home
-        home = Path(get_hermes_home())
-        if _setting("shared_inbox", False):
-            return Path(get_default_hermes_root()) / "plugin-data" / PLUGIN
-    except Exception:
-        home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
-        if _setting("shared_inbox", False) and home.parent.name == "profiles":
-            home = home.parent.parent
-    return home / "plugin-data" / PLUGIN
+    from hermes_constants import get_default_hermes_root, get_hermes_home
+    home = get_default_hermes_root() if _setting("shared_inbox", False) else get_hermes_home()
+    return Path(home) / "plugin-data" / PLUGIN
 
 
 def _setting(key: str, default: Any = None) -> Any:
@@ -107,7 +101,8 @@ def _hermes(*args: str, timeout: int = 60, full_stdout: bool = False) -> tuple[b
     exe = shutil.which("hermes")
     argv = ([exe] if exe else [sys.executable, "-m", "hermes_cli.main"]) + list(args)
     try:
-        out = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        out = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
+                             env=core.child_env(send=args[:1] == ("send",)))
     except Exception as exc:
         return False, str(exc)
     if full_stdout and out.returncode == 0:
@@ -116,12 +111,13 @@ def _hermes(*args: str, timeout: int = 60, full_stdout: bool = False) -> tuple[b
 
 
 def ask(event: dict) -> str:
-    """Spool an ask/clear. If the spool is not writable, fall back to a plain ``hermes send``."""
+    """Spool an ask/clear. If the spool is not writable, fall back to a plain ``hermes send``, except for an
+    inbox-only question: that one never goes to Telegram."""
     try:
         core.spool_write(data_dir(), event)
         return "spooled"
     except OSError as exc:
-        if event.get("op") != "ask":
+        if event.get("op") != "ask" or event.get("channel") == "inbox":
             return f"not recorded: {exc}"
         text = "\n".join(x for x in (event.get("title"), event.get("text"), event.get("why")) if x)
         ok, out = _hermes("send", "-t", "telegram", text)
@@ -148,14 +144,41 @@ SCHEMA = {
                                                  "description": {"type": "string"}},
                 "required": ["label"], "additionalProperties": False}},
             "recommended": {"type": "string", "description": "Label of the option you recommend."},
-            "key": {"type": "string", "description": "Stable id for dedupe, e.g. 'backup:nightly'."},
-            "profiles": {"type": "array", "items": {"type": "string"},
+            "key": {"type": "string", "description": "Stable id for dedupe, e.g. 'backup:nightly'. Only for a "
+                                                      "question you asked yourself: another source's key is refused."},
+            "profiles": {"type": "array", "maxItems": core.MAX_PROFILES, "items": {"type": "string"},
                          "description": "Profiles this question applies to; defaults to the asking profile."},
         },
         "required": ["question", "why"],
         "additionalProperties": False,
     },
 }
+
+
+RESERVED_KEYS = ("skill-review:", "memory-review:")  # Advanced Skill Review acts on the answers to these
+
+
+def _check_key(key: str, source: str) -> None:
+    """Refuse a key, given or generated, when the question behind it is not the tool's own, whatever its state:
+    rewriting or reopening it would leave another plugin's or script's buttons under the model's text. Looks at
+    the store and at what is still spooled."""
+    if key.startswith(RESERVED_KEYS):
+        raise ValueError(f"keys starting with {' or '.join(RESERVED_KEYS)} are reserved; use another key")
+    found = [ev for ev in core.spooled(data_dir())
+             if isinstance(ev, dict) and ev.get("key") == key and ev.get("op") == "ask"]
+    if (data_dir() / "clarify.db").exists():
+        try:
+            st = store()
+            try:
+                found.append(st.get(key))
+            finally:
+                st.close()
+        except sqlite3.Error:
+            if os.access(data_dir(), os.W_OK):
+                raise
+            # A read-only data directory: nothing can be rewritten here, and ``ask`` falls back to Telegram.
+    if any(q and (q.get("source"), q.get("profile")) != (source, _S["profile"]) for q in found):
+        raise ValueError(f"{key} belongs to a question from another source or profile; use another key")
 
 
 def _tool(args: Any, **_: Any) -> str:
@@ -170,18 +193,23 @@ def _tool(args: Any, **_: Any) -> str:
         except Exception:
             pass
         digest = hashlib.sha256(question.encode()).hexdigest()[:8]
-        key = (args.get("key") or "").strip() or (f"kanban:{task}:{digest}" if task else
-                                                  f"{_S['profile']}:{digest}")
+        key = (args.get("key") or "").strip()
+        if not key:  # names the source, so the same words from a chat and a cron run are two questions
+            key = f"kanban:{task}:{digest}" if task else f"{_S['profile']}:{source}:{digest}"
+        _check_key(key, source)
+        profiles = args.get("profiles") or [_S["profile"]]
+        profiles = ([profiles] if isinstance(profiles, str) else list(profiles))[:core.MAX_PROFILES]
         how = ask({"op": "ask", "key": key, "title": question[:120], "text": question, "why": args.get("why"),
-                   "options": args.get("options") or [], "recommended": args.get("recommended"),
-                   "profile": _S["profile"], "profiles": args.get("profiles") or [_S["profile"]],
+                   "options": args.get("options"), "recommended": args.get("recommended"),
+                   "profile": _S["profile"], "profiles": profiles,
                    "source": source, "task": task,
                    "board": os.environ.get("HERMES_KANBAN_BOARD")})
         nxt = (f"Now call kanban_block on {task} with kind='needs_input' and this question as the reason, "
                "then end. The answer comes back as a card comment and the card is unblocked." if task else
                "Do not wait for the answer in this run. Read it later with `hermes clarify answer --key "
                f"{key}`, or act on it when the owner replies.")
-        return json.dumps({"ok": how.startswith(("spooled", "sent")), "key": key, "profiles": args.get("profiles") or [_S["profile"]], "delivery": how, "next": nxt})
+        return json.dumps({"ok": how.startswith(("spooled", "sent")), "key": key, "profiles": profiles,
+                           "delivery": how, "next": nxt})
     except Exception as exc:
         return json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
 
@@ -269,7 +297,7 @@ def owners() -> set:
 
 def target_chat() -> Optional[str]:
     """Setting chat_id, else the Telegram home channel, else the one owner's DM."""
-    chat = _setting("chat_id") or os.environ.get("ADVANCED_CLARIFY_CHAT")
+    chat = _setting("chat_id")
     if chat:
         return str(chat)
     home = getattr(getattr(_S["adapter"], "config", None), "home_channel", None)
@@ -593,8 +621,9 @@ def _inbox_core() -> Any:
         try:
             from hermes_constants import get_hermes_home
             home = Path(get_hermes_home())
-        except Exception:
-            home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+        except Exception as exc:
+            log.warning("could not find this profile's home: %s", exc)
+            return None
         path = home / "plugins" / "advanced-inbox" / "core.py"
         if path.is_file():
             import importlib.util
@@ -841,7 +870,7 @@ def _cli(args: Any) -> None:
     if cmd in ("ask", "clear"):
         ev = {"op": cmd, "key": args.key}
         if cmd == "ask":
-            ev.update(title=args.title, text=args.text, why=args.why, need=args.need, options=args.option,
+            ev.update(title=args.title, text=args.text, why=args.why, need=args.need, options=args.option or None,
                       recommended=args.recommended, profile=os.environ.get("HERMES_PROFILE") or _S["profile"],
                       profiles=args.profiles or [os.environ.get("HERMES_PROFILE") or _S["profile"]],
                       source="script", channel="inbox" if args.inbox_only else None)

@@ -26,6 +26,20 @@ CB_RE = re.compile(r"^acl:([0-9a-f]{10}):(o[0-5]|s|a|r)$")
 KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,119}$")
 OPTION_ACTIONS = ("answer", "snooze", "ack", "kanban")
 MAX_OPTIONS = 6
+NO_OPTIONS = "null"  # stored for an empty options list: no buttons, not the runbook's either; "[]" is "not mentioned"
+MAX_PROFILES = 50
+PROFILE_LINE = 200  # characters of profile names in a message, so it stays under Telegram's 4096; the rest are counted
+# What a `hermes` child gets from this process (``child_env``); no model provider key is on the list.
+CHILD_ENV = {
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TZ", "TMPDIR", "TEMP", "TMP",
+    "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "LD_LIBRARY_PATH", "SYSTEMROOT", "COMSPEC", "PATHEXT",
+    "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HERMES_HOME", "HERMES_PROFILE", "HERMES_TIMEZONE",
+    "HERMES_INSTALL_STATE_DIR", "HERMES_CONFIG_BACKEND", "HERMES_CONFIG_REMOTE_URL", "HERMES_CONFIG_INSTANCE_ID",
+    "HERMES_KANBAN_HOME", "HERMES_KANBAN_DB", "HERMES_KANBAN_BOARD", "HERMES_KANBAN_WORKSPACES_ROOT",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE"}
+CHILD_PREFIXES = ("LC_", "XDG_")
+SEND_PREFIXES = ("TELEGRAM_", "BWS_", "OP_")  # `hermes send`: the bot, or the secret manager that holds its token
 REVISE = "revise: "   # answer prefix for a Revise reply: `revise: <owner's text>`
 MAX_REVISE = 1000
 DAY = 86400
@@ -41,6 +55,12 @@ def parse_duration(value: Any, default: Optional[int] = None) -> Optional[int]:
     if not m:
         raise ValueError(f"bad duration {value!r} (use 90m, 2h, 1d, 1w)")
     return int(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": DAY, "w": 7 * DAY}[m.group(2).lower()]
+
+
+def child_env(send: bool = False) -> dict[str, str]:
+    """The named variables a ``hermes`` child gets; ``send`` adds what delivering a Telegram message needs."""
+    prefixes = CHILD_PREFIXES + (SEND_PREFIXES if send else ())
+    return {k: v for k, v in os.environ.items() if k.upper() in CHILD_ENV or k.startswith(prefixes)}
 
 
 def section_for(key: str, section: Any = None) -> str:
@@ -70,7 +90,8 @@ def clean_event(ev: dict) -> dict:
             profiles = decoded if isinstance(decoded, list) else [profiles]
         except ValueError:
             profiles = [profiles]
-    out["profiles"] = json.dumps(list(dict.fromkeys(str(p).strip()[:64] for p in profiles if str(p).strip())))
+    names = list(dict.fromkeys(str(p).strip()[:64] for p in profiles if str(p).strip()))
+    out["profiles"] = json.dumps(names[:MAX_PROFILES])
     if not out["text"] and not out["title"]:
         raise ValueError("ask needs text or a title")
     options = []
@@ -79,7 +100,7 @@ def clean_event(ev: dict) -> dict:
         label = str(opt.get("label") or "").strip()[:40]
         if label:
             options.append({"label": label, "description": str(opt.get("description") or "").strip()[:200]})
-    out["options"] = options
+    out["options"] = None if ev.get("options") is None else options  # None: not mentioned; []: there are none
     out["section"] = section_for(key, ev.get("section"))
     # "inbox": answered in the Advanced Inbox only, never sent to Telegram (for plugins with their own digest)
     out["channel"] = "inbox" if ev.get("channel") == "inbox" else None
@@ -155,8 +176,9 @@ def match_runbook(runbooks: dict, key: str) -> dict:
 
 def view(row: dict, rb: dict) -> dict:
     """What to show for a question: the script's own words win, the runbook fills the gaps."""
-    options = json.loads(row.get("options") or "[]") or []
-    if not options:
+    stored = json.loads(row.get("options") or "[]")
+    options = stored or []
+    if stored == []:  # not mentioned; NO_OPTIONS decodes to None and gets no runbook options
         for opt in (rb.get("options") or [])[:MAX_OPTIONS]:
             if isinstance(opt, dict) and opt.get("label"):
                 does = str(opt.get("does") or "answer")
@@ -182,6 +204,15 @@ def profiles_of(row: dict) -> list[str]:
     return profiles or ([row["profile"]] if row.get("profile") else [])
 
 
+def _name_line(profiles: list[str]) -> str:
+    """The names that fit in ``PROFILE_LINE`` characters, then how many more there are."""
+    shown = list(profiles)
+    while len(shown) > 1 and len(", ".join(shown)) > PROFILE_LINE:
+        shown.pop()
+    more = len(profiles) - len(shown)
+    return ", ".join(shown) + (f" and {more} more" if more else "")
+
+
 def render(row: dict, v: dict) -> tuple[str, list[list[tuple[str, str]]]]:
     """Message text and button rows ``[(label, callback_data)]`` for the row's current state."""
     state = row["state"]
@@ -193,7 +224,7 @@ def render(row: dict, v: dict) -> tuple[str, list[list[tuple[str, str]]]]:
     if v["need"]:
         lines.append(f"Needed: {v['need']}")
     if profiles := profiles_of(row):
-        lines.append("Applies to: " + ", ".join(profiles))
+        lines.append("Applies to: " + _name_line(profiles))
     origin = " / ".join(x for x in (row.get("profile"), row.get("source")) if x)
     seen = f"Seen {row['count']}x, last {_hm(row['last_seen'])}" if row["count"] > 1 else f"Seen {_hm(row['last_seen'])}"
     lines.append(seen + (f" (from {origin})" if origin else ""))
@@ -327,7 +358,7 @@ class Store:
                 return "cleared"
             fields = {k: ev[k] for k in ("title", "text", "why", "need", "recommended", "profile", "profiles", "source",
                                          "task", "board", "section", "channel")}
-            fields["options"] = json.dumps(ev["options"])
+            fields["options"] = NO_OPTIONS if ev["options"] == [] else json.dumps(ev["options"] or [])
             if not row:
                 cols = ", ".join(fields)
                 self.db.execute(f"INSERT INTO q(key, {cols}, first_seen, last_seen, nonce) "
@@ -335,15 +366,19 @@ class Store:
                                 (key, *fields.values(), now, now, secrets.token_hex(5)))
                 return "new"
             sets = ", ".join(f"{k}=COALESCE(?, {k})" for k in fields)
-            vals = [None if (k == "options" and v == "[]") else v for k, v in fields.items()]
+            # A repeat that does not mention options keeps the stored ones; an empty list removes them.
+            vals = [None if (k == "options" and ev["options"] is None) else v for k, v in fields.items()]
             if row["state"] == "resolved":  # it came back: new question, new message
                 self.db.execute(f"UPDATE q SET {sets}, state='open', count=count+1, last_seen=?, answer=NULL, "
                                 "answered_at=NULL, note=NULL, msg=NULL, nonce=?, dirty=1, kanban=NULL, "
                                 "revise_msg=NULL, read_at=NULL, cleared_at=NULL WHERE key=?",
                                 (*vals, now, secrets.token_hex(5), key))
                 return "reopened"
-            self.db.execute(f"UPDATE q SET {sets}, count=count+1, last_seen=?, dirty=1 WHERE key=?",
-                            (*vals, now, key))
+            # Buttons carry an option's position, so buttons made for other options must go stale.
+            changed = ev["options"] is not None and json.loads(fields["options"]) != json.loads(row["options"] or "[]")
+            nonce = secrets.token_hex(5) if changed and row["state"] == "open" else row["nonce"]
+            self.db.execute(f"UPDATE q SET {sets}, count=count+1, last_seen=?, nonce=?, dirty=1 WHERE key=?",
+                            (*vals, now, nonce, key))
             return "repeat"
         return self._tx(tx)
 

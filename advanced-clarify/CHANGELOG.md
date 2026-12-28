@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.4
+
+- **`clarify_later` updates only its own questions.** Any key was accepted, so an agent could rewrite an open question another plugin or script had asked while that question's buttons stayed. Keys starting with `skill-review:` or `memory-review:` are refused, and so is the key of a question from another source or profile, resolved ones included. A key the tool generates now names the source, so the same words asked from a chat and from a cron run are two questions; one asked without a key before the upgrade is asked once more if it repeats. Repeats of its own question, `hermes clarify ask` and `clarify_spool.py` work as before.
+- **A button cannot pick a different option.** When a repeat changes or removes the options of an open question, buttons on the earlier message stop working until the message is edited. An empty `options` list now removes the options, the runbook's included; it was ignored. A repeat that does not mention options keeps them and their buttons, as before.
+- **An inbox-only question never goes to Telegram.** When the spool was not writable it was sent with `hermes send`. It is now reported as not recorded.
+- A question names at most 50 profiles. The message lists the first ones and counts the rest.
+- `hermes` child processes get a named list of environment variables instead of the gateway's whole environment. The owner's `checks` commands still get all of it, see the README.
+- Removed two undocumented inputs: the `ADVANCED_CLARIFY_CHAT` variable (use the `chat_id` setting) and the plugin's own `HERMES_HOME` lookup when Hermes cannot name the active profile's home.
+
 ## 1.2.3
 
 - `hermes clarify ask` names the profiles a question applies to with `--for-profile`. The `--profile` flag from 1.2.2 never reached the plugin: Hermes reads it as its own profile switch, so the question was filed in that profile. `clarify_spool.py ask` accepts both spellings.
