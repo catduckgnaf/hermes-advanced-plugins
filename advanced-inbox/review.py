@@ -47,7 +47,9 @@ PROMPT = """Review the waiting items in the Advanced Inbox with me. This review 
 1. Read them all first: call {tool} with {args}, then again with offset set to next_offset until next_offset is null. \
 Use operation "show" when an item's text was cut and you need the rest. Pass "review": "{review}" in every {tool} call; \
 it covers only the items above.
-2. Give me a short summary: what needs me and the errors first, then the rest, with related or repeated items grouped.
+2. Before the first "ask" call, write me a short summary of the items as a message in this chat: what needs me and the \
+errors first, then the rest, with related or repeated items grouped. Do this even for one or two items: the question \
+form shows only the item it asks about, so without the summary I never see the list.
 3. Then go through them one question at a time, in that order. For each, call {tool} with operation "ask", the item's \
 exact key and count, the choice you recommend and a one-line reason. Look into the real cause first when the right choice \
 depends on it. Recommend what you would really do; recommend "leave" only when nothing else is right, and say why.
