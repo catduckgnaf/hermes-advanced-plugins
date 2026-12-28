@@ -132,6 +132,26 @@ def test_fall_through_posts_one_inbox_notice(engine_mod, monkeypatch, tmp_path):
     assert len(posted) == 1
 
 
+def test_notices_name_the_profile_of_the_resolved_home(ac, engine_mod, monkeypatch, tmp_path):
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    monkeypatch.setenv("HERMES_PROFILE", "another")  # one value per process, whatever profile this call is for
+    home = tmp_path / "profiles" / "work"
+    home.mkdir(parents=True)
+    posted = []
+    monkeypatch.setattr(ac.notices, "post", lambda home, profile, kind, text, **kw: posted.append((profile, kind)))
+    _patch(engine_mod, monkeypatch, CFG, "## Active State\nonly one", GOOD_SUMMARY, home)
+    engine_mod.AdvancedCompressor.from_config(CFG)._call_summary_llm(typed_request(), 0.0)
+    monkeypatch.setattr(ac, "_compatibility_problem", None)
+    monkeypatch.setattr(ac.log, "_advanced_compression_warned", False, raising=False)
+    token = set_hermes_home_override(home)
+    try:
+        ac._fallback("test")
+    finally:
+        reset_hermes_home_override(token)
+    assert posted == [("work", "fell-through"), ("work", "incompatible-core")]
+    assert ac.notices.profile_of(str(tmp_path)) == "default"
+
+
 def test_a_pinned_stall_retry_skips_the_local_route(engine_mod, monkeypatch, tmp_path):
     """After a silent stall core retries once with its fallback route pinned, to leave the stalled backend.
     Asking the local model again spent that retry on the backend that had just stalled."""

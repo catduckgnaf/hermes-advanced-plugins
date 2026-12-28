@@ -16,10 +16,12 @@ import json
 import os
 import sys
 import time
-import urllib.request
 from pathlib import Path
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
+_spec = importlib.util.spec_from_file_location("advanced_compression_net", PLUGIN_DIR / "net.py")
+net = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(net)
 
 
 def load_plugin():
@@ -62,25 +64,16 @@ def main() -> int:
             body["max_tokens"] = max_tokens
         if temperature is not None:
             body["temperature"] = temperature
-        req = urllib.request.Request(a.base.rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
-                                     headers={"Content-Type": "application/json",
-                                              **({"Authorization": f"Bearer {key}"} if key else {})})
-        with urllib.request.urlopen(req, timeout=a.timeout) as r:
-            d = json.load(r)
+        d = net.post_json(a.base.rstrip("/") + "/chat/completions", body, a.timeout, key)
         last.update(usage=d.get("usage"), timings=d.get("timings"))
         return d
 
     def call_embed(texts):
-        req = urllib.request.Request(a.embed_url.rstrip("/") + "/embeddings", data=json.dumps(
-            {"model": "embed", "input": texts}).encode(), headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return [row["embedding"] for row in sorted(json.load(r)["data"], key=lambda x: x["index"])]
+        rows = net.post_json(a.embed_url.rstrip("/") + "/embeddings", {"model": "embed", "input": texts}, 60)["data"]
+        return [row["embedding"] for row in sorted(rows, key=lambda x: x["index"])]
 
     def call_rerank(query, docs):
-        req = urllib.request.Request(a.rerank_url.rstrip("/") + "/rerank", data=json.dumps(
-            {"query": query, "documents": docs}).encode(), headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=60) as r:
-            rows = json.load(r)["results"]
+        rows = net.post_json(a.rerank_url.rstrip("/") + "/rerank", {"query": query, "documents": docs}, 60)["results"]
         scores = [0.0] * len(docs)
         for row in rows:
             scores[int(row["index"])] = float(row.get("relevance_score", 0.0))

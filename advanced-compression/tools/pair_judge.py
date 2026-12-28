@@ -17,12 +17,17 @@ trust with that session content.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import random
 import re
 import time
-import urllib.request
+from pathlib import Path
+
+_spec = importlib.util.spec_from_file_location("advanced_compression_net", Path(__file__).resolve().parents[1] / "net.py")
+net = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(net)
 
 SYSTEM = (
     "You are an impartial evaluator of context-compaction summaries. An autonomous coding/ops agent's conversation was compacted; "
@@ -104,13 +109,10 @@ def main() -> int:
             body = {"model": a.model, "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]}
             if a.reasoning:
                 body["reasoning_effort"] = a.reasoning
-            req = urllib.request.Request(a.base.rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
-                                         headers={"Content-Type": "application/json",
-                                                  **({"Authorization": f"Bearer {key}"} if key else {})})
             t0 = time.time()
             try:
-                with urllib.request.urlopen(req, timeout=a.timeout) as r:
-                    txt = json.load(r)["choices"][0]["message"]["content"]
+                reply = net.post_json(a.base.rstrip("/") + "/chat/completions", body, a.timeout, key)
+                txt = reply["choices"][0]["message"]["content"]
                 j = json.loads(re.search(r"\{.*\}", txt, re.S).group(0))
                 w = str(j.get("winner", "tie")).strip().upper()
                 rec = {"id": cid, "winner": "tie" if w == "TIE" else ("cand" if (w == "A") == a_is_cand else "ref"),

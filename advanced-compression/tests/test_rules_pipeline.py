@@ -168,6 +168,32 @@ def test_untrusted_envelope_is_unwrapped_and_its_error_counts(ac):
     assert ok is False and "device_id" in err
 
 
+def test_unwrap_gives_exactly_what_the_former_regex_gave(ac):
+    import re
+    former = re.compile(r"^\s*<untrusted_tool_result[^>]*>\n.*?\n\n(.*?)\n?</untrusted_tool_result>\s*$", re.S)
+    head, close = '<untrusted_tool_result source="x">', "</untrusted_tool_result>"
+    cases = ["", "plain", close, head, f"{head}\n{close}", f"{head}\n\n{close}", f"{head}\n\n\n{close}",
+             f"{head}\n\n\n\n{close}", f"{head}\nnote\n\nbody{close}", f"{head}\nnote\n\nbody\n{close}",
+             f"{head}\nnote\n\nbody\n\n{close}", f"{head}\nnote\n\n{close}", f"{head}\nnote\n{close}",
+             f"{head}\nnote\n\na\n\nb\n{close}", f" \n\t{head}\nnote\n\nbody\n{close} \n\n",
+             f"{head}\nnote\n\nbody\n{close}\ntrailing", f"{head}\nnote\n\nbody", f"x{head}\nnote\n\nbody\n{close}",
+             f"{head} \nnote\n\nbody\n{close}", f"{head}\nnote\n\none\n{close}\ntwo\n{close}",
+             f"<untrusted_tool_result\n{close}", f"<untrusted_tool_result a\nb>\nnote\n\nbody\n{close}",
+             f"{head}\nnote\n\n{head}\ninner\n\nbody\n{close}\n{close}", f"{head}\r\nnote\r\n\r\nbody\r\n{close}"]
+    for text in cases:
+        m = former.match(text)
+        assert ac.rules.unwrap(text) == (m.group(1) if m else text), text
+    assert ac.rules.unwrap(None) is None
+
+
+def test_unwrap_stays_fast_on_an_unclosed_envelope(ac):
+    import time
+    text = '<untrusted_tool_result source="x">\nnote' + "\n" * 100_000 + "cut"
+    started = time.monotonic()
+    assert ac.rules.unwrap(text) == text
+    assert time.monotonic() - started < 3  # the regex was quadratic here
+
+
 def test_a_different_call_of_the_same_tool_is_not_a_fix(ac):
     import json as _json
     from support import call, typed_request
