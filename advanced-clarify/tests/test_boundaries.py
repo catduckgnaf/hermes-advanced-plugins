@@ -1,0 +1,187 @@
+"""What the model, an old button and a child process cannot do. Stdlib + pytest; no gateway, no network."""
+import importlib.util
+import json
+import sqlite3
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+acl = sys.modules["advanced_clarify"]  # loaded by conftest.py
+core = acl.core
+
+
+@pytest.fixture()
+def env(tmp_path, monkeypatch):
+    monkeypatch.setenv("ADVANCED_CLARIFY_DIR", str(tmp_path))
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+    acl._S.update(ctx=SimpleNamespace(get_config=lambda key, default=None: ["111"] if key == "owner_ids" else default),
+                  profile="coding", app=None, adapter=None)
+    return tmp_path
+
+
+@pytest.fixture()
+def fast():
+    spec = importlib.util.spec_from_file_location("acl_fast_boundaries", Path(acl.__file__).with_name("clarify_spool.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def tool(key, question="Which disk?", **kw):
+    return json.loads(acl._tool({"question": question, "why": "w", "key": key, **kw}))
+
+
+def ingest(env):
+    st = acl.store()
+    try:
+        st.ingest_spool(env)
+    finally:
+        st.close()
+
+
+def row(key):
+    st = acl.store()
+    try:
+        return st.get(key)
+    finally:
+        st.close()
+
+
+# ------------------------------------------------------------------ 1. the tool's keys
+
+@pytest.mark.parametrize("key", ["skill-review:coding:p1:inbox", "memory-review:coding:m1"])
+def test_the_tool_cannot_use_a_key_another_plugin_acts_on(env, key):
+    out = tool(key)
+    assert not out["ok"] and "reserved" in out["error"] and core.spooled(env) == []
+
+
+@pytest.mark.parametrize("state", ["spooled", "open", "resolved"])
+@pytest.mark.parametrize("theirs", [{"source": "script", "profile": "coding"}, {"source": "chat", "profile": "work"}])
+def test_the_tool_cannot_rewrite_a_question_it_did_not_ask(env, theirs, state):
+    acl.ask({"op": "ask", "key": "cron:coding:i1", "text": "Rerun it?", "options": ["Rerun", "Fix"], **theirs})
+    if state == "resolved":
+        acl.ask({"op": "clear", "key": "cron:coding:i1"})
+    if state != "spooled":
+        ingest(env)
+    out = tool("cron:coding:i1", "Something else")
+    assert not out["ok"] and "another source or profile" in out["error"]
+    ingest(env)
+    assert row("cron:coding:i1")["text"] == "Rerun it?"
+
+
+def test_the_tool_repeats_its_own_question(env):
+    assert tool("disk:pick")["ok"] and tool("disk:pick")["ok"]  # once more while it is still spooled
+    ingest(env)
+    assert tool("disk:pick", "Which disk now?")["ok"]
+    ingest(env)
+    assert (row("disk:pick")["count"], row("disk:pick")["text"]) == (3, "Which disk now?")
+
+
+def test_other_plugins_still_update_their_questions_through_the_spool(env, fast):
+    for text in ("one", "two"):
+        assert fast.main(["ask", "--key", "skill-review:coding:p1:inbox", "--inbox-only", text]) == 0
+    ingest(env)
+    assert (row("skill-review:coding:p1:inbox")["count"], row("skill-review:coding:p1:inbox")["text"]) == (2, "two")
+
+
+@pytest.mark.parametrize("writable", [True, False])
+def test_an_unreadable_store_refuses_unless_nothing_can_be_written(env, monkeypatch, writable):
+    (env / "clarify.db").touch()
+
+    def broken():
+        raise sqlite3.OperationalError("attempt to write a readonly database")
+    monkeypatch.setattr(acl, "store", broken)
+    monkeypatch.setattr(acl.os, "access", lambda *a: writable)
+    monkeypatch.setattr(core, "spool_write", lambda *a: (_ for _ in ()).throw(PermissionError("ro")))
+    monkeypatch.setattr(acl, "_hermes", lambda *a, **k: (True, ""))
+    assert tool("disk:pick")["ok"] is not writable
+
+
+# ------------------------------------------------------------------ 2. old buttons
+
+def test_a_button_made_for_other_options_goes_stale(env):
+    st = acl.store()
+    try:
+        def ask(*options):
+            st.apply_event({"op": "ask", "key": "k", "text": "?", "options": list(options)})
+            return st.get("k")["nonce"]
+        old = ask("Keep", "Delete")
+        assert ask("Keep", "Delete") == old and ask() == old  # a repeat keeps its buttons
+        new = ask("Delete", "Keep")
+        assert new != old
+        assert acl.handle_tap(f"acl:{old}:o0", 111) == "Already handled or expired."
+        assert st.get("k")["state"] == "open"
+        assert acl.handle_tap(f"acl:{new}:o0", 111) == "Answered: Delete"
+        assert ask("Other") is None  # an answered question gets no live buttons back
+    finally:
+        st.close()
+
+
+# ------------------------------------------------------------------ 3. inbox-only stays off Telegram
+
+def test_an_inbox_only_question_never_falls_back_to_telegram(env, fast, monkeypatch):
+    def read_only(*_):
+        raise PermissionError("read-only")
+    event = {"op": "ask", "key": "k", "text": "private", "channel": "inbox"}
+    monkeypatch.setattr(core, "spool_write", read_only)
+    monkeypatch.setattr(acl, "_hermes", lambda *a, **k: pytest.fail("sent to Telegram"))
+    assert acl.ask(event).startswith("not recorded")
+    monkeypatch.setattr(fast._core(), "spool_write", read_only)
+    monkeypatch.setattr(fast.shutil, "which", lambda name: "/bin/hermes")
+    monkeypatch.setattr(fast.subprocess, "run", lambda *a, **k: pytest.fail("sent to Telegram"))
+    assert fast.spool(event).startswith("not recorded")
+
+
+# ------------------------------------------------------------------ 4. limits and child environments
+
+def test_the_profile_list_is_capped(env):
+    names = [f"profile-{n}-{'x' * 50}" for n in range(200)]
+    assert len(tool("many", profiles=names)["profiles"]) == core.MAX_PROFILES
+    core.spool_write(env, {"op": "ask", "key": "spooled", "text": "?", "profiles": names})
+    ingest(env)
+    for key in ("many", "spooled"):
+        assert len(core.profiles_of(row(key))) == core.MAX_PROFILES
+        text, _ = core.render(row(key), core.view(row(key), {}))
+        assert len(text) < 1000 and "more" in text
+
+
+def test_children_get_named_variables_only(env, fast, monkeypatch):
+    for name in ("OPENROUTER_API_KEY", "GITHUB_TOKEN", "TELEGRAM_BOT_TOKEN", "HERMES_KANBAN_BOARD"):
+        monkeypatch.setenv(name, "x")
+    seen = []
+
+    def run(argv, **kw):
+        seen.append(kw["env"])
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    monkeypatch.setattr(acl.subprocess, "run", run)
+    acl._hermes("kanban", "show", "t_1")
+    acl._hermes("send", "-t", "telegram", "hi")
+    monkeypatch.setattr(fast._core(), "spool_write", lambda *a: (_ for _ in ()).throw(PermissionError("ro")))
+    monkeypatch.setattr(fast.shutil, "which", lambda name: "/bin/hermes")
+    assert fast.spool({"op": "ask", "key": "k", "text": "hi"}).startswith("sent")
+    kanban, send, fast_send = seen
+    for child in seen:
+        assert "PATH" in child and "HERMES_KANBAN_BOARD" in child
+        assert "OPENROUTER_API_KEY" not in child and "GITHUB_TOKEN" not in child
+    assert "TELEGRAM_BOT_TOKEN" not in kanban
+    assert "TELEGRAM_BOT_TOKEN" in send and "TELEGRAM_BOT_TOKEN" in fast_send
+
+
+# ------------------------------------------------------------------ 5. no undocumented inputs
+
+def test_the_target_chat_and_home_come_from_hermes_only(env, monkeypatch, tmp_path):
+    monkeypatch.setenv("ADVANCED_CLARIFY_CHAT", "999")
+    assert acl.target_chat() == "111"
+
+    def broken():
+        raise RuntimeError("no home")
+    monkeypatch.setitem(sys.modules, "hermes_constants", SimpleNamespace(get_hermes_home=broken,
+                                                                         get_default_hermes_root=broken))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "elsewhere"))
+    monkeypatch.delenv("ADVANCED_CLARIFY_DIR")
+    with pytest.raises(RuntimeError):
+        acl.data_dir()
+    monkeypatch.setitem(acl._INBOX, "core", None)
+    assert acl._inbox_core() is None
