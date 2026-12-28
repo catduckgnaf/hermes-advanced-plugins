@@ -16,6 +16,7 @@ import logging
 import re
 import sys
 import threading
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -212,10 +213,15 @@ def find_clarify() -> Optional[Any]:
     loop are known), else a copy loaded from the installed package with settings read from config. None when
     Clarify is not installed or has no seam."""
     dirs = {d.resolve() for d in _clarify_dirs() if d.is_dir()}
+    here = core.active_profile()
     for mod in list(sys.modules.values()):
         if getattr(mod, "INBOX_SEAM", None) and getattr(mod, "_S", {}).get("ctx") is not None:
             try:
-                if not mod.__name__.startswith(_STANDALONE) and Path(mod.__file__).resolve().parent in dirs:
+                # Profiles can link one installed copy, so the path alone does not say whose it is. ``_S["profile"]`` is
+                # the profile it was registered for; ``ctx.profile_name`` can follow the caller's.
+                mine = getattr(mod._S["ctx"], "profile_name", None) == here and mod._S.get("profile", here) == here
+                if (mine and not mod.__name__.startswith(_STANDALONE)
+                        and Path(mod.__file__).resolve().parent in dirs):
                     return mod
             except (TypeError, OSError, AttributeError):
                 continue
@@ -654,10 +660,14 @@ class Hub:
         before = [r for r in mine if r["count"] != row["count"] and r["state"] in runbook.ACTIVE]
         return {"run": runbook.public(now), "earlier_run": runbook.public(before[-1]) if before else None}
 
-    def work_many(self, requests: list[dict]) -> dict:
-        """Prepare one draft from the exact stored notice versions the page selected."""
+    def work_many(self, requests: list[dict], profile: Optional[str] = None) -> dict:
+        """Prepare one draft from the exact stored notice versions the page selected. ``profile``: where the page opens
+        it, checked as for one notice (the page knows which profiles the app can reach). Without one: the notices' own,
+        else ``default``; notices from different profiles go to the active one."""
         if not requests or len(requests) > 10:
             return {"ok": False, "message": "Choose between 1 and 10 notices."}
+        if profile is not None and not core.PROFILE_RE.match(profile):
+            return {"ok": False, "message": "Choose a profile."}
         rows, skipped, used = [], [], set()
         with core.Store(self.store_path) as st:
             for req in requests:
@@ -674,10 +684,13 @@ class Hub:
         if not rows:
             return {"ok": False, "message": "Those notices changed or were cleared. Refresh and select them again.",
                     "skipped": skipped}
-        profiles = {r["profile"] for r in rows}
-        profile = next(iter(profiles)) if len(profiles) == 1 and next(iter(profiles)) else core.active_profile()
-        return {"ok": True, "profile": profile, "notices": rows, "skipped": skipped,
-                "prompt": work.build_many_prompt(rows)}
+        if profile is None:
+            own = {r["profile"] or "" for r in rows}
+            name = own.pop()
+            profile = core.active_profile() if own else name if core.PROFILE_RE.match(name) else "default"
+        # The page marks these read by identity; the rest of a row, with its fix action arguments, stays here.
+        return {"ok": True, "profile": profile, "skipped": skipped, "prompt": work.build_many_prompt(rows),
+                "notices": [{k: r[k] for k in ("key", "count", "first_seen")} for r in rows]}
 
     def work_prompt(self, key: str, count: int, profile: str, instructions: str = "") -> dict:
         """The prompt for Open in new chat, as a draft the owner edits and sends. Nothing is recorded or sent."""
@@ -702,7 +715,9 @@ class Hub:
         """Open this notice's background run. ``started`` is true only for a new run: that caller sends the returned
         plan. An active run, or one already finished for this count, answers with that run and nothing to send. A
         failed or cancelled run starts again only with ``retry``; without a profile it repeats the last attempt.
-        ``handoff``: leave the start to an open Desktop window (``run_claim``) and return no plan."""
+        ``handoff``: leave the start to an open Desktop window (``run_claim``) and return no plan. The owner approved
+        exactly this profile and these instructions, so it is refused when only an earlier, different request could be
+        repeated."""
         if (profile or not retry) and not core.PROFILE_RE.match(str(profile or "")):
             return {"ok": False, "message": "Choose a profile."}
         with core.Store(self.store_path) as st:
@@ -715,6 +730,13 @@ class Hub:
                                    said, retry=retry is True, handoff=handoff)
         if how == "error" or not run:
             return {"ok": False, "message": "The run record could not be written, so nothing was started."}
+        if how == "held":
+            when = datetime.fromtimestamp(run["created_at"]).strftime("%Y-%m-%d %H:%M")
+            return {"ok": False, "started": False, "run": runbook.public(run), "message":
+                    f"Not started. The gateway never said how an earlier request for this notice ended (attempt {run['attempt']} "
+                    f"in {run['profile']}, {when}), so it may still hold it, and its profile or instructions differ from the "
+                    f"ones just approved. On the Advanced Inbox page, Retry repeats that earlier request unchanged. To use the "
+                    f"new ones, make sure the earlier request is not running, then open the notice in a new chat."}
         if how != "started":
             note = {"active": "Already working on this notice.",
                     "done": "A run already finished for this notice. Open its result, or open a new chat.",

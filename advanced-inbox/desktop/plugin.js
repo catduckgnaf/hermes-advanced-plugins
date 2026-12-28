@@ -633,17 +633,17 @@ function selectedNotices(items, selected, selectionOrder) {
   }).filter(Boolean)
 }
 
-function selectedProfileName(items, activeProfile) {
-  const profiles = items.map(item => item.profile)
-  return profiles.length > 0 && profiles.every(profile => profile && profile === profiles[0])
-    ? profiles[0] : (activeProfile || 'active profile')
+// Notices from one profile open where a single one would (sourceProfile); a mix opens in the active profile.
+function selectedProfileName(items, known, active) {
+  const same = items.length > 0 && items.every(item => (item.profile || '') === (items[0].profile || ''))
+  return same ? sourceProfile(items[0], known, active) : (active || 'default')
 }
 
-function openManyWork(ctx, selected) {
+function openManyWork(ctx, selected, profile) {
   return (async () => {
     try {
       const requests = selected.map(i => ({ key: i.key, count: i.count, last_seen: i.last_seen }))
-      const res = await ctx.rest('/work-many', { method: 'POST', body: { notices: requests } })
+      const res = await ctx.rest('/work-many', { method: 'POST', body: { notices: requests, profile } })
       if (!res?.ok) {
         host.notify({ kind: 'info', message: res?.message || 'No selected notices are still available.' })
         return { ok: false }
@@ -944,6 +944,8 @@ function InboxPage({ ctx }) {
   const scope = section === 'all' ? null : section
   const selectedItems = selectedNotices(items, selected, selectionOrder)
   const staleSelected = staleSelectedNotices(items, selected)
+  const reach = useProfiles()
+  const manyIn = selectedProfileName(selectedItems, reach.profiles, data?.active_profile)
   const toggleSelected = item => {
     if (selected[item.key]) {
       setSelected(current => { const next = { ...current }; delete next[item.key]; return next })
@@ -1012,10 +1014,10 @@ function InboxPage({ ctx }) {
       (selectedItems.length > 0 || staleSelected.length > 0) && jsxs('div', { className: 'acl-inbox-bulk', role: 'group', 'aria-label': 'Selected notices', children: [
           staleSelected.length > 0 && jsx('span', { role: 'status', children: `${staleSelected.length} selected notice${staleSelected.length === 1 ? ' is' : 's are'} changed, cleared, or no longer in this view. Unselect and choose a current notice.` }),
           selectedItems.length > 0 && jsx('span', { role: 'status', children: `${selectedItems.length} selected${selectedItems.length > 10 ? ' · Open a chat supports up to 10 notices' : ''}` }),
-          jsx(Button, { size: 'sm', disabled: multiBusy || selectedItems.length === 0 || selectedItems.length > 10, onClick: async () => {
-            setMultiBusy(true); const result = await openManyWork(ctx, selectedItems); setMultiBusy(false)
+          jsx(Button, { size: 'sm', disabled: multiBusy || !reach.ready || selectedItems.length === 0 || selectedItems.length > 10, onClick: async () => {
+            setMultiBusy(true); const result = await openManyWork(ctx, selectedItems, manyIn); setMultiBusy(false)
             if (result.ok) clearSelection(setSelected, setSelectionOrder)
-          }, children: `Open ${selectedItems.length} in one chat in ${selectedProfileName(selectedItems, data?.active_profile)}` }),
+          }, children: `Open ${selectedItems.length} in one chat in ${manyIn}` }),
           jsx(Button, { size: 'sm', variant: 'ghost', disabled: multiBusy || selectedItems.length === 0, onClick: () => void bulkSelected('read'), children: 'Mark read' }),
           jsx(Button, { size: 'sm', variant: 'ghost', disabled: multiBusy || selectedItems.length === 0, onClick: () => void bulkSelected('snooze'), children: 'Snooze 1d' }),
           jsx(Button, { size: 'sm', variant: 'ghost', disabled: multiBusy || selectedItems.length === 0, onClick: () => void bulkSelected('clear'), children: 'Clear' }),

@@ -2,7 +2,11 @@
 backend routes. The hub tests drive the real Advanced Clarify checked out beside this plugin."""
 import importlib.util
 import json
+import os
+import re
+import shutil
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -218,7 +222,53 @@ def test_inbox_spool_cli(env, capsys):
     assert get("kanban:wait:t_9")["read_at"]
 
 
+SHARED = "plugins:\n  enabled:\n  - advanced-inbox\n  entries:\n    advanced-inbox:\n      settings:\n        shared_inbox: true\n"
+
+
+@pytest.mark.parametrize("config, shared", [
+    (SHARED, True),
+    (SHARED.replace("    advanced-inbox:", '    "advanced-inbox":').replace("true", "true  # one Inbox"), True),
+    (SHARED.replace("true", "false"), False),
+    (SHARED.replace("    advanced-inbox:", "    advanced-clarify:"), False),  # another plugin's setting
+    (SHARED.replace("        shared_inbox: true", "        review_profile: x\n    shared_inbox: true"), False),
+    (None, False)])
+def test_a_script_without_hermes_posts_to_the_store_the_profile_reads(tmp_path, config, shared):
+    root = tmp_path / "root"
+    prof = root / "profiles" / "garden"
+    prof.mkdir(parents=True)
+    if config:
+        (prof / "config.yaml").write_text(config, encoding="utf-8")
+    # -I -S: only the standard library, as under a system Python
+    done = subprocess.run([sys.executable, "-I", "-S", str(ROOT / "inbox_spool.py"), "notify", "--route", "inbox", "--key", "a:b",
+                           "--title", "Backup failed"], env={**os.environ, "HERMES_HOME": str(prof), "ADVANCED_INBOX_DIR": ""},
+                          capture_output=True, text=True, timeout=60)
+    assert done.stdout.strip() == "inbox", done.stderr
+    stores = {home: (home / "plugin-data" / "advanced-inbox" / "inbox.db").exists() for home in (root, prof)}
+    assert stores == {root: shared, prof: not shared}
+
+
+def test_the_backend_manifest_has_the_plugins_version():
+    version = re.search(r"^version: (\S+)$", (ROOT / "plugin.yaml").read_text(encoding="utf-8"), re.M).group(1)
+    assert json.loads((ROOT / "dashboard" / "manifest.json").read_text(encoding="utf-8"))["version"] == version
+
+
 # ------------------------------------------------------------------ the hub over Advanced Clarify
+
+def test_a_live_clarify_of_another_profile_is_not_used(monkeypatch, tmp_path):
+    pdir = tmp_path / "plugins" / "advanced-clarify"
+    pdir.mkdir(parents=True)
+    (pdir / "__init__.py").write_text("INBOX_SEAM = 1\n_S = {}\n", encoding="utf-8")
+    monkeypatch.setattr(core, "profile_home", lambda: tmp_path)
+    monkeypatch.setattr(hub_mod, "_clarify_enabled", lambda: True)
+    spec = importlib.util.spec_from_file_location("live_clarify_for_inbox_tests", pdir / "__init__.py")
+    live = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, live)
+    spec.loader.exec_module(live)
+    for registered, context, used in (("default", "default", True), ("garden", "default", False), ("garden", "garden", False)):
+        live._S.update(ctx=SimpleNamespace(profile_name=context), profile=registered)
+        found = hub_mod.find_clarify()
+        assert found is not None and (found is live) is used  # else a copy of its own
+
 
 @pytest.fixture()
 def clarify(env, tmp_path, monkeypatch):
@@ -372,6 +422,27 @@ def test_routes(env, clarify, monkeypatch):
     assert client.get(f"{base}/items").json()["items"] == []
     assert {i["key"] for i in client.get(f"{base}/items?view=all").json()["items"]} == {"cron:rec:1", "cron:default:inc9"}
 
+
+
+def test_two_installed_copies_get_a_backend_each(tmp_path, monkeypatch):
+    pytest.importorskip("fastapi")
+    names = set()
+    for copy in ("one", "two"):
+        pkg = tmp_path / copy
+        (pkg / "dashboard").mkdir(parents=True)
+        (pkg / "__init__.py").write_text("", encoding="utf-8")
+        (pkg / "hub.py").write_text(f"Hub = object\nWHERE = {copy!r}\n", encoding="utf-8")
+        shutil.copy(ROOT / "dashboard" / "plugin_api.py", pkg / "dashboard")
+        spec = importlib.util.spec_from_file_location(f"inbox_api_{copy}", pkg / "dashboard" / "plugin_api.py")
+        api = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, spec.name, api)
+        spec.loader.exec_module(api)
+        assert api._hub_module().WHERE == copy
+        names.add(api._NAME)
+    assert len(names) == 2
+    for name in names:
+        sys.modules.pop(f"{name}.hub", None)
+        sys.modules.pop(name, None)
 
 
 def _clarify_cfg(home, **settings):

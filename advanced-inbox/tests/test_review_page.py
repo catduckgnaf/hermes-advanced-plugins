@@ -101,6 +101,16 @@ answer['/run-claim'] = () => taken ? { ok: false } : (taken = true, { ok: true, 
 answer['/run-report'] = b => ({ ok: true, run: { ...run, state: b.state || 'queued' } })
 await Promise.all([__t.pickUp(ctx, run), __t.pickUp(ctx, run)]); await __t.pickUp(ctx, run); await settle()
 out.pickUp = rpc.filter(c => c[0] === 'prompt.submit').map(c => [c[1].profile, c[1].text])
+// Several notices in one chat: the button names the profile it sends, also when the app cannot reach the notice's own.
+out.many = []
+for (const profile of ['garden', 'removed']) {
+  reset()
+  const one = notice('cron:one', { profile }), live = page(false, {}, { items: [one] })
+  all(live(), n => n.type === __t.Item)[0].props.onSelect(one)
+  const open = buttons(bulk(live()))[0]
+  open.props.onClick(); await settle()
+  out.many.push([open.props.children, open.props.disabled, rest[0][0], rest[0][1].profile])
+}
 console.log(JSON.stringify(out))
 process.exit(0)
 """
@@ -152,6 +162,11 @@ def test_one_click_submits_one_prompt_to_the_chat_it_created(page):
 
 def test_a_refused_review_opens_nothing_and_says_why(page):
     assert page["refused"] == [[], [], ["Nothing here to review."]]
+
+
+def test_the_batch_button_opens_the_profile_it_names(page):
+    assert page["many"] == [["Open 1 in one chat in garden", False, "/work-many", "garden"],
+                            ["Open 1 in one chat in home", False, "/work-many", "home"]]
 
 
 def test_a_handed_off_run_is_started_once(page):

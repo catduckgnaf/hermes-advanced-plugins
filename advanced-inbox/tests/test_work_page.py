@@ -178,13 +178,16 @@ out.multi = await run({ workMany: { ok: true, profile: 'garden', prompt: 'TWO NO
   { key: 'cron:first', count: 1, first_seen: 1000 }, { key: 'cron:second', count: 2, first_seen: 2000 }
 ] } }, () => __t.openManyWork(ctx, [
   { key: 'cron:first', count: 1, last_seen: 1000 }, { key: 'cron:second', count: 2, last_seen: 2000 }
-]))
+], 'garden'))
 out.multiFront = front; out.multiRest = rest; out.multiNotes = notes
+const reachable = ['default', 'garden', 'kitchen']
 out.profileNames = [
-  __t.selectedProfileName([{ profile: 'garden' }, { profile: 'garden' }], 'kitchen'),
-  __t.selectedProfileName([{ profile: 'garden' }, {}], 'kitchen'),
-  __t.selectedProfileName([{ profile: 'garden' }, { profile: 'kitchen' }], 'active'),
-  __t.selectedProfileName([{}], 'kitchen'),
+  __t.selectedProfileName([{ profile: 'garden' }, { profile: 'garden' }], reachable, 'home'),
+  __t.selectedProfileName([{ profile: 'garden' }, {}], reachable, 'home'),
+  __t.selectedProfileName([{ profile: 'garden' }, { profile: 'kitchen' }], reachable, 'home'),
+  __t.selectedProfileName([{}], reachable, 'home'),
+  __t.selectedProfileName([{ profile: 'removed' }, { profile: 'removed' }], reachable, 'home'),
+  __t.selectedProfileName([{ profile: 'removed' }], [], 'home'),
 ]
 out.selectionOrder = __t.selectedNotices([
   { key: 'cron:first', count: 1, last_seen: 1000, type: 'notice' },
@@ -454,8 +457,8 @@ def test_open_in_new_chat_marks_the_notice_read_only_after_the_chat_opens(page):
     assert [r[0] for r in page["draftNoBoxRest"]] == ["/work-prompt"]
 
 
-def test_batch_chat_profile_label_matches_backend_profile_selection(page):
-    assert page["profileNames"] == ["garden", "kitchen", "active", "kitchen"]
+def test_batch_chat_profile_falls_back_as_one_notice_does_and_a_mix_opens_in_the_active_one(page):
+    assert page["profileNames"] == ["garden", "home", "home", "default", "default", "home"]
     assert page["selectionOrder"] == ["cron:second", "cron:first"]
     assert page["integerSelectionOrder"] == ["10", "2"]
     assert page["clearedSelection"] == ["cron:cleared"]
@@ -468,7 +471,7 @@ def test_several_selected_notices_open_one_chat_with_one_draft_and_mark_only_the
     assert page["multiRest"] == [
         ["/work-many", {"notices": [
             {"key": "cron:first", "count": 1, "last_seen": 1000},
-            {"key": "cron:second", "count": 2, "last_seen": 2000}]}],
+            {"key": "cron:second", "count": 2, "last_seen": 2000}], "profile": "garden"}],
         ["/work-read", {"key": "cron:first", "count": 1, "first_seen": 1000}],
         ["/work-read", {"key": "cron:second", "count": 2, "first_seen": 2000}],
     ]
