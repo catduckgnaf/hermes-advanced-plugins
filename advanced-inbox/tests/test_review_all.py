@@ -466,7 +466,8 @@ def test_work_is_handed_to_desktop_once_in_the_items_own_profile(env):
     hub = hub_mod.Hub()
     run = hub.items()["active_runs"][0]
     assert (run["profile"], run["handoff"], run["admission_id"]) == ("garden", True, "")
-    got = hub.run_claim(run["id"])
+    got = hub.run_claim(run["id"], "c1")
+    assert got["run"]["connection"] == "c1"
     assert "Check the feed first." in got["plan"]["prompt"] and got["run"]["handoff"] is False
     assert hub.run_claim(run["id"])["ok"] is False and row()["read_at"] is None
     hub.run_report(run["id"], "running", "Sent.", "s1", "adm1")
@@ -483,13 +484,14 @@ def test_a_handed_off_run_is_dropped_when_its_notice_changed(env):
     assert hub.run_claim(run["id"])["ok"] is False and hub.runs.get(run["id"])["state"] == "cancelled"
 
 
-def test_an_older_runs_db_gets_the_handoff_column(env, tmp_path):
+def test_an_older_runs_db_gets_the_new_columns(env, tmp_path):
     import sqlite3
     path = tmp_path / "old.db"
     with sqlite3.connect(path) as db:
-        db.executescript(runbook.SCHEMA.replace("  handoff INTEGER NOT NULL DEFAULT 0,\n", ""))
-    how, run = runbook.Runs(path).start("k", 1, 1.0, "garden")
-    assert how == "started" and run["handoff"] == 0
+        db.executescript(runbook.SCHEMA.replace("  handoff INTEGER NOT NULL DEFAULT 0,\n", "")
+                         .replace("  connection TEXT NOT NULL DEFAULT '',\n", ""))
+    how, run = runbook.Runs(path).start("k", 1, 1.0, "garden", connection="c1")
+    assert how == "started" and run["handoff"] == 0 and run["connection"] == "c1"
 
 
 def test_a_question_is_answered_through_clarify(env, clarify):

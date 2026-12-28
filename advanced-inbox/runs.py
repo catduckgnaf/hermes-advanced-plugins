@@ -35,7 +35,7 @@ SECRET_RE = re.compile(r"(?i)(gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]
 # every run from before the column, so an update changes no notice).
 # What the page gets. ``instructions``, ``sending``, ``settled_by`` and ``marked`` stay in the file.
 COLUMNS = ("id", "notice", "count", "attempt", "state", "detail", "profile", "session_id", "admission_id",
-           "request_id", "submission_id", "cancel_requested", "handoff", "created_at", "updated_at")
+           "request_id", "submission_id", "cancel_requested", "handoff", "connection", "created_at", "updated_at")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS run(
   id TEXT PRIMARY KEY, notice TEXT NOT NULL, count INTEGER NOT NULL, since REAL NOT NULL, attempt INTEGER NOT NULL,
@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS run(
   cancel_requested INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, updated_at REAL NOT NULL,
   handoff INTEGER NOT NULL DEFAULT 0,
   marked INTEGER NOT NULL DEFAULT 2,
+  connection TEXT NOT NULL DEFAULT '',
   UNIQUE(notice, count, since, attempt));
 """
 
@@ -75,10 +76,11 @@ class Runs:
         db.row_factory = sqlite3.Row
         db.executescript(SCHEMA)
         have = {r[1] for r in db.execute("PRAGMA table_info(run)")}
-        for col, default in (("handoff", 0), ("marked", 2)):  # a file from before 0.4.0
+        for col, kind in (("handoff", "INTEGER NOT NULL DEFAULT 0"), ("marked", "INTEGER NOT NULL DEFAULT 2"),  # before 0.4.0
+                          ("connection", "TEXT NOT NULL DEFAULT ''")):  # before 0.4.5
             if col not in have:
                 try:
-                    db.execute(f"ALTER TABLE run ADD COLUMN {col} INTEGER NOT NULL DEFAULT {default}")
+                    db.execute(f"ALTER TABLE run ADD COLUMN {col} {kind}")
                 except sqlite3.OperationalError:  # another process added it first
                     pass
         return db
@@ -98,7 +100,8 @@ class Runs:
     # ------------------------------------------------------------------ starting
 
     def start(self, notice: str, count: int, since: float, profile: Optional[str] = None, instructions: str = "",
-              retry: bool = False, now: Optional[float] = None, handoff: bool = False) -> tuple[str, Optional[dict]]:
+              retry: bool = False, now: Optional[float] = None, handoff: bool = False,
+              connection: str = "") -> tuple[str, Optional[dict]]:
         """Open a run for this notice and count, unless one exists. Answers ``("started", run)`` for a new run,
         ``("active", run)`` while an earlier one is queued or running (a double click, a second window, a reload or a
         restart lands here), ``("done", run)`` when one already finished for this count, ``("retry", run)`` when the
@@ -106,10 +109,11 @@ class Runs:
         be used: nothing is started without a record. ``since`` is the notice's first_seen, so a notice that was
         dropped and posted again later, counting from 1, is not taken for the old one.
 
-        A retry without a profile repeats the last attempt's profile and instructions. ``handoff``: the caller cannot
+        A retry that names neither a profile nor instructions repeats the last attempt's. ``connection`` is the Desktop
+        connection whose gateway gets the run; it is kept with the run. ``handoff``: the caller cannot
         reach the gateway's session API itself (the review tool), so an open Desktop window takes the run (``claim``).
-        ``("held", last)``, and no new run, when a handoff would have to repeat an earlier request that the gateway may
-        still hold and whose profile or instructions are not the ones given."""
+        ``("held", last)``, and no new run, when the gateway may still hold an earlier request and what is asked for now
+        differs from it in profile, instructions or connection."""
         now = time.time() if now is None else now
 
         def go(db: sqlite3.Connection) -> tuple[str, dict]:
@@ -122,25 +126,30 @@ class Runs:
                 return "done", dict(last)
             if last and not retry:
                 return "retry", dict(last)
-            # The one rule that keeps a retry from doing the work twice: the last attempt may be in the gateway (it
-            # was claimed for sending) and the gateway itself never said how it ended. The retry then repeats that
-            # attempt exactly (same ids, same profile, same instructions, so the same prompt), and the gateway's
-            # durable admission answers with the prompt it already holds, if it holds one, instead of admitting a
-            # second. Another profile's gateway would not know those ids, so the profile cannot change either.
-            carry = bool(last and last["sending"] and last["settled_by"] != "gateway")
-            who, what = profile, instructions
-            if handoff and carry and (who, what) != (last["profile"], last["instructions"]):
-                return "held", dict(last)  # the owner approved these words for this profile, not the earlier ones
-            if last and (carry or not who):
-                who, what = last["profile"], last["instructions"]
+            # The one rule that keeps a retry from doing the work twice: the last request may be in the gateway (this
+            # attempt, or an earlier one under the same ids, was claimed for sending) and the gateway itself never said
+            # how it ended. A retry then repeats that request exactly (same ids, profile, instructions and connection,
+            # so the same prompt to the same gateway), and the gateway's durable admission answers with the prompt it
+            # already holds, if it holds one, instead of admitting a second. Anything else is refused, never replaced
+            # by the earlier request: the owner asked for these words, not those.
+            carry = bool(last and last["settled_by"] != "gateway" and db.execute(
+                "SELECT 1 FROM run WHERE submission_id=? AND sending=1", (last["submission_id"],)).fetchone())
+            who, what, where = profile, instructions, str(connection or "")
+            if last and not who:
+                who, what = last["profile"], what or last["instructions"]
+            if carry:
+                if (who, what) != (last["profile"], last["instructions"]) or \
+                        (last["connection"] and where != last["connection"] and (where or not handoff)):
+                    return "held", dict(last)
+                where = last["connection"] or where
             rid = f"r{uuid.uuid4().hex[:16]}"
             db.execute("INSERT INTO run(id, notice, count, since, attempt, state, detail, profile, instructions, "
-                       "request_id, submission_id, handoff, marked, created_at, updated_at) "
-                       "VALUES(?,?,?,?,?,'queued',?,?,?,?,?,?,0,?,?)",
+                       "request_id, submission_id, handoff, connection, marked, created_at, updated_at) "
+                       "VALUES(?,?,?,?,?,'queued',?,?,?,?,?,?,?,0,?,?)",
                        (rid, notice, count, since, (last["attempt"] if last else 0) + 1,
                         "Waiting for Hermes Desktop to start it." if handoff else "Starting.", who, what,
                         last["request_id"] if carry else uuid.uuid4().hex,
-                        last["submission_id"] if carry else uuid.uuid4().hex, int(handoff), now, now))
+                        last["submission_id"] if carry else uuid.uuid4().hex, int(handoff), where, now, now))
             over = "state IN ('completed','failed','cancelled')"
             db.execute(f"DELETE FROM run WHERE {over} AND updated_at < ?", (now - KEEP,))
             db.execute(f"DELETE FROM run WHERE {over} AND id NOT IN (SELECT id FROM run ORDER BY updated_at DESC LIMIT ?)",
@@ -152,14 +161,17 @@ class Runs:
         except (sqlite3.Error, OSError):
             return "error", None
 
-    def claim(self, rid: Any, now: Optional[float] = None) -> Optional[dict]:
-        """Take a handed off run to start it. Only one window gets it; None for every other caller."""
+    def claim(self, rid: Any, now: Optional[float] = None, connection: str = "") -> Optional[dict]:
+        """Take a handed off run to start it over ``connection``, which is kept with the run. Only one window gets it;
+        None for every other caller, and for a window on another connection than the request the run repeats."""
         now = time.time() if now is None else now
+        where = str(connection or "")
 
         def go(db: sqlite3.Connection) -> Optional[dict]:
             self._expire(db, now)
-            took = db.execute("UPDATE run SET handoff=0, detail='Starting.', updated_at=? WHERE id=? AND handoff=1 AND "
-                              "state='queued'", (now, str(rid))).rowcount
+            took = db.execute("UPDATE run SET handoff=0, detail='Starting.', connection=?, updated_at=? WHERE id=? AND "
+                              "handoff=1 AND state='queued' AND connection IN ('', ?)",
+                              (where, now, str(rid), where)).rowcount
             return self._row(db, rid) if took else None
 
         try:

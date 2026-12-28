@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from . import childenv
+from . import actions, childenv
 
 KEY_PREFIX = "skill-review:"
 
@@ -25,6 +25,11 @@ def _home(root: Path) -> Path:
         return Path(get_hermes_home())
     except Exception:
         return Path(root)
+
+
+def _elsewhere(root: Path, home: Optional[Path]) -> bool:
+    """Whether *home* is another profile's than this process works for."""
+    return home is not None and Path(home) != _home(root)
 
 
 def _shared_inbox(home: Path) -> bool:
@@ -46,20 +51,24 @@ def script(root: Path, home: Optional[Path] = None) -> Optional[Path]:
     return path if path.is_file() else None
 
 
-def spool_env(root: Path, profile: str = "default", home: Optional[Path] = None) -> dict:
+def spool_env(root: Path, profile: str = "", home: Optional[Path] = None) -> dict:
     """The whole environment the Clarify helper gets. Same inbox rule as Advanced Clarify: this profile's own
     inbox, or the root shared inbox only when this profile opted in with ``shared_inbox``. Its data-directory
-    override is passed on when set, so the helper writes where that plugin reads."""
+    override is passed on when set, so the helper writes where that plugin reads. For another profile's *home* the
+    helper gets that home, that profile's name and that profile's own ``shared_inbox``: this process's data-directory
+    override and the rest of its environment say nothing about that profile."""
+    elsewhere = _elsewhere(root, home)
     home = Path(home or _home(root))
-    env = {**childenv.helper(), "HERMES_HOME": str(home), "HERMES_PROFILE": profile}
-    if os.environ.get("ADVANCED_CLARIFY_DIR"):
+    env = {**(childenv.start() if elsewhere else childenv.helper()), "HERMES_HOME": str(home),
+           "HERMES_PROFILE": profile or actions.profile_name(home)}
+    if os.environ.get("ADVANCED_CLARIFY_DIR") and not elsewhere:
         env["ADVANCED_CLARIFY_DIR"] = os.environ["ADVANCED_CLARIFY_DIR"]
     if _shared_inbox(home):
         env["ADVANCED_CLARIFY_SHARED_INBOX"] = "1"
     return env
 
 
-def _run(root: Path, args: list[str], profile: str = "default", home: Optional[Path] = None) -> tuple[int, str]:
+def _run(root: Path, args: list[str], profile: str = "", home: Optional[Path] = None) -> tuple[int, str]:
     path = script(root, home)
     if path is None:
         return 2, "advanced-clarify is not installed"
@@ -98,12 +107,13 @@ def inbox_script(root: Path, home: Optional[Path] = None) -> Optional[Path]:
 
 
 def inbox_env(root: Path, home: Optional[Path] = None) -> dict:
-    """The whole environment the Inbox helper gets: the active profile's home, plus the profile name
-    and Advanced Inbox's own data-directory override when set. The gateway's tokens and keys stay here."""
-    env = {"HERMES_HOME": str(home or _home(root))}
-    for name in ("HERMES_PROFILE", "ADVANCED_INBOX_DIR"):
-        if os.environ.get(name):
-            env[name] = os.environ[name]
+    """The whole environment the Inbox helper gets: the home it works in, that home's profile name, and Advanced
+    Inbox's own data-directory override when set, for this profile's home only. The gateway's tokens and keys stay here."""
+    elsewhere = _elsewhere(root, home)
+    home = Path(home or _home(root))
+    env = {"HERMES_HOME": str(home), "HERMES_PROFILE": actions.profile_name(home)}
+    if os.environ.get("ADVANCED_INBOX_DIR") and not elsewhere:
+        env["ADVANCED_INBOX_DIR"] = os.environ["ADVANCED_INBOX_DIR"]
     return env
 
 

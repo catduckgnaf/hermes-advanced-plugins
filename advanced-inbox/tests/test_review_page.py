@@ -101,6 +101,10 @@ answer['/run-claim'] = () => taken ? { ok: false } : (taken = true, { ok: true, 
 answer['/run-report'] = b => ({ ok: true, run: { ...run, state: b.state || 'queued' } })
 await Promise.all([__t.pickUp(ctx, run), __t.pickUp(ctx, run)]); await __t.pickUp(ctx, run); await settle()
 out.pickUp = rpc.filter(c => c[0] === 'prompt.submit').map(c => [c[1].profile, c[1].text])
+out.claimed = rest.filter(r => r[0] === '/run-claim')[0][1]
+reset(); taken = false
+await __t.pickUp(ctx, { ...run, id: 'r2', connection: 'c2' }); await settle()
+out.pickUpAway = [rest.length, rpc.length]
 // Several notices in one chat: the button names the profile it sends, also when the app cannot reach the notice's own.
 out.many = []
 for (const profile of ['garden', 'removed']) {
@@ -171,3 +175,5 @@ def test_the_batch_button_opens_the_profile_it_names(page):
 
 def test_a_handed_off_run_is_started_once(page):
     assert page["pickUp"] == [["garden", "WORK"]]
+    assert page["claimed"] == {"run": "r1", "connection": "c1"}
+    assert page["pickUpAway"] == [0, 0]  # it repeats a request sent over another connection: left to a window there

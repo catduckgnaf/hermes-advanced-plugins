@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.17
+
+- **Cleanup in another profile gets only that profile's settings.** Withdrawing a question or marking a notice read in the profile that asked runs that profile's Clarify or Inbox helper. The helper now gets that home, that profile's name and that profile's own `shared_inbox`, and nothing else of the deciding process. Before, it also got the deciding profile's `HERMES_PROFILE`, `ADVANCED_CLARIFY_DIR` and `ADVANCED_INBOX_DIR`, so with an override set the cleanup could go to the wrong store.
+- The helpers' `HERMES_PROFILE` comes from the home they work in, not from the gateway's environment.
+
 ## 1.7.16
 
 - **Behavior change: no sync script is looked up.** After a published PR merged, the plugin ran `scripts/skills-repo-sync-now.sh` and `scripts/skills_sync.py` from the root home when they existed. It now runs only your `publish_sync_command`, else `git pull --ff-only` in the checkout. If your host relied on the lookup, set `publish_sync_command`. The command must exit 0.

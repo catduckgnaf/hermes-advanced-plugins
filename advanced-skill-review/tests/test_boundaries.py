@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -103,6 +105,58 @@ def test_children_get_named_variables_only(plugin, hermes, monkeypatch):
     assert not {"GITHUB_TOKEN", "TELEGRAM_BOT_TOKEN", "SSH_AUTH_SOCK"} & set(helper)
     assert "TELEGRAM_BOT_TOKEN" in send and "GITHUB_TOKEN" not in send
     assert git == gh and {"GITHUB_TOKEN", "SSH_AUTH_SOCK"} <= set(git) and "TELEGRAM_BOT_TOKEN" not in git
+
+
+@pytest.fixture
+def two_homes(plugin, hermes, monkeypatch):
+    """The deciding profile (coding, with its own overrides and secrets) and the asking one (kitchen)."""
+    root, deciding = hermes
+    asking = root / "profiles" / "kitchen"
+    asking.mkdir()
+    (asking / "config.yaml").write_text("{}\n")
+    (deciding / "config.yaml").write_text(
+        "plugins:\n  entries:\n    advanced-clarify:\n      settings:\n        shared_inbox: true\n")
+    for name, value in (("HERMES_HOME", str(deciding)), ("HERMES_PROFILE", "coding"), ("OPENROUTER_API_KEY", "x"),
+                        ("TELEGRAM_BOT_TOKEN", "x"), ("ADVANCED_CLARIFY_DIR", str(deciding / "own-clarify")),
+                        ("ADVANCED_INBOX_DIR", str(deciding / "own-inbox")), ("ADVANCED_CLARIFY_SHARED_INBOX", "1")):
+        monkeypatch.setenv(name, value)
+    source = Path(__file__).resolve().parents[2]
+    for home in (root, deciding, asking):
+        for name, files in (("advanced-clarify", ("clarify_spool.py", "core.py")), ("advanced-inbox", ("inbox_spool.py", "core.py"))):
+            folder = home / "plugins" / name
+            folder.mkdir(parents=True)
+            for file in files:
+                shutil.copy(source / name / file, folder)
+    return root, deciding, asking
+
+
+def test_cleanup_in_another_profile_gets_only_that_profiles_home_and_name(plugin, two_homes, monkeypatch):
+    root, deciding, asking = two_homes
+    real, seen = subprocess.run, []
+    monkeypatch.setattr(plugin.asker.subprocess, "run", lambda argv, **kw: seen.append((argv, kw["env"])) or real(argv, **kw))
+    plugin._clear(root, "skill-review:x", str(asking))
+    plugin._read(root, "skill-review:y", str(asking))
+    assert [Path(argv[2]).parent for argv, _ in seen] == [asking / "plugins" / "advanced-clarify", asking / "plugins" / "advanced-inbox"]
+    for _, env in seen:
+        assert {k: v for k, v in env.items() if k not in ("LD_LIBRARY_PATH", "SYSTEMROOT")} == {
+            "HERMES_HOME": str(asking), "HERMES_PROFILE": "kitchen"}
+    # The real Clarify helper ran: the withdrawal is in the asking profile's own spool and nowhere else.
+    [event] = root.rglob("spool/*.json")
+    assert event.parent == asking / "plugin-data" / "advanced-clarify" / "spool"
+    assert json.loads(event.read_text())["key"] == "skill-review:x"
+
+
+def test_cleanup_at_home_keeps_this_profiles_own_settings(plugin, two_homes):
+    root, deciding, asking = two_homes
+    clarify, inbox = plugin.asker.spool_env(root), plugin.asker.inbox_env(root)
+    assert clarify["HERMES_PROFILE"] == inbox["HERMES_PROFILE"] == "coding"
+    assert clarify["ADVANCED_CLARIFY_DIR"] == str(deciding / "own-clarify") and clarify["ADVANCED_CLARIFY_SHARED_INBOX"] == "1"
+    assert inbox["ADVANCED_INBOX_DIR"] == str(deciding / "own-inbox")
+    # The asking profile's own opt-in counts for its helper, this one's does not.
+    assert "ADVANCED_CLARIFY_SHARED_INBOX" not in plugin.asker.spool_env(root, home=asking)
+    (asking / "config.yaml").write_text(
+        "plugins:\n  entries:\n    advanced-clarify:\n      settings:\n        shared_inbox: true\n")
+    assert plugin.asker.spool_env(root, home=asking)["ADVANCED_CLARIFY_SHARED_INBOX"] == "1"
 
 
 # --------------------------------------------------------------------------- data, not instructions

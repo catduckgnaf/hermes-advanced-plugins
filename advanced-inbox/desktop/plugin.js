@@ -206,28 +206,42 @@ const starting = new Set()   // notices this window is starting something for: a
 class Unsupported extends Error {}
 class Cancelled extends Error {}
 class Unconfirmed extends Error {}
+class Elsewhere extends Unsupported {}
 
 const wait = (ctx, ms) => new Promise(resolve => { ctx.setTimeout(resolve, ms) })
 const refresh = () => queryClient.invalidateQueries({ queryKey: KEY })
 const isOpen = run => run?.state === 'queued' || run?.state === 'running'
 const targetOf = route => route.targetProfile || route.profile
 
-// The profiles on the connection this page's backend is on (from the host's credential-free list). The same profile
-// name can exist on another machine, and the backend could never read how a run there ended.
-async function routes() {
-  const all = (await host.profileRoutes()) || []
-  const id = host.state?.connectionId?.get?.()
-  const here = all.filter(r => (id ? r.connectionId === id : r.mode === 'local'))
-  return here.length ? here : all
+// The connection this page's backend is on: '' when the host does not say, null when it cannot be told. Hosts differ in
+// whether a plugin's backend follows the open chat or the window, so while those are on different connections it is null.
+function connectionHere() {
+  const id = host.state?.connectionId?.get?.() || ''
+  const chat = host.state?.focusedSessionOwner?.get?.()?.connectionId || ''
+  return chat && chat !== id ? null : id
 }
 
-async function routeFor(profile) {
+// The profiles on that connection only (from the host's credential-free list). The same profile name can exist on another
+// machine, and the backend could never read how a run there ended, so another connection is never a fallback.
+async function routes() {
+  const all = (await host.profileRoutes()) || []
+  const id = connectionHere()
+  if (id) return all.filter(r => r.connectionId === id)
+  return id === '' && new Set(all.map(r => r.connectionId)).size === 1 ? all : []
+}
+
+// `bound`: the connection a run was sent over. Its gateway is the only one that knows the run.
+async function routeFor(profile, bound = '') {
   if (typeof host.requestProfile !== 'function' || typeof host.profileRoutes !== 'function') {
     throw new Unsupported('This version of Hermes cannot run work in the background.')
+  }
+  if (connectionHere() === null) {
+    throw new Unsupported('The open chat is on another connection than this window. Open a chat on this one first.')
   }
   const mine = (await routes()).filter(r => targetOf(r) === profile)
   const route = mine.find(r => r.mode === 'local') || mine[0]
   if (!route) throw new Unsupported(`No connection to the ${profile} profile.`)
+  if (bound && route.connectionId !== bound) throw new Elsewhere('That run was sent over another connection. Use a window on that connection.')
   return route
 }
 
@@ -266,8 +280,8 @@ async function describe(route, profile) {
 }
 
 // Whether this profile's gateway can run work in the background. A refused or failed check is never support.
-async function backgroundRoute(profile) {
-  const route = await routeFor(profile)
+async function backgroundRoute(profile, bound) {
+  const route = await routeFor(profile, bound)
   let info
   try {
     info = await describe(route, profile)
@@ -376,7 +390,7 @@ async function follow(ctx, run, release) {
   }
   const lost = async () => { if (shown !== LOST) await tell({ detail: LOST }) }
   try {
-    const route = await routeFor(run.profile)
+    const route = await routeFor(run.profile, run.connection)
     free = free || await hold(route)
     let misses = 0
     let last = ''
@@ -403,8 +417,10 @@ async function follow(ctx, run, release) {
       }
       await wait(ctx, POLL_RUN_MS * Math.min(misses || 1, 15))
     }
-  } catch {
-    await lost()   // no route to the profile right now: left open, picked up again by the watcher
+  } catch (err) {
+    // No route to the profile right now: left open, picked up again by the watcher. A run on another connection is not
+    // lost: its own window follows it, and the backend looks it up in Hermes' own store when none does.
+    if (!(err instanceof Elsewhere)) await lost()
   } finally {
     driving.delete(run.id)
     free?.()
@@ -428,6 +444,7 @@ async function once(item, fn) {
 // `repeat` does so without naming a profile or instructions.
 function startWork(ctx, item, { profile, instructions = '', retry = false, repeat = false }) {
   return once(item, async () => {
+    const here = connectionHere()
     let route
     try {
       route = await backgroundRoute(profile)
@@ -436,7 +453,7 @@ function startWork(ctx, item, { profile, instructions = '', retry = false, repea
     }
     let res
     try {
-      res = await ctx.rest('/run-start', { method: 'POST', body: { key: item.key, count: item.count,
+      res = await ctx.rest('/run-start', { method: 'POST', body: { key: item.key, count: item.count, connection: route.connectionId,
         ...(repeat ? { retry: true } : { profile, instructions, retry }) } })
     } catch (err) {
       return { ok: false, why: err?.message || 'The Inbox did not answer, so nothing was started.' }
@@ -447,10 +464,16 @@ function startWork(ctx, item, { profile, instructions = '', retry = false, repea
       host.notify({ kind: 'info', message: res.message })
       return { ok: true, started: false }
     }
+    if (connectionHere() !== here) {
+      const why = 'The window moved to another connection, so nothing was sent.'
+      await report(ctx, res.run.id, { state: 'failed', detail: why })
+      refresh()
+      return { ok: false, why }
+    }
     // A repeated request keeps its last profile (the record says which), and so its route.
     if (res.run.profile !== profile) {
       try {
-        route = await backgroundRoute(res.run.profile)
+        route = await backgroundRoute(res.run.profile, route.connectionId)
       } catch (err) {
         await report(ctx, res.run.id, { state: 'failed', detail: err?.message })
         refresh()
@@ -470,18 +493,19 @@ async function pickUp(ctx, run) {
   if (claiming.has(run.id)) return
   claiming.add(run.id)
   try {
-    const res = await ctx.rest('/run-claim', { method: 'POST', body: { run: run.id } })
+    const { connectionId } = await routeFor(run.profile, run.connection)
+    const res = await ctx.rest('/run-claim', { method: 'POST', body: { run: run.id, connection: connectionId } })
     if (!res?.ok) return
     let route
     try {
-      route = await backgroundRoute(res.run.profile)
+      route = await backgroundRoute(res.run.profile, connectionId)
     } catch (err) {
       await report(ctx, run.id, { state: 'failed', detail: err?.message || 'The gateway did not answer.' })
       refresh()
       return
     }
     await launch(ctx, route, res.run, res.plan)
-  } catch { /* the backend did not answer: the next poll asks again, until the run expires */ } finally {
+  } catch { /* no route here, or no answer from the backend: the next poll asks again, until the run expires */ } finally {
     claiming.delete(run.id)
   }
 }
@@ -502,7 +526,7 @@ async function cancelRun(ctx, run) {
   refresh()
   if (!isOpen(now) || !now.admission_id) return
   try {
-    await ask(await routeFor(now.profile), now.profile, 'prompt.cancel', { session_id: now.session_id, admission_id: now.admission_id })
+    await ask(await routeFor(now.profile, now.connection), now.profile, 'prompt.cancel', { session_id: now.session_id, admission_id: now.admission_id })
   } catch (err) {
     host.notify({ kind: 'error', message: `The run could not be stopped: ${err?.message || 'the gateway refused'}` })
     await report(ctx, now.id, { detail: 'Cancel was requested but the gateway did not confirm it.' })
