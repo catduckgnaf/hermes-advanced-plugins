@@ -1,7 +1,7 @@
 name: advanced-skill-review
 label: Advanced Skill Review
 kind: standalone
-version: 1.7.17
+version: 1.7.18
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-skill-review
 image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/main/advanced-skill-review/assets/catalog-banner.png
@@ -47,6 +47,11 @@ config_schema:
     label: Proposals listed in the digest
     description: 'The rest are counted.'
     default: 15
+  answer_timeout_minutes:
+    type: number
+    label: Minutes to answer a review question
+    description: 'An unanswered question in Review all or /skill-review closes after this long and stays pending. 0 leaves it to Hermes'' own agent.clarify_timeout, which also caps a longer value.'
+    default: 5
   all_profiles:
     type: boolean
     label: Every profile

@@ -47,6 +47,8 @@ DEFAULTS = {# Digest card: auto = only while the Advanced Inbox is not carrying 
             # The owner hears about proposals once a day: one digest at this hour (America/New_York), sent
             # by the gateway of digest_profile only.
             "digest_hour": 8, "digest_profile": "default", "digest_max_items": 15,
+            # Minutes a review question waits for the owner; 0 leaves it to Hermes' own agent.clarify_timeout.
+            "answer_timeout_minutes": 5,
             "explain_wait_minutes": 10, "scan_interval_seconds": 60, "board": "default", "card_assignee": "",
             "apply_script": "", "all_profiles": False, "publish_repo": "skills-repo",
             # Optional: a profile (e.g. "default") that writes a neutral explanation of each proposal before
@@ -1926,7 +1928,7 @@ USAGE = ("[daily|list|<id>|revise <id> <what to change>|retry <id>|approve all [
          "reject all [profile] [--yes]]")
 
 
-def _command(raw_args: str = "", source: Any = None, **_: Any) -> str:
+def _command(raw_args: str = "", source: Any = None, session_key: str = "", **_: Any) -> str:
     if not _owner_may_review(source):
         return NOT_OWNER
     root = store.root_home()
@@ -1970,6 +1972,10 @@ def _command(raw_args: str = "", source: Any = None, **_: Any) -> str:
         can_ask = asker_bound()
     except Exception:
         can_ask = False
+    if not arg and can_ask and session_key and _is_local(source):
+        started = daily.start_chat(root, session_key)
+        if started:
+            return started + later
     reviewer = _reviewer()
     if arg == "list" or not can_ask:
         blocks = [_describe_group(root, g, reviewer, fresh) for g in ready]
