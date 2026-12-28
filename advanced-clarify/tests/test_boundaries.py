@@ -79,6 +79,32 @@ def test_the_tool_repeats_its_own_question(env):
     assert (row("disk:pick")["count"], row("disk:pick")["text"]) == (3, "Which disk now?")
 
 
+def test_the_same_words_from_a_chat_and_a_cron_run_are_two_questions(env):
+    chat = tool(None, options=[{"label": "Keep"}, {"label": "Delete"}])
+    ingest(env)
+    before = row(chat["key"])
+    acl._S["ctx"].current_cron_execution = lambda: {"job": "nightly"}
+    cron = tool(None, options=[{"label": "Delete"}, {"label": "Keep"}])
+    assert chat["ok"] and cron["ok"] and tool(None)["key"] == cron["key"] != chat["key"]
+    ingest(env)
+    assert row(chat["key"]) == before
+    assert (row(cron["key"])["source"], row(cron["key"])["count"]) == ("cron", 2)
+
+
+@pytest.mark.parametrize("state", ["spooled", "open"])
+def test_a_generated_key_cannot_rewrite_another_sources_question(env, state):
+    key = tool(None)["key"]
+    for path in (env / "spool").glob("*.json"):
+        path.unlink()
+    acl.ask({"op": "ask", "key": key, "text": "Rerun it?", "source": "script", "profile": "coding"})
+    if state == "open":
+        ingest(env)
+    out = tool(None)
+    assert not out["ok"] and "another source or profile" in out["error"]
+    ingest(env)
+    assert row(key)["text"] == "Rerun it?"
+
+
 def test_other_plugins_still_update_their_questions_through_the_spool(env, fast):
     for text in ("one", "two"):
         assert fast.main(["ask", "--key", "skill-review:coding:p1:inbox", "--inbox-only", text]) == 0

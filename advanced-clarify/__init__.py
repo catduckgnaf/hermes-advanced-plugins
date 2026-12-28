@@ -159,7 +159,7 @@ RESERVED_KEYS = ("skill-review:", "memory-review:")  # Advanced Skill Review act
 
 
 def _check_key(key: str, source: str) -> None:
-    """Refuse a key the model gave when the question behind it is not the tool's own, whatever its state:
+    """Refuse a key, given or generated, when the question behind it is not the tool's own, whatever its state:
     rewriting or reopening it would leave another plugin's or script's buttons under the model's text. Looks at
     the store and at what is still spooled."""
     if key.startswith(RESERVED_KEYS):
@@ -194,10 +194,9 @@ def _tool(args: Any, **_: Any) -> str:
             pass
         digest = hashlib.sha256(question.encode()).hexdigest()[:8]
         key = (args.get("key") or "").strip()
-        if key:
-            _check_key(key, source)
-        else:
-            key = f"kanban:{task}:{digest}" if task else f"{_S['profile']}:{digest}"
+        if not key:  # names the source, so the same words from a chat and a cron run are two questions
+            key = f"kanban:{task}:{digest}" if task else f"{_S['profile']}:{source}:{digest}"
+        _check_key(key, source)
         profiles = args.get("profiles") or [_S["profile"]]
         profiles = ([profiles] if isinstance(profiles, str) else list(profiles))[:core.MAX_PROFILES]
         how = ask({"op": "ask", "key": key, "title": question[:120], "text": question, "why": args.get("why"),
