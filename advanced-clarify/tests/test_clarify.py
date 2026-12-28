@@ -457,6 +457,7 @@ def test_review_in_desktop_lists_and_asks_nothing(env, monkeypatch, inbox, where
 
 @pytest.mark.parametrize("kinds, surface, source", [
     ((), "local", LOCAL), ((None,), "local", LOCAL), (("tui",), "local", LOCAL), (("desktop", None), "local", LOCAL),
+    (("desktop", None), "desktop", LOCAL),
     (("desktop",), "telegram", SimpleNamespace(platform=SimpleNamespace(value="telegram"), user_id="111"))])
 def test_review_in_terminals_and_chats_still_asks(env, kinds, surface, source):
     st, asked = acl.store(), []

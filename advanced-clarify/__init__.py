@@ -787,8 +787,6 @@ def _on_desktop(source: Any) -> bool:
     if not _is_local(source):
         return False
     try:
-        if _S["ctx"].session_surface() == "desktop":
-            return True
         kinds = [viewer.get("kind") for viewer in _S["ctx"].session_viewers()]
     except Exception:
         return False

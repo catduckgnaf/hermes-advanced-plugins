@@ -268,10 +268,11 @@ def test_cron_review_in_desktop_lists_commands_and_asks_nothing(plugin, failing,
     assert "Advanced Inbox" not in plugin.review("", source=LOCAL)
 
 
+@pytest.mark.parametrize("surface", ["local", "desktop"])  # whatever the surface says, the attached clients decide
 @pytest.mark.parametrize("kinds", [(), (None,), ("tui",), ("desktop", None)])
-def test_cron_review_in_a_terminal_still_asks(plugin, failing, kinds):
+def test_cron_review_in_a_terminal_still_asks(plugin, failing, kinds, surface):
     plugin.ctx.answers = ["ack"]
-    on_surface(plugin.ctx, *kinds)
+    on_surface(plugin.ctx, *kinds, surface=surface)
     assert "Acknowledged" in plugin.review("", source=LOCAL) and len(plugin.ctx.questions) == 1
 
 
