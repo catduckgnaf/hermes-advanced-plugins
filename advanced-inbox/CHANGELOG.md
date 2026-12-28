@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.6
+
+- New slash command `/advanced-inbox-review`: Review all for every waiting item, in the chat you send it in. It sends the prompt the page's button opens, so the agent works with `inbox_review` and asks before each change. It needs **Show Review all** on and `plugins.entries.advanced-inbox.allow_gateway_injection: true` in that profile's `config.yaml`, and says so when either is missing. It refuses messaging chats, as the tool does.
+- The Review all prompt no longer says it was opened from the page.
+
 ## 0.4.5
 
 - **Behavior change: a changed retry is refused, never replaced.** When the gateway may still hold an earlier request for a notice, Work on it with another profile, other instructions or another connection is refused, on the page as in a Review all chat. The answer names the earlier attempt. Before, the page sent the earlier profile and instructions again and said so only afterwards. **Retry** in the status line still repeats the earlier request exactly, under the same ids. This also holds when a later retry was cancelled before it was sent.

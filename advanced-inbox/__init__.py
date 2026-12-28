@@ -100,12 +100,34 @@ def _cli(args: Any) -> None:
         print("Nothing waiting.")
 
 
+def _review_command(ctx: Any) -> Any:
+    """The handler of ``/advanced-inbox-review``: Review all for every waiting item, in the chat it is typed in. It only
+    sends the prompt the page's button would open; the agent then works with ``inbox_review``, which asks before each
+    change. The handler itself never asks: a command that waits for an answer blocks the Desktop connection."""
+    def run(raw_args: str = "", session_key: str = "", **_: Any) -> str:
+        if why := review._refused():
+            return why
+        from .hub import Hub
+        res = Hub().review_all()
+        if not res.get("ok"):
+            return res.get("message") or "The review could not be opened."
+        if res["profile"] != core.active_profile():
+            return f"Review all is set to open in {res['profile']}. Send /{review.COMMAND} in a chat of that profile."
+        if not ctx.inject_message(res["prompt"], session_key=session_key or None):
+            return ("Hermes did not let the plugin start the review in this chat. Set "
+                    f"plugins.entries.{core.PLUGIN}.allow_gateway_injection to true in this profile's config.yaml, or "
+                    "use Review all on the Advanced Inbox page.")
+        return f"Reviewing {res['count']} waiting item{'' if res['count'] == 1 else 's'}."
+    return run
+
+
 def register(ctx: Any) -> None:
     _S["ctx"] = ctx
     ctx.register_hook("on_kanban_dispatch_tick", _on_tick)
     # The review tool costs a schema in every session, so it is offered only where Review all is turned on.
     ctx.register_tool(name=review.TOOL, toolset=core.PLUGIN, schema=review.SCHEMA, handler=review.tool,
                       check_fn=lambda: ctx.get_config("review_all_button", False) is True)
+    ctx.register_command(review.COMMAND, _review_command(ctx), description="Review all waiting Advanced Inbox items")
     # Not `hermes inbox`: core owns the word for its own Inbox; a namespaced command cannot collide later.
     ctx.register_cli_command(name="advanced-inbox", help="The Advanced Inbox: post notices, check whether it is read",
                              setup_fn=_cli_setup, handler_fn=_cli)
