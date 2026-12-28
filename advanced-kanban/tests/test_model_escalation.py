@@ -287,6 +287,26 @@ def test_loop_guard_switches_pinned_card_after_scheduled_runs(board):
     task, comments = escalate(board)
     assert task.model_override == 'luna-latest'
     assert len(comments) == 1 and 'loop' in comments[0].lower() and '2' in comments[0]
+    assert ak._pinned_by_someone(board.conn, task) is False  # the plugin's own switch is not a person's choice
+
+
+def test_loop_guard_stops_a_pinned_card_by_default(board):
+    board.settings['loop_runs'] = 2
+    board.kb.set_model_override(board.conn, board.task_id, 'picked-by-user', 'cpa-main')
+    board.clock = int(time.time()) + 60
+    run(board, 'scheduled', 'advanced-kanban wait: CI on example/repo#1')
+    run(board, 'scheduled', 'advanced-kanban wait: CI on example/repo#1')
+    task, _ = escalate(board)
+    assert task.model_override == 'picked-by-user' and task.status == 'blocked'
+
+
+def test_loop_guard_counts_only_the_last_24_hours(board):
+    board.settings['loop_runs'] = 2
+    board.clock = int(time.time()) - 3 * 24 * 3600
+    run(board, 'scheduled', 'advanced-kanban wait: CI on example/repo#1')
+    run(board, 'scheduled', 'advanced-kanban wait: CI on example/repo#1')
+    task, comments = escalate(board)
+    assert task.model_override is None and comments == []
 
 
 def test_loop_guard_stops_after_chain_is_used_and_notices_once(board):

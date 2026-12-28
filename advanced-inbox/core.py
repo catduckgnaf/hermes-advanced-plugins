@@ -153,8 +153,31 @@ def plugin_settings() -> dict:
         entry = entries.get(PLUGIN) if isinstance(entries, dict) else None
         settings = entry.get("settings") if isinstance(entry, dict) else None
         return settings if isinstance(settings, dict) else {}
+    except ImportError:  # inbox_spool.py under a Python without Hermes
+        return {"shared_inbox": True} if _shared_in_file() else {}
     except Exception:
         return {}
+
+
+def _shared_in_file() -> bool:
+    """``plugins.entries.advanced-inbox.settings.shared_inbox: true`` in the active profile's ``config.yaml``, read with
+    the stdlib only, so a host script posts to the same store Hermes reads. It knows the block style Hermes writes;
+    any other YAML spelling counts as not shared."""
+    want, path = ["plugins", "entries", PLUGIN, "settings", "shared_inbox"], []
+    try:
+        lines = (profile_home() / "config.yaml").read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, ValueError):
+        return False
+    for line in lines:
+        m = re.match(r"( *)([\"']?)([A-Za-z0-9_.-]+)\2\s*:(?:\s+(.*))?$", line)
+        if not m:
+            continue
+        while path and path[-1][0] >= len(m[1]):
+            path.pop()
+        path.append((len(m[1]), m[3]))
+        if [key for _, key in path] == want:
+            return (m[4] or "").split("#")[0].strip().lower() == "true"
+    return False
 
 
 def shared_inbox() -> bool:

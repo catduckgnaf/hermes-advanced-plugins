@@ -231,6 +231,35 @@ def test_work_many_skips_changed_notices_and_builds_ordered_prompts(env):
     assert result["prompt"].count("<<<notice-") == result["prompt"].count(">>>") == 2
 
 
+def pair(first, second, **ev):
+    """Two notices from these profiles, as the page would select them."""
+    post(profile=first, **ev)
+    with core.Store() as st:
+        st.post({"key": "cron:second", "section": "cron", "title": "Second", "text": "second notice", "profile": second})
+    return [{k: row(key)[k] for k in ("key", "count", "last_seen")} for key in (KEY, "cron:second")]
+
+
+def test_work_many_answers_with_identities_only(env):
+    out = hub().work_many(pair("garden", "garden", actions=[{"id": "retry", "label": "Retry", "args": {"job": "hidden-argument"}}]))
+    assert out["ok"] and "hidden-argument" not in json.dumps(out)
+    assert out["notices"] == [{k: row(key)[k] for k in ("key", "count", "first_seen")} for key in (KEY, "cron:second")]
+
+
+@pytest.mark.parametrize("first, second, asked, opens", [
+    ("garden", "garden", None, "garden"), ("garden", "garden", "default", "default"),  # the page cannot reach garden
+    ("garden", "kitchen", None, "home"), ("garden", "", None, "home"),                 # mixed: the active profile
+    ("", "", None, "default"), ("../x", "../x", None, "default")])
+def test_work_many_picks_a_profile_as_one_notice_does(env, monkeypatch, first, second, asked, opens):
+    monkeypatch.setattr(core, "active_profile", lambda: "home")
+    assert hub().work_many(pair(first, second), asked)["profile"] == opens
+
+
+def test_work_many_refuses_a_bad_profile(env):
+    chosen = pair("garden", "garden")
+    for bad in ("", "../x", "two words", "garden\n"):
+        assert hub().work_many(chosen, bad) == {"ok": False, "message": "Choose a profile."}
+
+
 def test_records_keep_no_notice_text_prompt_or_credential(env):
     post()
     run = hub().run_start(KEY, 1, "garden")["run"]

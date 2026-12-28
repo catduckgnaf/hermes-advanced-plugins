@@ -9,8 +9,11 @@ Every change is asked by the tool itself, through the chat's own question form: 
 without one nothing changes. A decision is bound to the item as it was shown, so one that was posted again or handled
 meanwhile is returned to be looked at again instead of acted on.
 
-Changes run through the hub, the same code as the page's buttons. Skill and memory proposals are not decided here:
-Advanced Skill Review's ``skill_review_daily`` is their only path from a chat.
+Changes run through the hub, the same code as the page's buttons. Skill and memory proposals, failed approvals included,
+are not decided here: Advanced Skill Review's ``skill_review_daily`` is their only path from a chat.
+
+The tool refuses every messaging chat (``_refused``). A review is not tied to the chat it was opened for: its id is made
+before the page creates that chat's session.
 """
 from __future__ import annotations
 
@@ -132,7 +135,8 @@ def _groupable(item: dict) -> bool:
 
 
 def _skill_item(item: dict) -> bool:
-    return is_skill_review(item) or (item["type"] == "question" and item["section"] == SKILLS)
+    """A proposal, however it is shown: a question, the daily review, or a failed approval with its fix actions."""
+    return item["section"] == SKILLS and (item["type"] == "question" or bool(item.get("actions")))
 
 
 def _choices(items: list[dict]) -> list[dict]:
@@ -201,7 +205,7 @@ def _view(hub: Any, item: dict, limit: int = LIST_TEXT) -> dict:
         out["decide_with"] = SKILL_TOOL
         out["how"] = _skill_review_place(hub, item)
     elif _skill_item(item):
-        out["how"] = "A skill or memory proposal asked on its own. The owner answers it on the Inbox page, not here."
+        out["how"] = "A skill or memory proposal of its own. The owner decides it on the Inbox page, not here."
     return out
 
 
@@ -307,7 +311,8 @@ def _question(items: list[dict], choices: list[dict], choice: str, reason: str, 
     label = next(c["label"] for c in choices if c["value"] == choice)
     lines = [f"Recommended: {label}. {reason}"]
     if instructions and any(c["value"] == "work" for c in choices):
-        lines.append(f"Instructions if you pick Work on it: {instructions}")
+        # The agent wrote these: each line is marked, so none can pass for the item's lines or the tool's own.
+        lines += ["Instructions if you pick Work on it:", *(f"| {line}" for line in instructions.splitlines())]
     if len(items) > 1:
         lines += ["", f"{len(items)} finished notices:"]
         lines += [f"> {_line(i['title'], 90)} ({core.SECTIONS.get(i['section'], i['section'])}, {_own_profile(i)})" for i in items]
@@ -450,8 +455,26 @@ def _show(args: dict, scope: dict) -> dict:
     return {"ok": True, "warning": UNTRUSTED, "item": _view(hub, (items + changed)[0], limit=0)}
 
 
+def _refused() -> str:
+    """Why this turn may not use the tool, or "". Anyone in a messaging chat could be asking, and this plugin has no
+    list of owners, so every such chat is refused. A check that cannot run refuses too. The setting is read again here:
+    a session keeps the tools it started with."""
+    try:
+        from gateway.session_context import session_is_messaging_surface
+        if session_is_messaging_surface():
+            return "The Inbox cannot be reviewed from a messaging chat. Open Review all in Hermes Desktop."
+    except Exception as exc:
+        log.warning("inbox review: could not tell who is asking, refused: %s", exc)
+        return "Could not tell where this chat runs, so the Inbox stays closed. Open Review all in Hermes Desktop."
+    if not core.review_all_button():
+        return "Review all is off. The owner can turn it on in the Advanced Inbox plugin settings."
+    return ""
+
+
 def tool(args: Any, **_: Any) -> str:
     """The registered handler: always one JSON object, never an exception."""
+    if why := _refused():
+        return json.dumps({"ok": False, "message": why})
     run = {"list": _list, "show": _show, "ask": _ask}.get(args.get("operation") if isinstance(args, dict) else None)
     try:
         out = run(args, _scope(args)) if run else {"ok": False, "message": "Use operation list, show or ask."}
