@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -415,7 +416,8 @@ CHAT_PROMPT = (
     "It applies only the choice returned by that owner prompt. When the owner types a comment instead, it sends a "
     "skill proposal back for revision with that comment, but leaves a memory proposal pending. Report the outcome "
     "the tool returns and do not act on the comment yourself. "
-    "Never infer an answer, never decide for unanswered questions, and leave skipped or unanswered items pending."
+    "Never infer an answer, never decide for unanswered questions, and leave skipped or unanswered items pending. "
+    "When a question ends without an answer, stop there: do not ask it again and do not ask the next one."
 )
 
 TOOL_SCHEMA = {
@@ -521,12 +523,95 @@ def _memory_question(root: Path, group: consolidate.Group) -> str:
     return f"{_sr()._applies(root, group.members)}\n{title}\n\n{text}"
 
 
+def _desktop_attached(ctx: Any) -> bool:
+    """Whether a Desktop or web app window shows the calling session. During a slash command ``session_surface()`` is
+    ``local`` for a terminal and Desktop alike, so the attached clients decide."""
+    return ctx.session_surface() == "desktop" or any(
+        viewer.get("kind") in ("desktop", "webapp") for viewer in ctx.session_viewers())
+
+
+def start_chat(root: Path, session_key: str) -> str:
+    """``/skill-review`` in a Desktop chat: the Review all turn, in that chat. Desktop gives a slash command 30 seconds
+    in all, so a command that asks there fails while the owner is still reading; a question from an agent turn has no
+    such limit, and carries a recommendation. Returns the reply, or "" to ask from the command as before: with only a
+    terminal attached, with no daily review here, or when Hermes does not let the plugin start a turn."""
+    ctx = _sr()._ctx
+    try:
+        if not _desktop_attached(ctx):
+            return ""
+        listed = listing(root)
+        if not listed["ok"] or not listed["items"]:
+            return ""
+        if not ctx.inject_message(CHAT_PROMPT, session_key=session_key):
+            return ""
+    except Exception as exc:
+        _sr().log.warning("could not start the review in the chat: %s", exc)
+        return ""
+    n = len(listed["items"])
+    return (f"Reviewing {n} waiting decision{'' if n == 1 else 's'} in this chat, each with a recommendation. "
+            "/skill-review list shows every pending proposal.")
+
+
+def _answer_seconds() -> float:
+    """``answer_timeout_minutes`` in seconds; 0 (or less, or not a number) = Hermes' own limit only."""
+    try:
+        return max(0.0, float(_sr()._setting("answer_timeout_minutes")) * 60)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _withdraw(callback: Any) -> None:
+    """End the open question of the turn *callback* (its clarify callback) belongs to, unanswered, the way Hermes'
+    own timeout does. Hermes has no per-question limit to pass, so this uses its private request registries; where
+    they differ, nothing is withdrawn and Hermes' own timeout applies."""
+    turn = getattr(callback, "__self__", None)
+    try:
+        owner = getattr(turn, "_approval_owner", None)
+        if owner:
+            from gateway.session_server_requests import withdraw
+            authority, session_id = owner[0], owner[1]
+            live = authority.sessions.get(session_id)
+            if live is not None and withdraw(live.event_stream, session_id, "clarify"):
+                return
+        key = getattr(getattr(turn, "_ctx", None), "session_key", None)
+        if key:
+            try:
+                from approval.clarify_gateway import clear_session
+            except ImportError:
+                from tools.clarify_gateway import clear_session
+            clear_session(key)
+    except Exception as exc:
+        _sr().log.warning("could not end an unanswered question: %s", exc)
+
+
+def _ask_limited(callback: Callable[[list], dict], questions: list, expired: threading.Event) -> dict:
+    """``callback(questions)``, ended after ``answer_timeout_minutes``. *expired* is set when that happened."""
+    seconds = _answer_seconds()
+    if not seconds:
+        return callback(questions) or {}
+
+    def end() -> None:
+        expired.set()
+        _withdraw(callback)
+    timer = threading.Timer(seconds, end)
+    timer.daemon = True
+    timer.start()
+    try:
+        reply = callback(questions) or {}
+    finally:
+        timer.cancel()
+    if (reply.get("answers") or {}).get("q0"):  # answered as the time ran out: the answer counts
+        expired.clear()
+    return reply
+
+
 def review_tool(args: dict, **kwargs: Any) -> str:
     """Bridge the agent's form asker into the plugin choice context. ``ask_choice`` drops text that is not one of
     the choices, so what the owner typed is taken from the form's own reply, and only when he submitted it."""
     if not _sr()._owner_turn():
         return json.dumps({"ok": False, "message": _sr().NOT_OWNER})
     typed: list[str] = []
+    expired = threading.Event()
     if isinstance(args, dict) and args.get("operation") == "decide":
         from hermes_cli.plugin_choices import asker_bound, bind_asker, clarify_asker
         if not asker_bound():
@@ -539,7 +624,7 @@ def review_tool(args: dict, **kwargs: Any) -> str:
                 return json.dumps({"ok": False, "message": "Cannot ask here; open the review where owner input is available."})
 
             def form(questions: list) -> dict:
-                reply = callback(questions) or {}
+                reply = _ask_limited(callback, questions, expired)
                 if reply.get("outcome", "submitted") != "submitted":  # cancelled, timed out or never shown
                     return {"answers": {}}
                 answer = (reply.get("answers") or {}).get("q0")
@@ -547,6 +632,11 @@ def review_tool(args: dict, **kwargs: Any) -> str:
                 return reply
             with bind_asker(clarify_asker(form)):
                 result = _review_tool(args, typed)
+            if expired.is_set():
+                out = json.loads(result)
+                out["message"] += (f" The question closed after {_answer_seconds() / 60:g} minutes without an answer "
+                                   "(setting answer_timeout_minutes). Stop the review here.")
+                result = json.dumps(out, ensure_ascii=False, sort_keys=True)
         else:
             result = _review_tool(args, typed)
         try:
