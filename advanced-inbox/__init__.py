@@ -101,23 +101,25 @@ def _cli(args: Any) -> None:
 
 
 def _review_command(ctx: Any) -> Any:
-    """The handler of ``/advanced-inbox-review``: Review all for every waiting item, in the chat it is typed in. It only
-    sends the prompt the page's button would open; the agent then works with ``inbox_review``, which asks before each
-    change. The handler itself never asks: a command that waits for an answer blocks the Desktop connection."""
+    """The handler of ``/advanced-inbox-review``: Review all for every waiting item, in the chat it is typed in. It sends
+    the prompt the page's button would open; the agent then works with ``inbox_review``, which asks before each change.
+    The reply lists the items itself: the prompt asks the agent for a summary first, but an agent can skip it. The
+    handler never asks: a command that waits for an answer blocks the Desktop connection."""
     def run(raw_args: str = "", session_key: str = "", **_: Any) -> str:
         if why := review._refused():
             return why
         from .hub import Hub
-        res = Hub().review_all()
+        res = Hub().review_all(with_items=True)
         if not res.get("ok"):
             return res.get("message") or "The review could not be opened."
         if res["profile"] != core.active_profile():
             return f"Review all is set to open in {res['profile']}. Send /{review.COMMAND} in a chat of that profile."
+        listing = review.overview(res["items"])  # the items the review was opened with, not a second read
         if not ctx.inject_message(res["prompt"], session_key=session_key or None):
             return ("Hermes did not let the plugin start the review in this chat. Set "
                     f"plugins.entries.{core.PLUGIN}.allow_gateway_injection to true in this profile's config.yaml, or "
                     "use Review all on the Advanced Inbox page.")
-        return f"Reviewing {res['count']} waiting item{'' if res['count'] == 1 else 's'}."
+        return f"Reviewing {res['count']} waiting item{'' if res['count'] == 1 else 's'}.\n{listing}".rstrip()
     return run
 
 

@@ -589,11 +589,12 @@ class Hub:
             return {"ok": False, "message": f"{plugin} did not give a usable prompt to open."}
         return {"ok": True, "profile": profile, "prompt": prompt}
 
-    def review_all(self, section: Optional[str] = None, filter: str = "any") -> dict:
+    def review_all(self, section: Optional[str] = None, filter: str = "any", with_items: bool = False) -> dict:
         """What the page's Review all opens for the section and filter it shows: ``{ok, profile, prompt, title, count}``.
         Skills & memory is Advanced Skill Review's own review, in its own profile, exactly as the button on its
         notice opens it. Everything else is this plugin's prompt for the ``inbox_review`` tool, with the id of the scope
-        recorded here, which that tool enforces. No item changes."""
+        recorded here, which that tool enforces. No item changes. ``with_items`` adds ``items``, the very items counted,
+        for a caller that names them: a second read could already differ."""
         if not core.review_all_button():
             return {"ok": False, "message": "Review all is off. Turn it on in the Advanced Inbox plugin settings."}
         if (section is not None and section not in core.SECTIONS) or filter not in review.FILTERS:
@@ -615,7 +616,9 @@ class Hub:
             with core.Store(self.store_path) as st:
                 rid = st.open_review(section, filter, revealed)
             res = {"ok": True, "profile": profile, "prompt": review.build_prompt(len(shown), section, filter, revealed, rid)}
-        return {**res, "title": "Inbox: Review all", "count": len(shown)} if res["ok"] else res
+        if not res["ok"]:
+            return res
+        return {**res, "title": "Inbox: Review all", "count": len(shown), **({"items": shown} if with_items else {})}
 
     # ------------------------------------------------------------------ Work on it
 
