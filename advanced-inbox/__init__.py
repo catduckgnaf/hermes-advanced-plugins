@@ -109,13 +109,12 @@ def _review_command(ctx: Any) -> Any:
         if why := review._refused():
             return why
         from .hub import Hub
-        hub = Hub()
-        res = hub.review_all()
+        res = Hub().review_all(with_items=True)
         if not res.get("ok"):
             return res.get("message") or "The review could not be opened."
         if res["profile"] != core.active_profile():
             return f"Review all is set to open in {res['profile']}. Send /{review.COMMAND} in a chat of that profile."
-        listing = review.overview(hub.items()["items"])  # before the turn starts, so it shows what the review opened with
+        listing = review.overview(res["items"])  # the items the review was opened with, not a second read
         if not ctx.inject_message(res["prompt"], session_key=session_key or None):
             return ("Hermes did not let the plugin start the review in this chat. Set "
                     f"plugins.entries.{core.PLUGIN}.allow_gateway_injection to true in this profile's config.yaml, or "

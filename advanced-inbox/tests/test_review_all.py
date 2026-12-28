@@ -291,6 +291,20 @@ def test_the_command_lists_the_items_itself_with_errors_first(env):
         "- Note (Custom · Notice · default)"]
 
 
+def test_the_command_lists_what_the_review_opened_with(env, monkeypatch):
+    """The Inbox can change right after the review reads it: the reply must still match its own count."""
+    post()
+    real = hub_mod.Hub.items
+
+    def items(self, *a, **kw):
+        out = real(self, *a, **kw)
+        post("alerts:late", section="alerts", level="warning", title="Posted meanwhile")
+        return out
+    monkeypatch.setattr(hub_mod.Hub, "items", items)
+    assert send(Chat()).splitlines() == ["Reviewing 1 waiting item.", "- Feed Watch failed (Cron · Error · garden)"]
+    assert "items" not in hub_mod.Hub().review_all()  # the page gets the prompt and count only
+
+
 def test_the_command_caps_its_list(env):
     for n in range(review.MAX_OVERVIEW + 2):
         post(f"cron:{n}")
