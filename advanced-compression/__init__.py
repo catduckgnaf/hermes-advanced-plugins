@@ -114,7 +114,7 @@ def _fallback(reason):
             home = str(get_hermes_home())
         except Exception:
             home = os.path.expanduser(os.environ.get("HERMES_HOME", "~/.hermes"))
-        notices.post(home, os.environ.get("HERMES_PROFILE") or "default", "incompatible-core", message)
+        notices.post(home, notices.profile_of(home), "incompatible-core", message)
     except Exception as exc:
         log.debug("advanced-compression: could not post compatibility notice: %s", exc)
 
