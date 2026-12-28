@@ -232,7 +232,8 @@ class AdvancedCompressor(_core.ContextCompressor):
             return {"choices": [{"finish_reason": finish, "message": {"content": getattr(result, "text", "") or ""}}]}
 
         t0 = time.monotonic()
-        home, profile = _hermes_home(), os.environ.get("HERMES_PROFILE") or "default"
+        home = _hermes_home()
+        profile = notices.profile_of(home)
         try:
             out = pipeline.summarize(messages, call_local=call_local, call_core=call_core, settings=settings,
                                      call_embed=evidence.embedder(settings), call_rerank=evidence.reranker(settings))
