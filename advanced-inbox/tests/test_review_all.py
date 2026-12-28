@@ -157,6 +157,14 @@ def test_the_prompt_names_the_filter_and_count_and_never_quotes_a_notice(env):
     assert hub_mod.Hub().review_all()["count"] == 2
 
 
+def test_the_prompt_asks_for_the_summary_in_the_chat_before_the_first_question(env):
+    """The form shows one item, so an agent that goes straight to it never shows the owner the list."""
+    post()
+    prompt = hub_mod.Hub().review_all()["prompt"]
+    summary = prompt.index('Before the first "ask" call, write me a short summary of the items as a message in this chat')
+    assert summary < prompt.index("one question at a time")
+
+
 @pytest.mark.parametrize("section,name", [("evil", "any"), ("cron", "evil"), ("all", "any")])
 def test_an_unknown_filter_opens_nothing(env, section, name):
     post()

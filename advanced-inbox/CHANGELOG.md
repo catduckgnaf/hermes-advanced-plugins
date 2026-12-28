@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.7
+
+- Review all and `/advanced-inbox-review` tell the agent to write its summary of the waiting items in the chat before the first question. In a live review of two items it went straight to the question form, which shows only the item it asks about.
+
 ## 0.4.6
 
 - New slash command `/advanced-inbox-review`: Review all for every waiting item, in the chat you send it in. It sends the prompt the page's button opens, so the agent works with `inbox_review` and asks before each change. It needs **Show Review all** on and `plugins.entries.advanced-inbox.allow_gateway_injection: true` in that profile's `config.yaml`, and says so when either is missing. It refuses messaging chats, as the tool does.
