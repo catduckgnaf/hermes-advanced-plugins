@@ -16,11 +16,11 @@ can post one Inbox notice per profile and kind. ``select`` itself is pure: the e
 """
 from __future__ import annotations
 
-import json
 import math
 from typing import Any, Callable, Optional, Sequence
 
 from . import rules
+from .net import post_json
 from .request import CompactionRequest, text_of
 
 Embed = Callable[[list[str]], list[list[float]]]
@@ -56,13 +56,6 @@ def top_k(settings: dict[str, Any]) -> tuple[int, int]:
     return emb_k, emb_k
 
 
-def _post_json(url: str, body: dict[str, Any], timeout: float) -> Any:
-    import urllib.request
-    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.load(resp)
-
-
 def embedder(settings: dict[str, Any]) -> Optional[Embed]:
     """The configured embeddings endpoint (keyless, e.g. llama.cpp ``--embedding``), or None when off or unset."""
     url = str(settings.get("owner_embedding_url") or "").rstrip("/")
@@ -72,7 +65,7 @@ def embedder(settings: dict[str, Any]) -> Optional[Embed]:
     timeout = _num(settings.get("embedding_timeout"), 30)
 
     def call(texts: list[str]) -> list[list[float]]:
-        rows = _post_json(f"{url}/embeddings", {"model": model, "input": texts}, timeout)["data"]
+        rows = post_json(f"{url}/embeddings", {"model": model, "input": texts}, timeout)["data"]
         return [r["embedding"] for r in sorted(rows, key=lambda r: r.get("index", 0))]
     return call
 
@@ -86,7 +79,7 @@ def reranker(settings: dict[str, Any]) -> Optional[Rerank]:
     timeout = _num(settings.get("rerank_timeout"), 30)
 
     def call(query: str, docs: list[str]) -> list[float]:
-        rows = _post_json(f"{url}/rerank", {"model": model, "query": query, "documents": docs}, timeout)["results"]
+        rows = post_json(f"{url}/rerank", {"model": model, "query": query, "documents": docs}, timeout)["results"]
         scores = [0.0] * len(docs)
         for r in rows:
             scores[int(r["index"])] = float(r.get("relevance_score", r.get("score", 0.0)))

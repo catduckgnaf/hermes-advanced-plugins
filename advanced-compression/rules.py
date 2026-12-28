@@ -97,15 +97,28 @@ def _target(args: dict[str, Any]) -> str:
     return _one_line(json.dumps(args, ensure_ascii=False), 160) if args else ""
 
 
-_UNTRUSTED_RE = re.compile(r"^\s*<untrusted_tool_result[^>]*>\n.*?\n\n(.*?)\n?</untrusted_tool_result>\s*$", re.S)
+_ENVELOPE_OPEN, _ENVELOPE_CLOSE = "<untrusted_tool_result", "</untrusted_tool_result>"
 
 
 def unwrap(result: str | None) -> str | None:
-    """The tool's own output inside Hermes' ``<untrusted_tool_result>`` envelope (MCP and web tools)."""
+    """The tool's own output inside Hermes' ``<untrusted_tool_result>`` envelope (MCP and web tools).
+
+    The envelope is the opening tag, a newline, a notice, a blank line, the output and the closing tag at the very
+    end; anything else is returned as it is. Plain finds: a regex took quadratic time on an unclosed envelope."""
     if result is None:
         return None
-    m = _UNTRUSTED_RE.match(result)
-    return m.group(1) if m else result
+    end = len(result.rstrip())
+    start = len(result) - len(result.lstrip())
+    if not (result.startswith(_ENVELOPE_OPEN, start) and result.endswith(_ENVELOPE_CLOSE, start, end)):
+        return result
+    close = end - len(_ENVELOPE_CLOSE)
+    tag_end = result.find(">", start + len(_ENVELOPE_OPEN))
+    if not result.startswith("\n", tag_end + 1):
+        return result
+    blank = result.find("\n\n", tag_end + 2, close)
+    if blank < 0:
+        return result
+    return result[blank + 2:close].removesuffix("\n")
 
 
 _BACKGROUND_RE = re.compile(r"yielded_to_background|running in (?:the )?background|\bproc_[0-9a-f]{6,}\b|"

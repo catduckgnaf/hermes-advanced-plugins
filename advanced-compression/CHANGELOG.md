@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.7
+
+- Embedding and rerank requests refuse a redirect to another origin and a response over 20 MiB. As with any other failure there, the summary is written without KEY RECORDS, or in the embedder's order, and one notice says why.
+- `tools/eval_corpus.py` and `tools/pair_judge.py` have the same limits, so a redirect can no longer carry the API key to another host.
+- A tool result with an unclosed `<untrusted_tool_result>` block and thousands of blank lines no longer slows the rules summary.
+- Notices name the profile whose home is in use. They took the name from `HERMES_PROFILE`, which is one value for a whole gateway even when it serves several profiles.
+- README: lists the private parts of Hermes' compressor that the engine reads or calls.
+
 ## 0.1.6
 
 - When a summary call stalls, Hermes retries once with its fallback route pinned. That retry now goes straight to the pinned route; it used to ask the local model again first, the backend that had just stalled.

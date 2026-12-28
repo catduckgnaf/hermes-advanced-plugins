@@ -33,6 +33,13 @@ LEVELS = {"fell-through": "info", "rejected": "warning", "rules-fallback": "warn
 _ADDON_KINDS = (("embedding_error", "embedding-failed"), ("rerank_error", "rerank-failed"))
 
 
+def profile_of(home: str) -> str:
+    """The profile a resolved Hermes home belongs to. Not ``HERMES_PROFILE``: that is one value for the whole
+    process, while a gateway serving several profiles resolves the home per call."""
+    path = Path(home)
+    return path.name if path.parent.name == "profiles" else "default"
+
+
 def addon_kinds(attempts: list[dict[str, Any]]) -> list[str]:
     """Notice kinds for optional add-ons that failed open during this compaction."""
     return [kind for key, kind in _ADDON_KINDS if any(a.get(key) for a in attempts)]
