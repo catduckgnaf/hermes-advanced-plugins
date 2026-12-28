@@ -201,7 +201,7 @@ def _tool(args: Any, **_: Any) -> str:
         profiles = args.get("profiles") or [_S["profile"]]
         profiles = ([profiles] if isinstance(profiles, str) else list(profiles))[:core.MAX_PROFILES]
         how = ask({"op": "ask", "key": key, "title": question[:120], "text": question, "why": args.get("why"),
-                   "options": args.get("options") or [], "recommended": args.get("recommended"),
+                   "options": args.get("options"), "recommended": args.get("recommended"),
                    "profile": _S["profile"], "profiles": profiles,
                    "source": source, "task": task,
                    "board": os.environ.get("HERMES_KANBAN_BOARD")})
@@ -871,7 +871,7 @@ def _cli(args: Any) -> None:
     if cmd in ("ask", "clear"):
         ev = {"op": cmd, "key": args.key}
         if cmd == "ask":
-            ev.update(title=args.title, text=args.text, why=args.why, need=args.need, options=args.option,
+            ev.update(title=args.title, text=args.text, why=args.why, need=args.need, options=args.option or None,
                       recommended=args.recommended, profile=os.environ.get("HERMES_PROFILE") or _S["profile"],
                       profiles=args.profiles or [os.environ.get("HERMES_PROFILE") or _S["profile"]],
                       source="script", channel="inbox" if args.inbox_only else None)

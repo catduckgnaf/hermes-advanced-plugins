@@ -3,7 +3,7 @@
 ## 1.2.4
 
 - **`clarify_later` updates only its own questions.** Any key was accepted, so an agent could rewrite an open question another plugin or script had asked while that question's buttons stayed. Keys starting with `skill-review:` or `memory-review:` are refused, and so is the key of a question from another source or profile, resolved ones included. Repeats of its own question, `hermes clarify ask` and `clarify_spool.py` work as before.
-- **A button cannot pick a different option.** When a repeat changes the options of an open question, buttons on the earlier message stop working until the message is edited.
+- **A button cannot pick a different option.** When a repeat changes or removes the options of an open question, buttons on the earlier message stop working until the message is edited. An empty `options` list now removes the options; it was ignored. A repeat that does not mention options keeps them and their buttons, as before.
 - **An inbox-only question never goes to Telegram.** When the spool was not writable it was sent with `hermes send`. It is now reported as not recorded.
 - A question names at most 50 profiles. The message lists the first ones and counts the rest.
 - `hermes` child processes get a named list of environment variables instead of the gateway's whole environment. The owner's `checks` commands still get all of it, see the README.

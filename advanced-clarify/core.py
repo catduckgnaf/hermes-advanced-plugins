@@ -99,7 +99,7 @@ def clean_event(ev: dict) -> dict:
         label = str(opt.get("label") or "").strip()[:40]
         if label:
             options.append({"label": label, "description": str(opt.get("description") or "").strip()[:200]})
-    out["options"] = options
+    out["options"] = None if ev.get("options") is None else options  # None: not mentioned; []: there are none
     out["section"] = section_for(key, ev.get("section"))
     # "inbox": answered in the Advanced Inbox only, never sent to Telegram (for plugins with their own digest)
     out["channel"] = "inbox" if ev.get("channel") == "inbox" else None
@@ -356,7 +356,7 @@ class Store:
                 return "cleared"
             fields = {k: ev[k] for k in ("title", "text", "why", "need", "recommended", "profile", "profiles", "source",
                                          "task", "board", "section", "channel")}
-            fields["options"] = json.dumps(ev["options"])
+            fields["options"] = json.dumps(ev["options"] or [])
             if not row:
                 cols = ", ".join(fields)
                 self.db.execute(f"INSERT INTO q(key, {cols}, first_seen, last_seen, nonce) "
@@ -364,7 +364,8 @@ class Store:
                                 (key, *fields.values(), now, now, secrets.token_hex(5)))
                 return "new"
             sets = ", ".join(f"{k}=COALESCE(?, {k})" for k in fields)
-            vals = [None if (k == "options" and v == "[]") else v for k, v in fields.items()]
+            # A repeat that does not mention options keeps the stored ones; an empty list removes them.
+            vals = [None if (k == "options" and ev["options"] is None) else v for k, v in fields.items()]
             if row["state"] == "resolved":  # it came back: new question, new message
                 self.db.execute(f"UPDATE q SET {sets}, state='open', count=count+1, last_seen=?, answer=NULL, "
                                 "answered_at=NULL, note=NULL, msg=NULL, nonce=?, dirty=1, kanban=NULL, "
@@ -372,7 +373,7 @@ class Store:
                                 (*vals, now, secrets.token_hex(5), key))
                 return "reopened"
             # Buttons carry an option's position, so buttons made for other options must go stale.
-            changed = ev["options"] and ev["options"] != json.loads(row["options"] or "[]")
+            changed = ev["options"] is not None and ev["options"] != json.loads(row["options"] or "[]")
             nonce = secrets.token_hex(5) if changed and row["state"] == "open" else row["nonce"]
             self.db.execute(f"UPDATE q SET {sets}, count=count+1, last_seen=?, nonce=?, dirty=1 WHERE key=?",
                             (*vals, now, nonce, key))

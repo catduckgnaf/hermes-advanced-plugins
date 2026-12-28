@@ -122,7 +122,7 @@ def main(argv: Optional[list] = None) -> int:
         return code
     ev = {"op": args.clarify_cmd, "key": args.key}
     if args.clarify_cmd == "ask":
-        ev.update(title=args.title, text=args.text, why=args.why, need=args.need, options=args.option,
+        ev.update(title=args.title, text=args.text, why=args.why, need=args.need, options=args.option or None,
                   recommended=args.recommended, profile=os.environ.get("HERMES_PROFILE") or "default",
                   profiles=args.profiles,
                   source="script", channel="inbox" if args.inbox_only else None)

@@ -108,7 +108,7 @@ def test_a_button_made_for_other_options_goes_stale(env):
             st.apply_event({"op": "ask", "key": "k", "text": "?", "options": list(options)})
             return st.get("k")["nonce"]
         old = ask("Keep", "Delete")
-        assert ask("Keep", "Delete") == old and ask() == old  # a repeat keeps its buttons
+        assert ask("Keep", "Delete") == old  # a repeat keeps its buttons
         new = ask("Delete", "Keep")
         assert new != old
         assert acl.handle_tap(f"acl:{old}:o0", 111) == "Already handled or expired."
@@ -117,6 +117,30 @@ def test_a_button_made_for_other_options_goes_stale(env):
         assert ask("Other") is None  # an answered question gets no live buttons back
     finally:
         st.close()
+
+
+def test_a_repeat_that_removes_all_options_makes_their_buttons_stale(env):
+    assert tool("disk:pick", options=[{"label": "Keep"}, {"label": "Delete"}])["ok"]
+    ingest(env)
+    old = row("disk:pick")["nonce"]
+    assert tool("disk:pick", options=[])["ok"]
+    ingest(env)
+    now = row("disk:pick")
+    assert now["nonce"] != old and json.loads(now["options"]) == []
+    assert acl.handle_tap(f"acl:{old}:o1", 111) == "Already handled or expired."
+    assert row("disk:pick")["state"] == "open"
+
+
+def test_a_repeat_that_does_not_mention_options_keeps_them_and_their_buttons(env, fast):
+    assert tool("disk:pick", options=[{"label": "Keep"}, {"label": "Delete"}])["ok"]
+    assert fast.main(["ask", "--key", "script:q", "--option", "Yes", "text"]) == 0
+    ingest(env)
+    before = {key: row(key) for key in ("disk:pick", "script:q")}
+    assert tool("disk:pick")["ok"] and fast.main(["ask", "--key", "script:q", "text"]) == 0
+    ingest(env)
+    for key, was in before.items():
+        assert (row(key)["count"], row(key)["nonce"], row(key)["options"]) == (2, was["nonce"], was["options"])
+    assert acl.handle_tap(f"acl:{before['disk:pick']['nonce']}:o1", 111) == "Answered: Delete"
 
 
 # ------------------------------------------------------------------ 3. inbox-only stays off Telegram
