@@ -4,8 +4,11 @@ from __future__ import annotations
 import argparse
 import json
 import time
+from types import SimpleNamespace
 
 import pytest
+
+LOCAL = SimpleNamespace(platform=SimpleNamespace(value="local"), user_id=None)
 
 
 def write_jobs(home, *jobs):
@@ -244,6 +247,73 @@ def test_cron_review_from_a_chat_needs_owner_ids(plugin, failing):
         assert plugin.review(args, source=stranger).startswith("Only the owner")
     assert not plugin.ctx.questions and not plugin.runner.named("cron", "incidents", "ack")
     assert "Acknowledged" in plugin.review("", source=owner)
+
+
+def on_surface(ctx, *kinds, surface="local"):
+    """What Hermes tells a plugin command: every local client is ``local``, its viewers carry the kind."""
+    ctx.session_surface = lambda: surface
+    ctx.session_viewers = lambda: [{"name": None, "kind": kind} for kind in kinds]
+
+
+@pytest.mark.parametrize("kinds", [("desktop",), ("webapp",), ("desktop", "desktop")])
+def test_cron_review_in_desktop_lists_commands_and_asks_nothing(plugin, failing, kinds):
+    root, prof, inc = failing
+    plugin.ctx.answers = ["ack"]
+    on_surface(plugin.ctx, *kinds)
+    out = plugin.review("", source=LOCAL)
+    assert not plugin.ctx.questions and not plugin.runner.calls
+    assert out.startswith("1 open cron incident. ") and "Advanced Inbox page" in out and "Weekly report" in out
+    assert out.index(f"Recommended: /cron-review fix shop:{inc}\n") < out.index(f"Or: /cron-review ack shop:{inc}")
+    plugin.ctx.plugins.discard("advanced-inbox")
+    assert "Advanced Inbox" not in plugin.review("", source=LOCAL)
+
+
+@pytest.mark.parametrize("kinds", [(), (None,), ("tui",), ("desktop", None)])
+def test_cron_review_in_a_terminal_still_asks(plugin, failing, kinds):
+    plugin.ctx.answers = ["ack"]
+    on_surface(plugin.ctx, *kinds)
+    assert "Acknowledged" in plugin.review("", source=LOCAL) and len(plugin.ctx.questions) == 1
+
+
+def test_cron_review_in_a_messaging_chat_still_asks(plugin, failing):
+    plugin.ctx.settings["owner_ids"], plugin.ctx.answers = ["111"], ["ack"]
+    on_surface(plugin.ctx, "desktop", surface="telegram")  # a Desktop window may watch the chat
+    telegram = SimpleNamespace(platform=SimpleNamespace(value="telegram"), user_id="111")
+    assert "Acknowledged" in plugin.review("", source=telegram) and len(plugin.ctx.questions) == 1
+
+
+def test_cron_review_acts_on_one_incident_without_asking(plugin, failing):
+    root, prof, inc = failing
+    stranger = SimpleNamespace(platform=SimpleNamespace(value="telegram"), user_id="222")
+    assert plugin.review(f"ack shop:{inc}", source=stranger).startswith("Only the owner")
+    for wrong in ("ack", f"ack {inc}", "ack shop:nope"):
+        assert plugin.review(wrong, source=LOCAL).startswith("Usage: /cron-review ack")
+    assert not plugin.runner.calls
+    assert "Acknowledged" in plugin.review(f"ack shop:{inc}", source=LOCAL)
+    assert plugin.runner.named("cron", "incidents", "ack")
+    assert "Rerun queued" in plugin.review(f"rerun shop:{inc}", source=LOCAL)
+    assert "Fix card" in plugin.review(f"fix shop:{inc}", source=LOCAL)
+    assert not plugin.ctx.questions
+
+
+@pytest.mark.parametrize("kind, asks_there", [("desktop", False), (None, True)])
+def test_hermes_own_session_context_tells_desktop_from_a_terminal(plugin, failing, monkeypatch, kind, asks_there):
+    """Core's real lookups, in the context it binds for a local session's plugin command."""
+    from gateway.session_context import clear_session_vars, set_session_vars
+    from hermes_cli import plugin_session
+    connection = SimpleNamespace(client_identity={"name": "x", "kind": kind} if kind else None)
+    live = SimpleNamespace(route="route-1", subscribers={"a": SimpleNamespace(transport_id="t1")})
+    authority = SimpleNamespace(sessions={"s1": live}, events={"t1": connection}, profile_id="p")
+    monkeypatch.setattr(plugin_session, "_turn_authority", lambda: authority)
+    plugin.ctx.session_surface, plugin.ctx.session_viewers = plugin_session.session_surface, plugin_session.session_viewers
+    tokens = set_session_vars(platform="local", chat_id="s1", session_key="route-1", session_id="s1")
+    try:
+        assert plugin_session.session_surface() == "local"
+        assert [v["kind"] for v in plugin_session.session_viewers()] == [kind]
+        plugin.review("", source=LOCAL)
+    finally:
+        clear_session_vars(tokens)
+    assert bool(plugin.ctx.questions) is asks_there
 
 
 # --------------------------------------------------------------------------- Bot Chat delivery

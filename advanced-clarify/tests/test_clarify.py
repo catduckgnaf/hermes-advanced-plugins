@@ -430,6 +430,41 @@ def test_review_walks_open_items_recommended_first(env):
     assert "cannot ask" in acl.review("")
 
 
+def _review_ctx(asked, *kinds, surface="local"):
+    """What Hermes tells a plugin command: every local client is ``local``, its viewers carry the kind."""
+    return SimpleNamespace(get_config=lambda key, default=None: ["111"] if key == "owner_ids" else default,
+                           session_surface=lambda: surface,
+                           session_viewers=lambda: [{"name": None, "kind": kind} for kind in kinds],
+                           ask_choice=lambda q, c: asked.append(c) or "o1")
+
+
+LOCAL = SimpleNamespace(platform=SimpleNamespace(value="local"), user_id=None)
+
+
+@pytest.mark.parametrize("inbox, where", [(object(), "on the Advanced Inbox page"), (None, "with the Telegram buttons")])
+def test_review_in_desktop_lists_and_asks_nothing(env, monkeypatch, inbox, where):
+    st, asked = acl.store(), []
+    ask(st, key="a", text="Disk full?", options=["Leave", "Fix"], recommended="Fix")
+    ask(st, key="b", text="Which one?")
+    acl._S["ctx"] = _review_ctx(asked, "desktop")
+    monkeypatch.setattr(acl, "_inbox_core", lambda: inbox)
+    out = acl.review("", source=LOCAL)
+    assert out.startswith(f"2 open questions. Answer {where}, or send /clarify-review revise KEY")
+    assert "Disk full?" in out and "Options: Fix (recommended), Leave" in out and "Key: b" in out
+    assert not asked and {st.get(k)["state"] for k in "ab"} == {"open"}
+    assert acl.review("revise a use the spare disk", source=LOCAL).startswith("Revision saved")
+
+
+@pytest.mark.parametrize("kinds, surface, source", [
+    ((), "local", LOCAL), ((None,), "local", LOCAL), (("tui",), "local", LOCAL), (("desktop", None), "local", LOCAL),
+    (("desktop",), "telegram", SimpleNamespace(platform=SimpleNamespace(value="telegram"), user_id="111"))])
+def test_review_in_terminals_and_chats_still_asks(env, kinds, surface, source):
+    st, asked = acl.store(), []
+    ask(st, key="a", options=["Leave", "Fix"], recommended="Fix")
+    acl._S["ctx"] = _review_ctx(asked, *kinds, surface=surface)
+    assert acl.review("", source=source).startswith("Reviewed: 1") and len(asked) == 1
+
+
 def test_review_from_a_chat_needs_owner_ids(env):
     st = acl.store()
     ask(st, key="a", options=["Leave", "Fix"], recommended="Fix")

@@ -780,6 +780,37 @@ def _is_local(source: Any) -> bool:
     return str(getattr(platform, "value", platform) or "").lower() == "local"
 
 
+def _on_desktop(source: Any) -> bool:
+    """Typed in Hermes Desktop (the app or its browser version), where a slash command gets 30 seconds in all: it must
+    not wait for an answer. During a command Hermes names every local client ``local``, so the clients attached to the
+    session tell them apart; terminals announce no such kind. With a terminal attached too, the command still asks."""
+    if not _is_local(source):
+        return False
+    try:
+        if _S["ctx"].session_surface() == "desktop":
+            return True
+        kinds = [viewer.get("kind") for viewer in _S["ctx"].session_viewers()]
+    except Exception:
+        return False
+    return bool(kinds) and all(kind in ("desktop", "webapp") for kind in kinds)
+
+
+def _desktop_listing(rows: list[dict], books: dict) -> str:
+    """Every open question with its options, and where to answer it."""
+    where = "on the Advanced Inbox page" if _inbox_core() else "with the Telegram buttons"
+    blocks = [f"{len(rows)} open question{'' if len(rows) == 1 else 's'}. Answer {where}, or send "
+              "/clarify-review revise KEY and what should change."]
+    for row in rows:
+        v = core.view(row, core.match_runbook(books, row["key"]))
+        lines = [core.render(dict(row, nonce=None), v)[0]]
+        if v["options"]:
+            opts = sorted(v["options"], key=lambda o: o["label"] != v["recommended"])
+            lines.append("Options: " + ", ".join(
+                o["label"] + (" (recommended)" if o["label"] == v["recommended"] else "") for o in opts))
+        blocks.append("\n".join(lines + [f"Key: {row['key']}"]))
+    return "\n\n".join(blocks)
+
+
 def review(raw_args: str = "", source: Any = None, **_: Any) -> str:
     """Walk open questions; ``/clarify-review revise KEY text`` stores a revision directly. From a
     messaging chat only ``owner_ids`` may run it, like the buttons; the local CLI, TUI and Desktop may."""
@@ -797,6 +828,8 @@ def review(raw_args: str = "", source: Any = None, **_: Any) -> str:
             return revise(st, row, text)
         if not st.rows(("open",)):
             return "Nothing waiting."
+        if _on_desktop(source):
+            return _desktop_listing(st.rows(("open",)), books)
         for row in st.rows(("open",)):
             v = core.view(row, core.match_runbook(books, row["key"]))
             opts = sorted(enumerate(v["options"]), key=lambda io: io[1]["label"] != v["recommended"])

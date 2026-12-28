@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.5
+
+- **`/clarify-review` no longer times out in Desktop.** Desktop ends a slash command after 30 seconds, for all its questions together, so the review failed while you were reading. In Desktop it now lists the open questions with their options and returns at once; answer them on the Advanced Inbox page, or with the Telegram buttons when Advanced Inbox is not installed. `/clarify-review revise KEY text` works there as before. Terminals and messaging chats still get one question each; so does a session that is open in Desktop and a terminal at the same time.
+
 ## 1.2.4
 
 - **`clarify_later` updates only its own questions.** Any key was accepted, so an agent could rewrite an open question another plugin or script had asked while that question's buttons stayed. Keys starting with `skill-review:` or `memory-review:` are refused, and so is the key of a question from another source or profile, resolved ones included. A key the tool generates now names the source, so the same words asked from a chat and from a cron run are two questions; one asked without a key before the upgrade is asked once more if it repeats. Repeats of its own question, `hermes clarify ask` and `clarify_spool.py` work as before.
