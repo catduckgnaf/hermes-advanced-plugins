@@ -56,6 +56,19 @@ def store(run, outcome="completed", **over):
 
 # ------------------------------------------------------------------ one run per notice and count
 
+def test_run_start_refuses_when_advanced_kanban_is_disabled_without_reading_the_notice(env, monkeypatch):
+    post()
+    before = row()
+    monkeypatch.setattr(hub_mod, "enabled_plugins", lambda: [])
+
+    result = hub().run_start(KEY, 1, "garden", "check the timeout")
+
+    assert result["ok"] is False
+    assert "Advanced Kanban" in result["message"]
+    assert row() == before
+    assert hub().items()["active_runs"] == []
+
+
 def test_a_second_start_answers_with_the_run_already_there(env):
     post()
     first = hub().run_start(KEY, 1, "garden", "check the timeout")
