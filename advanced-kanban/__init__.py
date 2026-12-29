@@ -1192,7 +1192,7 @@ def _clear_settled_inbox_notices(conn, board: Optional[str]) -> None:
         inbox = sqlite3.connect(str(db_path))
         inbox.row_factory = sqlite3.Row
         try:
-            notices = inbox.execute("SELECT key, board FROM notice WHERE cleared_at IS NULL AND section='kanban'").fetchall()
+            notices = inbox.execute("SELECT key, board, count, last_seen FROM notice WHERE cleared_at IS NULL AND section='kanban'").fetchall()
         finally:
             inbox.close()
     except Exception:

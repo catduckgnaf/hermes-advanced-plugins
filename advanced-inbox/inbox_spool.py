@@ -71,13 +71,6 @@ def parser() -> argparse.ArgumentParser:
     return p
 
 
-def _clear_exact(row: dict) -> bool:
-    """Clear only the active post whose key, repeat count, and last-seen time were observed."""
-    core = _core()
-    with core.Store() as st:
-        return st.settle(row["key"], row["count"], row["last_seen"], clear=True)
-
-
 def clear_observed(observed: list[list[str]]) -> int:
     """Clear only the exact notice versions supplied by the caller's earlier scan."""
     core = _core()
