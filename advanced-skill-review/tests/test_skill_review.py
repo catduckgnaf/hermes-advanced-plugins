@@ -173,6 +173,7 @@ def test_owner_revise_command_and_supersede_rejects_original(plugin, hermes, mon
     b, _ = stage(monkeypatch, prof, "demo-j2")
     assert "Replaced" in explain(plugin, b, supersedes=a)["next"]
     assert not (prof / "pending" / "skills" / f"{a}.json").exists()
+    assert pending(prof) == [b] and not (prof / "skills" / "demo-j2" / "SKILL.md").exists()
     c, _ = stage(monkeypatch, prof, "demo-k")  # supersedes without a requested revision is ignored
     assert "stays pending" in explain(plugin, c, supersedes=b)["next"]
     assert (prof / "pending" / "skills" / f"{b}.json").exists()
