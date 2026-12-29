@@ -138,7 +138,7 @@ def test_review_approve_and_reject_through_core(plugin, hermes, monkeypatch, sen
     plugin.scan(root)
     out, asked = run_review(plugin, monkeypatch, ["approve", "reject"])
     assert f"{a}: approved." in out and f"{b}: rejected." in out
-    assert asked[0][1] == ["Approve", "Reject", "Skip for now"]  # no recommendation, no model options
+    assert asked[0][1] == ["Approve", "Reject", "Revise and prepare a new proposal", "Skip for now"]  # no recommendation, no model options
     assert "recommend" not in asked[0][0].lower()
     assert any(p.parent.name == "demo-f" for p in (prof / "skills").rglob("SKILL.md"))
     assert not list((prof / "pending" / "skills").glob("*.json")) and not list((root / "pending" / "skills").glob("*.json"))
@@ -173,6 +173,8 @@ def test_owner_revise_command_and_supersede_rejects_original(plugin, hermes, mon
     b, _ = stage(monkeypatch, prof, "demo-j2")
     assert "Replaced" in explain(plugin, b, supersedes=a)["next"]
     assert not (prof / "pending" / "skills" / f"{a}.json").exists()
+    from test_consolidate import pending as pending_ids
+    assert pending_ids(prof) == [b] and not (prof / "skills" / "demo-j2" / "SKILL.md").exists()
     c, _ = stage(monkeypatch, prof, "demo-k")  # supersedes without a requested revision is ignored
     assert "stays pending" in explain(plugin, c, supersedes=b)["next"]
     assert (prof / "pending" / "skills" / f"{b}.json").exists()

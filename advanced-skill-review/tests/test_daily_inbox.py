@@ -257,7 +257,8 @@ def test_review_walks_skills_memory_then_failures_and_resolves(plugin, hermes, m
     tick(plugin, root, 9, 8)
     out, asked = run_review(plugin, monkeypatch, ["Approve", "Approve", "Retry"], "daily")
     assert [labels for _, labels in asked] == [
-        ["Approve", "Reject", "Send back to improve", "Skip for now"], ["Approve", "Reject", "Skip for now"],
+        ["Approve", "Reject", "Revise and prepare a new proposal", "Skip for now"],
+        ["Approve", "Reject", "Skip for now"],
         ["Retry", "Reject", "Skip for now"]]
     assert "tea-timer" in asked[0][0] and "Likes ferns." in asked[1][0] and "the folder is locked" in asked[2][0]
     assert not any("recommend" in q.lower() for q, _ in asked)
@@ -491,7 +492,7 @@ def test_conflicts_offer_use_n(plugin, hermes, monkeypatch, daily):
     tick(plugin, root, 9, 8)
     assert "conflict" in items(daily)[0][1]
     _, asked = run_review(plugin, monkeypatch, ["Use #2"], "daily")
-    assert asked[0][1] == ["Use #1", "Use #2", "Reject all", "Send back to improve", "Skip for now"]
+    assert asked[0][1] == ["Use #1", "Use #2", "Reject all", "Revise and prepare a new proposal", "Skip for now"]
     assert "Alpha step two." in skill.read_text() and pending(root) == []
 
 
@@ -585,7 +586,35 @@ def test_tool_form_asks_once_with_reason_and_recommendation_first(plugin, hermes
              "fingerprint": item["fingerprint"], "choice": "reject", "reason": "Conflicts with live skill"}))
     assert result["ok"] and len(asked) == 1
     assert "Conflicts with live skill" in asked[0]["question"]
-    assert asked[0]["choices"][0].startswith("Reject")
+    assert asked[0]["choices"][0] == "Reject (Recommended)"
+
+
+def test_grouped_tool_recommendation_marks_revision_first_without_changing_its_value(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    live_skill(root)
+    first = patch(monkeypatch, root, "Alpha step.", "Alpha step one.")
+    second = patch(monkeypatch, root, "Alpha step.", "Alpha step two.")
+    tick(plugin, root, 9, 8)
+    item = plugin.daily.listing(root)["items"][0]
+    seen = []
+
+    try:
+        from tools.mcp.elicitation import bound_form_asker
+    except ImportError:
+        from tools.mcp_elicitation_form import bound_form_asker
+
+    def asker(questions):
+        choices = questions[0]["choices"]
+        seen.extend(choices)
+        return {"answers": {"q0": choices[0]}}
+
+    with bound_form_asker(asker):
+        result = json.loads(plugin.daily.review_tool({"operation": "decide", "ids": item["ids"],
+            "fingerprint": item["fingerprint"], "choice": "revise_prepare", "reason": "Reconcile both"}))
+    assert result["ok"] and seen[0] == "Revise and prepare a new proposal (Recommended)"
+    assert seen.count("Revise and prepare a new proposal (Recommended)") == 1
+    assert pending(root) == sorted([first, second])
+    assert all(saved(root)["proposals"][f"default:{pid}"]["revision"] for pid in (first, second))
 
 
 def test_tool_without_form_asker_fails_closed(plugin, hermes, monkeypatch, daily):
@@ -746,11 +775,50 @@ def test_daily_agent_tool_lists_then_applies_only_the_exact_current_decision(plu
     assert daily["asks"] == []
 
 
-def test_send_back_opens_a_revision(plugin, hermes, monkeypatch, daily):
+def test_daily_revision_choice_prepares_one_proposal_without_applying(plugin, hermes, monkeypatch, daily):
+    root, author = hermes
+    pid = stage_skill(monkeypatch, author, "tea-timer")
+    tick(plugin, root, 9, 8)
+    revision_requests = []
+    monkeypatch.setattr(plugin.actions, "revision_card", lambda *args, **kwargs: revision_requests.append((args, kwargs)) or "t_manual_revision")
+    apply_calls = []
+    monkeypatch.setattr(plugin.actions, "apply_decision", lambda *a, **k: apply_calls.append(a))
+    out, asked = run_review(plugin, monkeypatch, ["Revise and prepare a new proposal"], "daily")
+    assert asked[0][1] == ["Approve", "Reject", "Revise and prepare a new proposal", "Skip for now"]
+    entry = saved(root)["proposals"][f"coding:{pid}"]
+    assert "sent back for revision" in out and entry["revision"]["members"] == [pid]
+    assert len(revision_requests) == 1 and entry["revision"]["card"] == "t_manual_revision"
+    assert revision_requests[0][0][1] == "coding"
+    assert not apply_calls and pending(author) == [pid]
+    closed(daily, "Skill review: 1 sent back", "1 sent back for revision")
+
+
+def test_grouped_daily_revision_choice_requests_one_revision_for_whole_group(plugin, hermes, monkeypatch, daily):
+    root, author = hermes
+    live_skill(author)
+    first = patch(monkeypatch, author, "Alpha step.", "Alpha step one.")
+    second = patch(monkeypatch, author, "Alpha step.", "Alpha step two.")
+    tick(plugin, root, 9, 8)
+    revision_requests = []
+    monkeypatch.setattr(plugin.actions, "revision_card", lambda *args, **kwargs: revision_requests.append((args, kwargs)) or "t_group_revision")
+    apply_calls = []
+    monkeypatch.setattr(plugin.actions, "apply_decision", lambda *a, **k: apply_calls.append(a))
+    out, asked = run_review(plugin, monkeypatch, ["Revise and prepare a new proposal"], "daily")
+    assert len(asked) == 1 and asked[0][1].count("Revise and prepare a new proposal") == 1
+    state = saved(root)["proposals"]
+    entries = [state[f"coding:{pid}"]["revision"] for pid in (first, second)]
+    assert len({entry["card"] for entry in entries}) == 1
+    assert len(revision_requests) == 1
+    assert all(set(entry["members"]) == {first, second} for entry in entries)
+    assert not apply_calls and pending(author) == sorted([first, second])
+    assert out.count("sent back for revision (t_") == 1
+
+
+def test_revise_choice_opens_a_revision(plugin, hermes, monkeypatch, daily):
     root, _ = hermes
     pid = stage_skill(monkeypatch, root, "tea-timer")
     tick(plugin, root, 9, 8)
-    out, _ = run_review(plugin, monkeypatch, ["Send back"], "daily")
+    out, _ = run_review(plugin, monkeypatch, ["Revise and prepare"], "daily")
     assert "sent back for revision" in out and saved(root)["proposals"][f"default:{pid}"]["revision"]["card"]
     closed(daily, "Skill review: 1 sent back", "1 sent back for revision")
     assert "Every decision" not in out
@@ -764,6 +832,7 @@ def test_review_all_starts_a_normal_agent_turn_with_a_plain_prompt(plugin, herme
     assert result == {"ok": True, "prompt": plugin.daily.CHAT_PROMPT, "profile": "default"}
     assert "asks the owner once" in result["prompt"]
     assert "leaves a memory proposal pending" in result["prompt"]
+    assert "revise_prepare for any skill proposal" in result["prompt"]
     assert "/skill-review daily" not in result["prompt"]
     assert "skill_review_daily" in result["prompt"]
 
