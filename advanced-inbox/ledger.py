@@ -4,7 +4,7 @@ A background run's end is taken from here, never from the page: the page may be 
 misread) or the report may not come from the page at all. The gateway keeps every admission in its profile's store,
 and Hermes exposes a read-only handle on that store (``open_persistence_reader``), which never creates, migrates or
 writes it. A profile whose store is not on this machine, or that cannot be read just now, gives no answer, and the
-run then stays open (the six-hour rule in ``runs.py`` closes it, and its Retry keeps its ids).
+run then stays open (the six-hour rule in ``runs.py`` closes it).
 """
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def read_admission(profile: str, admission_id: str) -> Optional[dict]:
 def outcome_state(outcome: str, cancel_requested: Any) -> tuple[str, str]:
     """How a run with this terminal ``outcome`` is shown. Cancelled only when a cancel is established: the gateway
     says so, or the run asked for one and it did not fail. The gateway also interrupts work for its own reasons (a
-    restart, a stop elsewhere), and that is a failure, with Retry."""
+    restart, a stop elsewhere), and that is a failure."""
     if outcome == "completed":
         return "completed", "The run ended. Check the result before clearing this notice."
     if outcome == "cancelled" or (cancel_requested and outcome and outcome != "failed"):

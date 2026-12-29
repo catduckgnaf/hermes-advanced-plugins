@@ -1,20 +1,23 @@
-"""Background runs of Work on it: one record per notice and repeat count.
+"""What Work on it started: the Kanban card of each notice and repeat count, and the background runs of 0.4.8 and older.
 
-The Desktop page starts the work detached through the gateway's session API and reports how it is going; this keeps
-the answer, so a reload or a restart picks the run up again instead of starting a second one. A record holds ids, a
-profile name, the owner's own instructions (a Retry repeats them), a state and a short reason: never the notice text,
-the prompt, an output or a credential. A damaged or missing file means "no run known", never an exception to the
-caller that renders a page.
+A card record is only a link (board, card id, profile and a hash of the owner's instructions); how the card is going is
+always read from the board (``cards.py``). It is written before the card is made, so a start whose answer was lost finds
+its card again instead of making a second one.
+
+Older versions started a hidden session through the Desktop page instead. No new run is recorded; the ones already there
+keep their status and result, can still be followed and cancelled, and are never started again. A run holds ids, a
+profile name, the owner's own instructions, a state and a short reason: never the notice text, the prompt, an output or a
+credential. A damaged or missing file means "nothing known", never an exception to the caller that renders a page.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 import sqlite3
 import time
-import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from . import core
 
@@ -22,11 +25,11 @@ ACTIVE = ("queued", "running")
 TERMINAL = ("completed", "failed", "cancelled")
 STATES = ACTIVE + TERMINAL
 UNSENT = 180             # a run the page never handed to the gateway (window closed mid-start) is closed after this
-UNCONFIRMED = 600        # a run claimed for sending that the gateway never confirmed is closed (Retry keeps its ids)
+UNCONFIRMED = 600        # a run claimed for sending that the gateway never confirmed is closed
 STALE = 6 * 3600         # an unfinished run nothing has reported on for this long is closed as failed
 QUIET = 60               # an admitted run no page has reported on for this long is looked up in Hermes' own store
 KEEP = core.KEEP_DAYS * core.DAY  # finished runs are kept as long as a read notice
-KEEP_ROWS = 500
+LOCK_WAIT = 15           # seconds one start waits for another on the same Inbox
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,159}\Z")
 # Anything that looks like a credential is removed from a reason before it is stored or shown.
 SECRET_RE = re.compile(r"(?i)(gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|sk-[A-Za-z0-9_-]{8,}|"
@@ -47,11 +50,25 @@ CREATE TABLE IF NOT EXISTS run(
   marked INTEGER NOT NULL DEFAULT 2,
   connection TEXT NOT NULL DEFAULT '',
   UNIQUE(notice, count, since, attempt));
+CREATE TABLE IF NOT EXISTS card(
+  notice TEXT NOT NULL, count INTEGER NOT NULL, since REAL NOT NULL, attempt INTEGER NOT NULL, key TEXT NOT NULL,
+  board TEXT NOT NULL, task TEXT NOT NULL DEFAULT '', profile TEXT NOT NULL, asked TEXT NOT NULL,
+  created_at REAL NOT NULL, PRIMARY KEY(notice, count, since, attempt));
 """
 
 
 def clean_detail(text: Any) -> str:
     return SECRET_RE.sub("[removed]", " ".join(str(text or "").split()))[:300]
+
+
+def digest(instructions: str) -> str:
+    """The owner's words as a link keeps them: enough to tell a repeat of a request from a new one."""
+    return hashlib.sha256(" ".join(instructions.split()).encode()).hexdigest()
+
+
+def card_key(notice: str, count: int, since: float, attempt: int) -> str:
+    """The card's idempotency key: the same for every request about one post of a notice, whoever sends it."""
+    return "advanced-inbox:" + hashlib.sha256(repr((notice, count, float(since), attempt)).encode()).hexdigest()[:40]
 
 
 def public(row: Optional[dict]) -> Optional[dict]:
@@ -97,87 +114,75 @@ class Runs:
                 db.execute("ROLLBACK")
                 raise
 
-    # ------------------------------------------------------------------ starting
-
-    def start(self, notice: str, count: int, since: float, profile: Optional[str] = None, instructions: str = "",
-              retry: bool = False, now: Optional[float] = None, handoff: bool = False,
-              connection: str = "") -> tuple[str, Optional[dict]]:
-        """Open a run for this notice and count, unless one exists. Answers ``("started", run)`` for a new run,
-        ``("active", run)`` while an earlier one is queued or running (a double click, a second window, a reload or a
-        restart lands here), ``("done", run)`` when one already finished for this count, ``("retry", run)`` when the
-        last one failed or was cancelled and ``retry`` was not asked for, and ``("error", None)`` when the file cannot
-        be used: nothing is started without a record. ``since`` is the notice's first_seen, so a notice that was
-        dropped and posted again later, counting from 1, is not taken for the old one.
-
-        A retry that names neither a profile nor instructions repeats the last attempt's. ``connection`` is the Desktop
-        connection whose gateway gets the run; it is kept with the run. ``handoff``: the caller cannot
-        reach the gateway's session API itself (the review tool), so an open Desktop window takes the run (``claim``).
-        ``("held", last)``, and no new run, when the gateway may still hold an earlier request and what is asked for now
-        differs from it in profile, instructions or connection."""
-        now = time.time() if now is None else now
-
-        def go(db: sqlite3.Connection) -> tuple[str, dict]:
-            self._expire(db, now)
-            last = db.execute("SELECT * FROM run WHERE notice=? AND count=? AND since=? ORDER BY attempt DESC LIMIT 1",
-                              (notice, count, since)).fetchone()
-            if last and last["state"] in ACTIVE:
-                return "active", dict(last)
-            if last and last["state"] == "completed":
-                return "done", dict(last)
-            if last and not retry:
-                return "retry", dict(last)
-            # The one rule that keeps a retry from doing the work twice: the last request may be in the gateway (this
-            # attempt, or an earlier one under the same ids, was claimed for sending) and the gateway itself never said
-            # how it ended. A retry then repeats that request exactly (same ids, profile, instructions and connection,
-            # so the same prompt to the same gateway), and the gateway's durable admission answers with the prompt it
-            # already holds, if it holds one, instead of admitting a second. Anything else is refused, never replaced
-            # by the earlier request: the owner asked for these words, not those.
-            carry = bool(last and last["settled_by"] != "gateway" and db.execute(
-                "SELECT 1 FROM run WHERE submission_id=? AND sending=1", (last["submission_id"],)).fetchone())
-            who, what, where = profile, instructions, str(connection or "")
-            if last and not who:
-                who, what = last["profile"], what or last["instructions"]
-            if carry:
-                if (who, what) != (last["profile"], last["instructions"]) or \
-                        (last["connection"] and where != last["connection"] and (where or not handoff)):
-                    return "held", dict(last)
-                where = last["connection"] or where
-            rid = f"r{uuid.uuid4().hex[:16]}"
-            db.execute("INSERT INTO run(id, notice, count, since, attempt, state, detail, profile, instructions, "
-                       "request_id, submission_id, handoff, connection, marked, created_at, updated_at) "
-                       "VALUES(?,?,?,?,?,'queued',?,?,?,?,?,?,?,0,?,?)",
-                       (rid, notice, count, since, (last["attempt"] if last else 0) + 1,
-                        "Waiting for Hermes Desktop to start it." if handoff else "Starting.", who, what,
-                        last["request_id"] if carry else uuid.uuid4().hex,
-                        last["submission_id"] if carry else uuid.uuid4().hex, int(handoff), where, now, now))
-            over = "state IN ('completed','failed','cancelled')"
-            db.execute(f"DELETE FROM run WHERE {over} AND updated_at < ?", (now - KEEP,))
-            db.execute(f"DELETE FROM run WHERE {over} AND id NOT IN (SELECT id FROM run ORDER BY updated_at DESC LIMIT ?)",
-                       (KEEP_ROWS,))
-            return "started", self._row(db, rid)
-
+    def existing(self, notice: str, count: int, since: float) -> Optional[dict]:
+        """Return the latest recorded run for this exact notice post without changing its state."""
         try:
-            return self._write(go)
-        except (sqlite3.Error, OSError):
-            return "error", None
-
-    def claim(self, rid: Any, now: Optional[float] = None, connection: str = "") -> Optional[dict]:
-        """Take a handed off run to start it over ``connection``, which is kept with the run. Only one window gets it;
-        None for every other caller, and for a window on another connection than the request the run repeats."""
-        now = time.time() if now is None else now
-        where = str(connection or "")
-
-        def go(db: sqlite3.Connection) -> Optional[dict]:
-            self._expire(db, now)
-            took = db.execute("UPDATE run SET handoff=0, detail='Starting.', connection=?, updated_at=? WHERE id=? AND "
-                              "handoff=1 AND state='queued' AND connection IN ('', ?)",
-                              (where, now, str(rid), where)).rowcount
-            return self._row(db, rid) if took else None
-
-        try:
-            return self._write(go)
+            with closing(self._open()) as db:
+                row = db.execute("SELECT * FROM run WHERE notice=? AND count=? AND since=? ORDER BY attempt DESC LIMIT 1",
+                                 (notice, count, since)).fetchone()
+                return dict(row) if row else None
         except (sqlite3.Error, OSError):
             return None
+
+    def may_be_held(self, run: dict) -> bool:
+        """Whether the gateway may still hold this closed run's request: it, or an earlier attempt under the same ids, was
+        claimed for sending and the gateway never said how it ended."""
+        if run["state"] not in ("failed", "cancelled") or run["settled_by"] == "gateway":
+            return False
+        with closing(self._open()) as db:
+            return db.execute("SELECT 1 FROM run WHERE submission_id=? AND sending=1", (run["submission_id"],)).fetchone() is not None
+
+    # ------------------------------------------------------------------ cards
+
+    @contextmanager
+    def turn(self) -> Iterator[None]:
+        """One start at a time for this Inbox, across windows and processes. SQLite's own lock on an empty file, so the
+        system drops it when a process dies. Raises ``sqlite3.Error`` or ``OSError`` when it cannot be had."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        lock = sqlite3.connect(str(self.path.with_name("cards.lock")), timeout=LOCK_WAIT, isolation_level=None)
+        try:
+            lock.execute("BEGIN EXCLUSIVE")
+            yield
+        finally:
+            lock.close()
+
+    def links(self) -> list[dict]:
+        """The newest card link of every notice and count, oldest first. A read creates no file."""
+        if not self.path.exists():
+            return []
+        try:
+            with closing(self._open()) as db:
+                rows = db.execute("SELECT * FROM card WHERE task<>'' ORDER BY count, attempt").fetchall()
+        except (sqlite3.Error, OSError):
+            return []
+        return list({(r["notice"], r["count"], r["since"]): dict(r) for r in rows}.values())
+
+    def link(self, notice: str, count: int, since: float) -> Optional[dict]:
+        """The newest link of one post, ``task`` empty while its card was never confirmed. Raises when the file cannot be
+        read: a start must not take that for "no card yet"."""
+        with closing(self._open()) as db:
+            row = db.execute("SELECT * FROM card WHERE notice=? AND count=? AND since=? ORDER BY attempt DESC LIMIT 1",
+                             (notice, count, since)).fetchone()
+            return dict(row) if row else None
+
+    def save_link(self, notice: str, count: int, since: float, attempt: int, board: str, profile: str, asked: str,
+                  task: str = "", now: Optional[float] = None) -> dict:
+        """Write one link and drop those older than ``KEEP``. Raises when it cannot be written."""
+        now = time.time() if now is None else now
+        key = card_key(notice, count, since, attempt)
+
+        def go(db: sqlite3.Connection) -> dict:
+            db.execute("DELETE FROM card WHERE created_at<? AND NOT (notice=? AND since=?)", (now - KEEP, notice, since))
+            db.execute("INSERT INTO card(notice, count, since, attempt, key, board, task, profile, asked, created_at) "
+                       "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(notice, count, since, attempt) DO UPDATE SET "
+                       "board=excluded.board, task=excluded.task, profile=excluded.profile, asked=excluded.asked",
+                       (notice, count, since, attempt, key, board, task, profile, asked, now))
+            return dict(db.execute("SELECT * FROM card WHERE key=?", (key,)).fetchone())
+        return self._write(go)
+
+    def drop_link(self, key: str) -> None:
+        """Forget a link whose card was never made."""
+        self._write(lambda db: db.execute("DELETE FROM card WHERE key=? AND task=''", (key,)).rowcount)
 
     # ------------------------------------------------------------------ reporting
 
@@ -194,15 +199,14 @@ class Runs:
     @classmethod
     def _expire(cls, db: sqlite3.Connection, now: float) -> None:
         """Close the open runs nobody can still finish, so none blocks its notice: never handed to the gateway for
-        ``UNSENT``; claimed for sending but never confirmed for ``UNCONFIRMED`` (the gateway may hold it, and that is
-        safe: its Retry keeps its ids); admitted but silent for ``STALE``. Dated when the rule closed it."""
+        ``UNSENT``; claimed for sending but never confirmed for ``UNCONFIRMED`` (the gateway may still hold it, see
+        ``may_be_held``); admitted but silent for ``STALE``. Dated when the rule closed it."""
         for r in db.execute("SELECT id, admission_id, sending, updated_at FROM run WHERE state IN ('queued','running')").fetchall():
             at = r["updated_at"]
             if not r["admission_id"] and not r["sending"]:
                 limit, why = UNSENT, "It never reached the gateway."
             elif not r["admission_id"]:
-                limit, why = UNCONFIRMED, ("The gateway never confirmed the request. Retry asks again under the same "
-                                           "request, so it is never sent twice.")
+                limit, why = UNCONFIRMED, ("The gateway never confirmed the request.")
             else:
                 limit, why = STALE, "No answer from the run for hours; closed."
             if now - at >= limit:

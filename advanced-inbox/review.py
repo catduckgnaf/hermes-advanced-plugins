@@ -88,7 +88,8 @@ SCHEMA = {
             "choice": {"type": "string", "description": "ask: the listed choice you recommend."},
             "reason": {"type": "string", "maxLength": MAX_REASON, "description": "ask: why, in one line."},
             "instructions": {"type": "string", "maxLength": MAX_INSTRUCTIONS, "description":
-                             "ask: what the run should know, if the owner picks work. He sees it in the question."},
+                             "ask: what the Kanban card should say, if the owner picks work. He sees it in the question. "
+                             "A follow-up to a closed card needs it."},
         },
         "required": ["operation", "review"],
         "additionalProperties": False,
@@ -143,6 +144,18 @@ def _skill_item(item: dict) -> bool:
     return item["section"] == SKILLS and (item["type"] == "question" or bool(item.get("actions")))
 
 
+def _work_label(item: dict) -> str:
+    """What Work on it would do with this notice now, or "" when it has nothing to offer: a card or run has it already."""
+    run, card = item.get("run") or {}, item.get("card") or {}
+    if card.get("status") == "unknown" or (card.get("open") and card.get("handed")) or run.get("active"):
+        return ""
+    if card.get("open"):
+        return f"Use its open card {card['id']}"
+    if card:
+        return f"Open a follow-up card in {_own_profile(item)}"
+    return "" if run.get("state") == "completed" else f"Work on it in {_own_profile(item)}"
+
+
 def _choices(items: list[dict]) -> list[dict]:
     """``[{value, label}]`` the owner can pick for these items, "leave" last. Labels that come from the item carry a
     prefix, so none can pass for one of the tool's own."""
@@ -159,9 +172,8 @@ def _choices(items: list[dict]) -> list[dict]:
         for a in item["actions"]:
             if a.get("kind") != "chat":
                 out.append({"value": f"fix:{a['id']}", "label": f"Run: {_line(a['label'], 60)}"})
-        run = item.get("run") or {}
-        if not run.get("active") and run.get("state") != "completed":
-            out.append({"value": "work", "label": f"Work on it in {_own_profile(item)}"})
+        if label := _work_label(item):
+            out.append({"value": "work", "label": label})
     out.append({"value": "clear", "label": f"Clear all {len(items)}" if many else
                 "Clear without answering" if item["type"] == "question" else "Clear"})
     if any(not i["read"] for i in items):
@@ -205,6 +217,10 @@ def _view(hub: Any, item: dict, limit: int = LIST_TEXT) -> dict:
         out["group"] = True
     if run:
         out["run"] = {"state": run.get("state"), "profile": run.get("profile")}
+    if card := item.get("card"):
+        out["work_card"] = {k: card[k] for k in ("id", "status", "profile")}
+        if card["result"]:
+            said["card_result"] = _clean(card["result"], limit)
     if is_skill_review(item):
         out["decide_with"] = SKILL_TOOL
         out["how"] = _skill_review_place(hub, item)
@@ -321,7 +337,8 @@ def _moved(hub: Any, changed: list[dict], gone: list[str], message: str) -> dict
 
 def _mark(item: dict) -> tuple:
     """What the owner is deciding on. The count alone misses an item handled elsewhere while he was asked."""
-    return (item["count"], item.get("first_seen"), item.get("last_seen"), item.get("state"), item.get("level"), item.get("title"),
+    card = item.get("card") or {}
+    return (item["count"], card.get("id"), card.get("open"), item.get("first_seen"), item.get("last_seen"), item.get("state"), item.get("level"), item.get("title"),
             item.get("text"), json.dumps([item.get("actions"), item.get("options")], sort_keys=True, default=str))
 
 
@@ -331,7 +348,7 @@ def _question(items: list[dict], choices: list[dict], choice: str, reason: str, 
     lines = [f"Recommended: {label}. {reason}"]
     if instructions and any(c["value"] == "work" for c in choices):
         # The agent wrote these: each line is marked, so none can pass for the item's lines or the tool's own.
-        lines += ["Instructions if you pick Work on it:", *(f"| {line}" for line in instructions.splitlines())]
+        lines += ["Instructions for the Kanban card, if you pick that:", *(f"| {line}" for line in instructions.splitlines())]
     if len(items) > 1:
         lines += ["", f"{len(items)} finished notices:"]
         lines += [f"> {_line(i['title'], 90)} ({core.SECTIONS.get(i['section'], i['section'])}, {_own_profile(i)})" for i in items]
@@ -391,7 +408,7 @@ def _apply(hub: Any, item: dict, choice: str, text: str, instructions: str) -> d
         action = {"clear": "clear", "read": "read", "revise": "r"}.get(choice) or choice.partition(":")[2]
         return hub.act(key, action, count=count, text=text or None)
     if choice == "work":
-        return hub.run_start(key, count, _own_profile(item), instructions, retry=True, handoff=True)
+        return hub.run_start(key, count, _own_profile(item), instructions)
     action, _, fix = choice.partition(":")
     return hub.act(key, action, fix=fix or None, seen=(count, item["last_seen"]))
 

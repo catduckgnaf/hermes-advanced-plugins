@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.9
+
+- **Run in background** gives the notice to a Kanban card instead of starting a hidden session from the Desktop page. The plugin's backend makes the card, so it no longer matters whether the app stays open. **Work on it** in a Review all chat does the same the moment you answer. It needs Advanced Kanban installed and enabled in the active profile. Without it nothing is started and the notice does not change; there is no fallback to a hidden session.
+- The notice shows the card's id, status, **Open card** and, once it is done, its result. All of it is read from the board, so it is right after a reload.
+- One card per notice and repeat count, also after a double click, two windows at once or a lost answer.
+- A notice about a card that is still open uses that card: your instructions become a comment, and Blocked and Triage stay as they are. When that card is done, archived or gone, a follow-up is made only when you say what is still to do.
+- Background runs of older versions keep their status and **Open result**, but are never started again. **Retry** is gone; one still waiting for a window is closed when you hand the notice to a card.
+- `POST /run-claim` is gone, and `POST /run-start` answers with the card. `runs.db` gets a `card` table. An open Desktop window needs a reload after the update.
+
 ## 0.4.8
 
 - `/advanced-inbox-review` lists the waiting items in its own reply: title, section, kind and profile, with what needs you and the errors first, up to 30. In a live review the agent skipped the summary 0.4.7 asks for, so the list no longer depends on it. The titles go to your screen only, not into the prompt.

@@ -4,8 +4,8 @@ Everything the page does goes through here: ``items`` (what to show, by section,
 item: answer, snooze, revise, clear, read, unread, or run one of a notice's fix actions) and ``bulk`` (mark a
 section read, clear its read notices). A fix runs in the plugin behind the notice's section, through its
 ``inbox_fix`` seam, never here and never as a command. A chat action asks the same plugin for a normal-turn prompt
-(``inbox_chat``) at click time. Work on it builds a prompt from the stored notice (``work.py``) and keeps one
-background run per notice and count (``runs.py``); the page starts it through the gateway's session API.
+(``inbox_chat``) at click time. Work on it builds a prompt from the stored notice (``work.py``) and hands it to one
+Kanban card per notice and count (``cards.py``, linked in ``runs.py``), here in the backend: no window has to stay open.
 Questions are answered only through Advanced Clarify's seam (``inbox_questions`` / ``inbox_answer`` /
 ``inbox_mark``), which is the same code as a Telegram tap; without Clarify the Inbox shows notices only.
 """
@@ -14,13 +14,13 @@ from __future__ import annotations
 import importlib.util
 import logging
 import re
+import sqlite3
 import sys
 import threading
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from . import core, ledger, review, work
+from . import cards, core, ledger, review, work
 from . import runs as runbook
 
 log = logging.getLogger("advanced-inbox")
@@ -411,12 +411,12 @@ class Hub:
         with core.Store(self.store_path) as st:
             if seen:
                 st.touch()
-            notices = [{**self._notice(r), **self._run_of(r, runs)}
-                       for r in (st.notices(cleared=True) if everything else st.waiting_notices())
-                       if (self.show_wait_released or not core.is_wait_released(r))]
+            rows = self._shown(st.notices(cleared=True) if everything else st.waiting_notices())
             waiting_notices = [self._notice(r) for r in st.waiting_notices()
                                if (self.show_wait_released or not core.is_wait_released(r))]
             hidden = 0 if self.show_wait_released else sum(core.is_wait_released(r) for r in st.notices())
+        on_cards = self._cards_of(rows)
+        notices = [{**self._notice(r), **self._run_of(r, runs), "card": on_cards.get(r["key"])} for r in rows]
         q = self._questions(everything)
         questions = q.get("items") or []
         waiting_q = questions if not everything else (self._questions(False).get("items") or [])
@@ -663,6 +663,28 @@ class Hub:
         before = [r for r in mine if r["count"] != row["count"] and r["state"] in runbook.ACTIVE]
         return {"run": runbook.public(now), "earlier_run": runbook.public(before[-1]) if before else None}
 
+    def _cards_of(self, rows: list[dict]) -> dict[str, dict]:
+        """Notice key -> the card to show on it, read from the board now. ``handed``: this very post was given to it. Else
+        it is the card the notice is about, or one still open for an earlier count."""
+        links: dict[tuple, list[dict]] = {}
+        for link in self.runs.links():
+            links.setdefault((link["notice"], link["since"]), []).append(link)
+        want = {r["key"]: links.get((r["key"], r["first_seen"]), []) for r in rows}
+        now = cards.read({(k["board"], k["task"]) for r in rows for k in want[r["key"]]}
+                         | {(r["board"] or "", r["task"]) for r in rows if r["task"]})
+        out = {}
+        for r in rows:
+            mine = next((k for k in want[r["key"]] if k["count"] == r["count"]), None)
+            if mine:
+                out[r["key"]] = {**now[mine["board"], mine["task"]], "handed": True}
+                continue
+            about = now[r["board"] or "", r["task"]] if r["task"] else None
+            before = [now[k["board"], k["task"]] for k in want[r["key"]] if k["count"] < r["count"]]
+            found = about if about and about["open"] else next((c for c in reversed(before) if c["open"]), about)
+            if found:
+                out[r["key"]] = {**found, "handed": False}
+        return out
+
     def work_many(self, requests: list[dict], profile: Optional[str] = None) -> dict:
         """Prepare one draft from the exact stored notice versions the page selected. ``profile``: where the page opens
         it, checked as for one notice (the page knows which profiles the app can reach). Without one: the notices' own,
@@ -713,65 +735,154 @@ class Hub:
             self.broadcast()
         return {"ok": True, "marked": changed}
 
-    def run_start(self, key: str, count: int, profile: Optional[str] = None, instructions: str = "",
-                  retry: bool = False, handoff: bool = False, connection: str = "") -> dict:
-        """Open this notice's background run. ``started`` is true only for a new run: that caller sends the returned
-        plan. An active run, or one already finished for this count, answers with that run and nothing to send. A
-        failed or cancelled run starts again only with ``retry``; without a profile it repeats the last attempt.
-        ``handoff``: leave the start to an open Desktop window (``run_claim``) and return no plan. ``connection``: the
-        Desktop connection that gets the run. The owner chose exactly this profile and these instructions, so it is
-        refused when only an earlier, different request could be repeated."""
-        if "advanced-kanban" not in enabled_plugins():
-            return {"ok": False, "message": "Advanced Kanban is disabled, so nothing was started."}
-        if (profile or not retry) and not core.PROFILE_RE.match(str(profile or "")):
+    def run_start(self, key: str, count: int, profile: Optional[str] = None, instructions: str = "") -> dict:
+        """Run in background, and Work on it in a review: give this post of the notice to one Kanban card. Answers
+        ``{ok, created, message, card}``. The card this post already has, the open card the notice is about, or the one
+        still open for an earlier count is used as it is, whatever its status; the owner's words are added to it as a
+        comment. Otherwise a new card is made for ``profile``, once however often it is asked. After a card that is done,
+        archived or gone, only new instructions make a follow-up. When it is refused, no card and no notice changes."""
+        if not core.PROFILE_RE.match(str(profile or "")):
             return {"ok": False, "message": "Choose a profile."}
         with core.Store(self.store_path) as st:
             row, why = self._workable(st, key, count)
         if row is None:
             return {"ok": False, "message": why}
-        self._current_runs()
         said = str(instructions or "").strip()[:work.MAX_INSTRUCTIONS]
-        how, run = self.runs.start(row["key"], row["count"], row["first_seen"], profile or None,
-                                   said, retry=retry is True, handoff=handoff, connection=connection)
-        if how == "error" or not run:
-            return {"ok": False, "message": "The run record could not be written, so nothing was started."}
-        if how == "held":
-            when = datetime.fromtimestamp(run["created_at"]).strftime("%Y-%m-%d %H:%M")
-            return {"ok": False, "started": False, "run": runbook.public(run), "message":
-                    f"Not started. The gateway never said how an earlier request for this notice ended (attempt {run['attempt']} "
-                    f"in {run['profile']}, {when}), so it may still hold it, and its profile, instructions or connection "
-                    f"differ from the ones given now. On the Advanced Inbox page, Retry repeats that earlier request unchanged, "
-                    f"from a window on the connection it was sent over. To use the new ones, make sure the earlier request is "
-                    f"not running, then open the notice in a new chat."}
-        if how != "started":
-            note = {"active": "Already working on this notice.",
-                    "done": "A run already finished for this notice. Open its result, or open a new chat.",
-                    "retry": "That run did not finish. Use Retry to start it again."}[how]
-            return {"ok": how != "retry", "started": False, "run": runbook.public(run), "message": note}
-        self.broadcast()
-        if handoff:
-            return {"ok": True, "started": True, "run": runbook.public(run), "message":
-                    f"Handed to Hermes Desktop, which starts it in {run['profile']} within a minute while the app is open. "
-                    f"The notice is marked read when it starts, and shows how it goes."}
-        return {"ok": True, "started": True, "run": runbook.public(run),
-                "message": f"Working on it in the background as {run['profile']}.",
-                "plan": {"title": work.session_title(row), "prompt": work.build_prompt(row, run["instructions"])}}
-
-    def run_claim(self, run_id: str, connection: str = "") -> dict:
-        """A Desktop window takes a run the review tool handed off. The first one gets the plan to send, once; a run whose
-        notice was posted again or cleared before that is cancelled instead."""
-        run = self.runs.claim(run_id, connection=connection)
-        if not run:
-            return {"ok": False, "message": "That run is already being started, or belongs to another connection."}
-        with core.Store(self.store_path) as st:
-            row, why = self._workable(st, run["notice"], run["count"])
-        if row is None or row["first_seen"] != run["since"]:
-            why = why or "That notice is no longer here."
-            self.runs.report(run_id, "cancelled", why)
+        self._current_runs()
+        try:
+            with self.runs.turn():
+                out = self._hand(row, profile, said)
+        except Exception as exc:
+            log.warning("work on %s could not be handed to Kanban: %s", row["key"], exc)
+            return {"ok": False, "message": "The Kanban board or the Inbox's own record did not answer, so nothing was "
+                                            "started. Trying again never makes a second card."}
+        if out.pop("handed", False):
+            # A card that waits for a decision still needs him, so its notice stays unread.
+            if out["card"]["open"] and out["card"]["status"] not in cards.NEEDS_OWNER:
+                try:
+                    with core.Store(self.store_path) as st:
+                        st.mark_run(row["key"], row["count"], row["first_seen"], True)
+                except (sqlite3.Error, OSError) as exc:  # the card stands; only the unread mark is wrong
+                    log.warning("could not mark %s read: %s", row["key"], exc)
             self.broadcast()
-            return {"ok": False, "message": why}
-        return {"ok": True, "run": runbook.public(run),
-                "plan": {"title": work.session_title(row), "prompt": work.build_prompt(row, run["instructions"])}}
+        return out
+
+    def _hand(self, row: dict, profile: str, said: str) -> dict:
+        """``run_start`` under the Inbox's lock. ``handed``: this post was given to a card just now."""
+        post = (row["key"], row["count"], row["first_seen"])
+        off = cards.unavailable(enabled_plugins())
+        link = self.runs.link(*post)
+        if link is None or not link["task"]:
+            # The answer to an earlier start may have been lost after the card was made.
+            attempt, board = (link["attempt"], link["board"]) if link else (1, "")
+            found = None if off else cards.find(board or cards.current_board(), runbook.card_key(*post, attempt))
+            if found:
+                task, body = found
+                # Without the record, words that are not on the card are new ones.
+                asked = link["asked"] if link else runbook.digest(said) if cards.says(body, said) else ""
+                link = self.runs.save_link(*post, attempt, board or cards.current_board(), link["profile"] if link else profile,
+                                           asked, task)
+            elif link and not off:  # it was never made: what counts is the card before it, if any
+                self.runs.drop_link(link["key"])
+                link = self.runs.link(*post)
+        if link and link["task"]:
+            return self._again(row, link, profile, said, off)
+        run = self.runs.existing(*post)
+        if run and (kept := self._older_run(run, said)):
+            return kept
+        if off:
+            return {"ok": False, "message": off}
+        attempt = link["attempt"] if link else 1
+        about = cards.read([(row["board"] or "", row["task"])])[row["board"] or "", row["task"]] if row["task"] else None
+        before = [k for k in self.runs.links() if (k["notice"], k["since"]) == (row["key"], row["first_seen"]) and k["count"] < row["count"]]
+        now = cards.read({(k["board"], k["task"]) for k in before})
+        near = ([about] if about else []) + [now[k["board"], k["task"]] for k in reversed(before)]
+        if any(c["status"] == cards.UNKNOWN for c in near):
+            return self._unread_board(next(c for c in near if c["status"] == cards.UNKNOWN))
+        use = next((c for c in near if c["open"]), None)
+        if use:
+            if said:
+                cards.comment(use["board"], use["id"], row, said)
+            self.runs.save_link(*post, attempt, use["board"], use["profile"] or profile, runbook.digest(said), use["id"])
+            return self._using(use, bool(said))
+        if about and not said:
+            return self._closed(about)
+        return self._new_card(row, attempt, profile, said, about["id"] if about else "")
+
+    def _again(self, row: dict, link: dict, profile: str, said: str, off: str) -> dict:
+        """This post already has a card."""
+        card = cards.read([(link["board"], link["task"])])[link["board"], link["task"]]
+        repeat = not said or link["asked"] == runbook.digest(said)
+        if card["status"] == cards.UNKNOWN:
+            return self._unread_board(card)
+        if repeat:
+            if card["open"]:
+                return self._using(card, False)
+            if card["status"] == "done":
+                return {"ok": True, "created": False, "card": card, "message":
+                        f"Card {card['id']} already finished this. Its result is on the notice. For more work, say what is new."}
+            return self._closed(card)
+        if off:
+            return {"ok": False, "message": off, "card": card}
+        if not card["open"]:
+            return self._new_card(row, link["attempt"] + 1, profile, said, card["id"])
+        cards.comment(card["board"], card["id"], row, said)
+        self.runs.save_link(row["key"], row["count"], row["first_seen"], link["attempt"], link["board"], link["profile"],
+                            runbook.digest(said), card["id"])
+        return self._using(card, True)
+
+    def _older_run(self, run: dict, said: str) -> Optional[dict]:
+        """A background run 0.4.8 or older recorded for this post: the answer when it stands in the way of a card. One that
+        never left the Inbox is closed, so no window still open can start it beside the card."""
+        if run["state"] in runbook.ACTIVE:
+            if not run["admission_id"] and not run["sending"]:
+                run = self.runs.cancel(run["id"])
+                if run is None:
+                    raise OSError("the run record could not be written")
+            if run["state"] in runbook.ACTIVE:
+                return {"ok": True, "created": False, "run": runbook.public(run), "message":
+                        "An earlier background run is still working on this notice, so no card was made."}
+            return None
+        if run["state"] == "completed" and not said:
+            return {"ok": True, "created": False, "run": runbook.public(run), "message":
+                    "A run already finished for this notice. Open its result, or say what is new."}
+        if self.runs.may_be_held(run):
+            return {"ok": False, "run": runbook.public(run), "message":
+                    f"Not started. The gateway never said how an earlier background run in {run['profile']} ended, so it may "
+                    f"still hold it. Make sure it is not running, then open the notice in a new chat."}
+        return None
+
+    def _new_card(self, row: dict, attempt: int, profile: str, said: str, after: str) -> dict:
+        if not cards.profile_exists(profile):
+            return {"ok": False, "message": f"There is no profile {profile} here, so nothing was started. Choose another."}
+        post, asked = (row["key"], row["count"], row["first_seen"]), runbook.digest(said)
+        board = cards.current_board()
+        link = self.runs.save_link(*post, attempt, board, profile, asked)  # first: a lost answer is found by its key
+        task = cards.create(board, link["key"], row, profile, said, after)
+        try:
+            self.runs.save_link(*post, attempt, board, profile, asked, task)
+        except (sqlite3.Error, OSError) as exc:  # the card stands, and the next start finds it by its key
+            log.warning("card %s was made but not linked to %s: %s", task, row["key"], exc)
+        card = cards.read([(board, task)])[board, task]
+        return {"ok": True, "created": True, "handed": True, "card": card, "message":
+                f"Card {task} is on the Kanban board for {profile}. It starts from there, also with this app closed."}
+
+    @staticmethod
+    def _using(card: dict, noted: bool) -> dict:
+        state = ("It waits for you on the Kanban board, and nothing there was unblocked." if card["status"] in cards.NEEDS_OWNER
+                 else f"Its status is {card['status']}.")
+        return {"ok": True, "created": False, "handed": True, "card": card, "message":
+                f"Card {card['id']} is already open for this. {'Your instructions were added to it. ' if noted else ''}{state}"}
+
+    @staticmethod
+    def _closed(card: dict) -> dict:
+        how = {"done": "is done", "archived": "was archived"}.get(card["status"], "is no longer on the board")
+        return {"ok": False, "card": card, "message":
+                f"Not started: card {card['id']} {how}. To open a follow-up card, say what is still to do."}
+
+    @staticmethod
+    def _unread_board(card: dict) -> dict:
+        return {"ok": False, "card": card, "message": f"Card {card['id']} could not be read, so nothing was started. Try again."}
 
     def run_report(self, run_id: str, state: Optional[str] = None, detail: Optional[str] = None,
                    session_id: Optional[str] = None, admission_id: Optional[str] = None, sending: bool = False) -> dict:
