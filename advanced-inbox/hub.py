@@ -739,11 +739,12 @@ class Hub:
 
     def run_start(self, key: str, count: int, profile: Optional[str] = None, instructions: str = "") -> dict:
         """Run in background, and Work on it in a review: give this post of the notice to one Kanban card. Answers
-        ``{ok, created, message, card}``. The card this post already has, the open card the notice is about, or the one
-        still open for an earlier count is used as it is, whatever its status; the owner's words are added to it as a
+        ``{ok, created, message, card}``. An open card is used as it is, also in Blocked or Triage: the one this post
+        already has, the one the notice is about, or the one of an earlier count; the owner's words are added to it as a
         comment. Otherwise a new card is made for ``profile``, once however often it is asked. After a card that is done,
-        archived or gone, only new instructions make a follow-up. When it is refused, no card and no notice changes.
-        ``unsure``: something failed on the way, so a card may exist; the notice stays unread and asking again finds it."""
+        archived or gone, also this post's own, only new instructions make a follow-up. When it is refused, no card and
+        no notice changes. ``unsure``: something failed on the way, so a card may exist; the notice stays unread and
+        asking again finds it."""
         if not core.PROFILE_RE.match(str(profile or "")):
             return {"ok": False, "message": "Choose a profile."}
         with core.Store(self.store_path) as st:

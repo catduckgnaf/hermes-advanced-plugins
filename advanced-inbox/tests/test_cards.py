@@ -306,6 +306,8 @@ def test_a_finished_card_is_answered_with_its_result_and_only_new_words_open_a_f
     for words in ("", "check the timeout"):  # a late repeat of the same request is not new work
         again = start(words=words)
         assert again["ok"] and not again["created"] and again["card"]["result"] == "Fixed."
+    shown = item()["card"]  # same count, its own card, closed: the form offers "Open follow-up card" for this
+    assert (shown["id"], shown["handed"], shown["open"], row()["count"]) == (first, True, False, 1)
     more = start(words="now the second feed")
     assert more["created"] and more["card"]["id"] != first and item()["card"]["id"] == more["card"]["id"]
     assert not start(words="now the second feed")["created"] and len(tasks()) == 2
