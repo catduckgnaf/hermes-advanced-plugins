@@ -721,6 +721,8 @@ class Hub:
         ``handoff``: leave the start to an open Desktop window (``run_claim``) and return no plan. ``connection``: the
         Desktop connection that gets the run. The owner chose exactly this profile and these instructions, so it is
         refused when only an earlier, different request could be repeated."""
+        if "advanced-kanban" not in enabled_plugins():
+            return {"ok": False, "message": "Advanced Kanban is disabled, so nothing was started."}
         if (profile or not retry) and not core.PROFILE_RE.match(str(profile or "")):
             return {"ok": False, "message": "Choose a profile."}
         with core.Store(self.store_path) as st:
