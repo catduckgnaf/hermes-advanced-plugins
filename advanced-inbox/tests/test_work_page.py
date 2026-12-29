@@ -105,6 +105,7 @@ out.plainHost = await __t.startWork(ctx, item(), { profile: 'garden' })
 reset()
 out.double = await Promise.all([1, 2].map(() => __t.startWork(ctx, item(), { profile: 'garden' }))); out.doubleRest = rest.length
 out.refused = await run({ startSays: { ok: false, message: 'Not started: card t_9 is done.' } }, () => __t.startWork(ctx, item(), { profile: 'garden' })); out.refusedNotes = notes
+out.unsure = await run({ startSays: { ok: false, unsure: true, message: 'A card may already have been made.' } }, () => __t.startWork(ctx, item(), { profile: 'garden' }))
 out.lost = await run({ startFails: true }, () => __t.startWork(ctx, item(), { profile: 'garden' }))
 
 // ---- a run of an older version stays on the connection it was sent over
@@ -345,6 +346,8 @@ def test_run_in_background_is_one_request_and_starts_nothing_from_the_page(page)
 
 def test_a_refusal_or_a_lost_answer_is_said_and_not_hidden(page):
     assert page["refused"]["ok"] is False and "card t_9 is done" in page["refused"]["why"] and page["refusedNotes"] == []
+    assert "open it in a new chat" in page["refused"]["why"]
+    assert page["unsure"] == {"ok": False, "why": "A card may already have been made."}  # a chat could do the same work twice
     assert page["lost"]["ok"] is False and "never makes a second card" in page["lost"]["why"]
 
 

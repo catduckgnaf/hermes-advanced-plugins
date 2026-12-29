@@ -224,6 +224,7 @@ def test_a_failure_after_the_card_exists_does_not_say_that_nothing_was_started(e
         m.setattr(runbook.Runs, "save_link", broken)
         out = start()
     assert not out["ok"] and "nothing was started" not in out["message"] and "may already" in out["message"]
+    assert out["unsure"] is True  # so the page does not offer to start the same work in a chat
     assert start()["card"]["id"] == card and len(tasks()) == 1
 
 

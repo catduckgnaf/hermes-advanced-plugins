@@ -351,7 +351,11 @@ function startWork(ctx, item, { profile, instructions = '' }) {
     try {
       const res = await ctx.rest('/run-start', { method: 'POST', body: { key: item.key, count: item.count, profile, instructions } })
       refresh()
-      if (!res?.ok) return { ok: false, why: `${res?.message || 'Nothing was started.'} You can also open it in a new chat.` }
+      if (!res?.ok) {
+        // When a card may already exist, a chat could do the same work twice.
+        const chat = res?.unsure ? '' : ' You can also open it in a new chat.'
+        return { ok: false, why: `${res?.message || 'Nothing was started.'}${chat}` }
+      }
       host.notify({ kind: 'info', message: res.message })
       return { ok: true }
     } catch (err) {

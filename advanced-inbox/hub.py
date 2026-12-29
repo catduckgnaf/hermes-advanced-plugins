@@ -740,7 +740,8 @@ class Hub:
         ``{ok, created, message, card}``. The card this post already has, the open card the notice is about, or the one
         still open for an earlier count is used as it is, whatever its status; the owner's words are added to it as a
         comment. Otherwise a new card is made for ``profile``, once however often it is asked. After a card that is done,
-        archived or gone, only new instructions make a follow-up. When it is refused, no card and no notice changes."""
+        archived or gone, only new instructions make a follow-up. When it is refused, no card and no notice changes.
+        ``unsure``: something failed on the way, so a card may exist; the notice stays unread and asking again finds it."""
         if not core.PROFILE_RE.match(str(profile or "")):
             return {"ok": False, "message": "Choose a profile."}
         with core.Store(self.store_path) as st:
@@ -754,8 +755,9 @@ class Hub:
                 out = self._hand(row, profile, said)
         except Exception as exc:
             log.warning("work on %s could not be handed to Kanban: %s", row["key"], exc)
-            return {"ok": False, "message": "The Kanban board or the Inbox's own record did not answer. A card may already "
-                                            "have been made; trying again uses it and never makes a second card."}
+            return {"ok": False, "unsure": True, "message":
+                    "The Kanban board or the Inbox's own record did not answer. A card may already have been made; "
+                    "trying again uses it and never makes a second card."}
         if out.pop("handed", False):
             # A card that waits for a decision still needs him, so its notice stays unread.
             if out["card"]["open"] and out["card"]["status"] not in cards.NEEDS_OWNER:
