@@ -848,6 +848,7 @@ def test_review_all_starts_a_normal_agent_turn_with_a_plain_prompt(plugin, herme
     assert result == {"ok": True, "prompt": plugin.daily.CHAT_PROMPT, "profile": "default"}
     assert "asks the owner once" in result["prompt"]
     assert "leaves a memory proposal pending" in result["prompt"]
+    assert "revise_prepare for any skill proposal" in result["prompt"]
     assert "/skill-review daily" not in result["prompt"]
     assert "skill_review_daily" in result["prompt"]
 
