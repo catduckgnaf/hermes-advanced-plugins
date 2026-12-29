@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.20
+
+- **Fixable reviewed drafts go back before owner approval.** Daily review and Review all automatically route concrete reviewer checks and options to the owning profile, suppress the original while revision is pending, and leave the replacement for a fresh review and explicit owner decision. Automatic reviewer revisions use the existing weekly cap and are never applied or approved.
+- Manual `Revise and prepare a new proposal` remains a separate owner choice. Grouped decisions create one revision request and preserve the grouped scope.
+
 ## 1.7.19
 
 - **New owner choice: Revise and prepare a new proposal.** It sends the skill decision to its author with the reviewer's concrete recommendation, checks and options, preserves grouped and replacement scope, and never applies or approves the original. The revised proposal still needs an explicit owner decision. Review all marks its recommended choice inline as `(Recommended)` while keeping the choice value unchanged.

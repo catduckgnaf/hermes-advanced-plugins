@@ -787,29 +787,43 @@ def test_daily_agent_tool_lists_then_applies_only_the_exact_current_decision(plu
 def test_daily_revision_choice_prepares_one_proposal_without_applying(plugin, hermes, monkeypatch, daily):
     root, author = hermes
     pid = stage_skill(monkeypatch, author, "tea-timer")
-    reviewer = plugin.store.find(root, f"coding:{pid}", all_profiles=True)
-    plugin.store.save_explanation(root, reviewer["_key"], {
-        "reviewed_by": "default", "recommendation": "Add a boundary check",
-        "what_to_check": "Cover disconnected ports", "options": ["Add a regression test"],
-    }, review=True)
     tick(plugin, root, 9, 8)
+    revision_requests = []
+    monkeypatch.setattr(plugin.actions, "revision_card", lambda *args, **kwargs: revision_requests.append((args, kwargs)) or "t_manual_revision")
     apply_calls = []
     monkeypatch.setattr(plugin.actions, "apply_decision", lambda *a, **k: apply_calls.append(a))
     out, asked = run_review(plugin, monkeypatch, ["Revise and prepare a new proposal"], "daily")
     assert asked[0][1] == ["Approve", "Reject", "Revise and prepare a new proposal", "Send back to improve", "Skip for now"]
     entry = saved(root)["proposals"][f"coding:{pid}"]
     assert "sent back for revision" in out and entry["revision"]["members"] == [pid]
-    task = card(entry["revision"]["card"])
-    assert task.assignee == "coding" and not apply_calls and pending(author) == [pid]
-    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
-    conn = kbc.connect(board="default")
-    try:
-        comments = kb.list_comments(conn, task.id)
-    finally:
-        conn.close()
-    assert len(comments) == 1 and "Add a boundary check" in comments[0].body
-    assert "Cover disconnected ports" in comments[0].body and "Add a regression test" in comments[0].body
+    assert len(revision_requests) == 1 and entry["revision"]["card"] == "t_manual_revision"
+    assert revision_requests[0][0][1] == "coding"
+    assert not apply_calls and pending(author) == [pid]
     closed(daily, "Skill review: 1 sent back", "1 sent back for revision")
+
+
+def test_review_with_actionable_fixes_is_sent_back_before_owner_prompt(plugin, hermes, monkeypatch, daily):
+    root, author = hermes
+    pid = stage_skill(monkeypatch, author, "review-first-fixable")
+    reviewer = plugin.store.find(root, f"coding:{pid}", all_profiles=True)
+    plugin.store.save_explanation(root, reviewer["_key"], {
+        "reviewed_by": "default", "recommendation": "Add a boundary check",
+        "what_to_check": "Cover disconnected ports", "options": ["Add a regression test"],
+    }, review=True)
+    tick(plugin, root, 9, 8)
+    revision_requests = []
+    monkeypatch.setattr(plugin.actions, "revision_card", lambda *args, **kwargs: revision_requests.append((args, kwargs)) or "t_revision")
+    apply_calls = []
+    monkeypatch.setattr(plugin.actions, "apply_decision", lambda *a, **k: apply_calls.append(a))
+    out, asked = run_review(plugin, monkeypatch, ["approve"], "daily")
+    entry = saved(root)["proposals"][f"coding:{pid}"]
+    assert asked == []
+    assert entry["revision"]["members"] == [pid]
+    assert not apply_calls and pending(author) == [pid]
+    assert len(revision_requests) == 1 and revision_requests[0][0][1] == "coding"
+    assert "Add a boundary check" in revision_requests[0][0][3]
+    assert "Cover disconnected ports" in revision_requests[0][0][3]
+    assert "Add a regression test" in revision_requests[0][0][3]
 
 
 def test_grouped_daily_revision_choice_requests_one_revision_for_whole_group(plugin, hermes, monkeypatch, daily):
@@ -818,6 +832,8 @@ def test_grouped_daily_revision_choice_requests_one_revision_for_whole_group(plu
     first = patch(monkeypatch, author, "Alpha step.", "Alpha step one.")
     second = patch(monkeypatch, author, "Alpha step.", "Alpha step two.")
     tick(plugin, root, 9, 8)
+    revision_requests = []
+    monkeypatch.setattr(plugin.actions, "revision_card", lambda *args, **kwargs: revision_requests.append((args, kwargs)) or "t_group_revision")
     apply_calls = []
     monkeypatch.setattr(plugin.actions, "apply_decision", lambda *a, **k: apply_calls.append(a))
     out, asked = run_review(plugin, monkeypatch, ["Revise and prepare a new proposal"], "daily")
@@ -825,9 +841,10 @@ def test_grouped_daily_revision_choice_requests_one_revision_for_whole_group(plu
     state = saved(root)["proposals"]
     entries = [state[f"coding:{pid}"]["revision"] for pid in (first, second)]
     assert len({entry["card"] for entry in entries}) == 1
+    assert len(revision_requests) == 1
     assert all(set(entry["members"]) == {first, second} for entry in entries)
     assert not apply_calls and pending(author) == sorted([first, second])
-    assert out.count("sent back for revision") == 1
+    assert out.count("sent back for revision (t_") == 1
 
 
 def test_send_back_opens_a_revision(plugin, hermes, monkeypatch, daily):

@@ -709,6 +709,22 @@ def _review_tool(args: dict, typed: list[str]) -> str:
                 return encoded({"ok": False, "message": "That choice is not available. List again."})
             choices = _recommended_choices(available, choice)
             if kind == "skill":
+                review = store.recorded_review(store.load_explanation(root, group.leader["_key"]))
+                _, what_to_check, options = store._review_details(review)
+                if review and (what_to_check or options):
+                    if _sr()._changed(root, group):
+                        return encoded({"ok": True, "message": f"{', '.join(ids)} left pending: reviewer fixes are blocked by a changed proposal."})
+                    with store.locked_state(root) as state:
+                        if not _sr()._may_auto_revise(state, group.leader, time.time()):
+                            return encoded({"ok": True, "message": f"{', '.join(ids)} left pending: automatic revision limit reached; owner decision is needed."})
+                    message = _sr()._request_revision(root, group.leader, _sr().SEND_BACK)
+                    with store.locked_state(root) as state:
+                        entry = state["proposals"].get(group.leader["_key"]) or {}
+                        card_id = (entry.get("revision") or {}).get("card")
+                        if card_id:
+                            state.setdefault("skills", {}).setdefault(_sr()._skill_key(group.leader), {}).setdefault("rounds", []).append(
+                                {"at": int(time.time()), "card": card_id, "key": group.leader["_key"]})
+                    return encoded({"ok": True, "message": message})
                 question, _ = _sr()._question(root, group, fresh)
             else:
                 question = _memory_question(root, group)
@@ -780,6 +796,24 @@ def _ask_group(root: Path, g: consolidate.Group, fresh: dict, head: str) -> tupl
     sr, ids = _sr(), ", ".join(g.ids)
     skill = g.kind == consolidate.SKILL
     if skill:
+        rec = g.leader
+        review = store.recorded_review(store.load_explanation(root, rec["_key"]))
+        recommendation, what_to_check, options = store._review_details(review)
+        if review and (what_to_check or options):
+            why = _sr()._changed(root, g)
+            if why:
+                return None, f"{', '.join(g.ids)}: review fixes are blocked because {why}; it stays pending."
+            with store.locked_state(root) as state:
+                if not _sr()._may_auto_revise(state, rec, time.time()):
+                    return None, f"{', '.join(g.ids)}: automatic revision limit reached; it stays pending for an owner decision."
+            result = _sr()._request_revision(root, rec, _sr().SEND_BACK)
+            with store.locked_state(root) as state:
+                entry = state["proposals"].get(rec["_key"]) or {}
+                card_id = (entry.get("revision") or {}).get("card")
+                if card_id:
+                    state.setdefault("skills", {}).setdefault(_sr()._skill_key(rec), {}).setdefault("rounds", []).append(
+                        {"at": int(time.time()), "card": card_id, "key": rec["_key"]})
+            return "revise_prepare", result
         question, choices = sr._question(root, g, fresh)
     else:
         question, choices = _memory_question(root, g), sr._group_choices(g)
