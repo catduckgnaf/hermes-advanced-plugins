@@ -70,6 +70,7 @@ The notice goes to the Inbox of the profile in `HERMES_HOME` (the root home with
 | `/advanced-inbox-review` (in a chat) | Review all for every waiting item, in that chat. Its reply lists the items (up to 30). Needs **Show Review all** on and `plugins.entries.advanced-inbox.allow_gateway_injection: true` in that profile's `config.yaml`; refuses messaging chats |
 | `python3 <plugin dir>/inbox_spool.py notify\|inbox-active ...` | The same without Hermes start-up |
 | `python3 <plugin dir>/inbox_spool.py read --key KEY [--key KEY]` | Mark notices read once what they were about is settled |
+| `python3 <plugin dir>/inbox_spool.py clear --key KEY [--key KEY]` | Clear only the exact notice post observed by the command; a newer repeat is left active |
 
 The page's **Settings** button shows pop-ups and this profile's storage and Clarify state; **Edit in Settings** opens Hermes' own form (Settings ▸ Plugins ▸ Advanced Inbox), where `shared_inbox` is a switch. `ADVANCED_INBOX_DIR` overrides the data directory (tests use it). The plugin setting `shared_inbox` defaults to `false`; profiles must opt in individually to use the root shared Inbox.
 

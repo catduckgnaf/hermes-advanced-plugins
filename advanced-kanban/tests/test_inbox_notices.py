@@ -161,6 +161,33 @@ def _fake_kanban_tools(monkeypatch, subscribe):
     monkeypatch.setitem(sys.modules, "tools.kanban_tools", kanban_tools)
 
 
+def test_board_pass_clears_settled_notices_but_keeps_open_and_verify(monkeypatch, tmp_path, inbox):
+    board = _triage_board(tmp_path, monkeypatch)
+    board.conn.execute("UPDATE tasks SET status='ready' WHERE id='t_a'")
+    board.conn.execute("UPDATE tasks SET status='done' WHERE id='t_b'")
+    board.conn.execute("INSERT INTO tasks VALUES ('t_d', 'Archived', 'coding', 'archived')")
+    for key, task in (("kanban:triage:t_a", "t_a"), ("kanban:wait:t_b", "t_b"),
+                      ("kanban:loop:t_d", "t_d"), ("kanban:wait:t_c", "t_c"),
+                      ("kanban:verify:session", ""), ("other:wait:t_b", "t_b")):
+        ak._inbox_notice(SimpleNamespace(id=task, title=task or "verify"), "default", "Notice", "body", "warning", key=key)
+
+    ak._clear_settled_inbox_notices(board.conn, "default")
+    rows = {row["key"]: row for row in inbox.notices()}
+    assert "kanban:triage:t_a" not in rows
+    assert "kanban:wait:t_b" not in rows
+    assert "kanban:loop:t_d" not in rows
+    assert rows["kanban:wait:t_c"]["text"] == "body"
+    assert rows["kanban:verify:session"]["text"] == "body"
+    assert rows["other:wait:t_b"]["text"] == "body"
+
+
+def test_board_pass_does_not_spawn_when_inbox_absent(monkeypatch, tmp_path):
+    board = _triage_board(tmp_path, monkeypatch)
+    monkeypatch.setattr(ak, "_inbox_spool", lambda: None)
+    monkeypatch.setattr(ak.subprocess, "run", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("spawned")))
+    ak._clear_settled_inbox_notices(board.conn, "default")
+
+
 def test_chat_caller_is_subscribed_to_its_continuation_card(monkeypatch, tmp_path):
     board = FakeBoard()
     _waits.install_fake_core(monkeypatch, board)

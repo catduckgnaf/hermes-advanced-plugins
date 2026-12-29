@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -1171,6 +1172,50 @@ def _notify_triage(conn, board: Optional[str]) -> None:
                     os.unlink(tmp_name)
 
 
+def _clear_settled_inbox_notices(conn, board: Optional[str]) -> None:
+    """Clear this board's settled card notices, only when Advanced Inbox has matching active rows."""
+    spool = _inbox_spool()
+    if spool is None:
+        return
+    db_path = Path(os.environ.get("ADVANCED_INBOX_DIR") or
+                   (_profile_home() / "plugin-data" / "advanced-inbox")) / "inbox.db"
+    if not db_path.is_file():
+        return
+    try:
+        rows = conn.execute("SELECT id, status FROM tasks").fetchall()
+        inbox = sqlite3.connect(str(db_path))
+        inbox.row_factory = sqlite3.Row
+        try:
+            notices = inbox.execute("SELECT key, board FROM notice WHERE cleared_at IS NULL AND section='kanban'").fetchall()
+        finally:
+            inbox.close()
+    except Exception:
+        return
+    status = {str(row["id"]): str(row["status"]).lower() for row in rows}
+    keys = []
+    for notice in notices:
+        key = str(notice["key"] or "")
+        if notice["board"] not in (board, None if board is None else ""):
+            continue
+        parts = key.split(":", 2)
+        if len(parts) != 3 or parts[0] != "kanban" or parts[2] not in status:
+            continue
+        prefix, task_id = parts[1], parts[2]
+        if prefix == "triage" and status[task_id] != "triage":
+            keys.append(key)
+        elif prefix in {"wait", "loop", "escalation"} and status[task_id] in {"done", "completed", "archived"}:
+            keys.append(key)
+    if not keys:
+        return
+    args = [sys.executable, "-I", str(spool), "clear"]
+    for key in keys:
+        args.extend(("--key", key))
+    try:
+        subprocess.run(args, capture_output=True, text=True, timeout=30, env=_inbox_env(), check=False)
+    except Exception as exc:
+        log.debug("could not clear settled Kanban Inbox notices: %s", exc)
+
+
 def _process_board(board: Optional[str]) -> None:
     _process_waits(board)
     from hermes_cli import kanban_db as kb
@@ -1189,6 +1234,10 @@ def _process_board(board: Optional[str]) -> None:
             _notify_triage(conn, board)
         except Exception as exc:
             log.warning("triage notice pass failed: %s", exc)
+        try:
+            _clear_settled_inbox_notices(conn, board)
+        except Exception as exc:
+            log.debug("settled Inbox notice pass failed: %s", exc)
         rows = conn.execute(
             "SELECT id, body FROM tasks WHERE status IN ('ready', 'blocked') AND (assignee IS NULL OR assignee = '') "
             "AND title LIKE ?", (TITLE_PREFIX + "%",)).fetchall()

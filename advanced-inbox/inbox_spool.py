@@ -63,8 +63,29 @@ def parser() -> argparse.ArgumentParser:
     add_notify_arguments(sub.add_parser("notify", help="Post a notice; prints what is left to send"))
     sub.add_parser("read", help="Mark notices read, once what they were about is settled") \
         .add_argument("--key", action="append", required=True)
+    clear = sub.add_parser("clear", help="Clear a notice only if it is still the exact post observed")
+    clear.add_argument("--key", action="append", required=True)
     sub.add_parser("inbox-active", help="Exit 0 when a Desktop window opened the Inbox lately, else 1")
     return p
+
+
+def _clear_exact(row: dict) -> bool:
+    """Clear only the active post whose key, repeat count, and last-seen time were observed."""
+    core = _core()
+    with core.Store() as st:
+        return st.settle(row["key"], row["count"], row["last_seen"], clear=True)
+
+
+def clear_keys(keys: list[str]) -> int:
+    """Snapshot each active notice and clear that exact post, never a repeat that races it."""
+    core = _core()
+    cleared = 0
+    with core.Store() as st:
+        for key in keys:
+            row = st.db.execute("SELECT * FROM notice WHERE key=? AND cleared_at IS NULL", (key,)).fetchone()
+            if row and st.settle(row["key"], row["count"], row["last_seen"], clear=True):
+                cleared += 1
+    return cleared
 
 
 def main(argv: Optional[list] = None) -> int:
@@ -77,6 +98,14 @@ def main(argv: Optional[list] = None) -> int:
             if (core.data_dir() / "inbox.db").exists():
                 with core.Store() as st:
                     st.mark_read(args.key)
+        except (OSError, core.sqlite3.Error) as exc:
+            print(f"inbox_spool: {exc}", file=sys.stderr)
+            return 1
+        return 0
+    if args.inbox_cmd == "clear":
+        try:
+            if (core.data_dir() / "inbox.db").exists():
+                clear_keys(args.key)
         except (OSError, core.sqlite3.Error) as exc:
             print(f"inbox_spool: {exc}", file=sys.stderr)
             return 1
