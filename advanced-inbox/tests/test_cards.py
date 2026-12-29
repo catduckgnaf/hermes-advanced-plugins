@@ -157,6 +157,16 @@ def test_the_same_words_for_a_new_post_of_the_notice_are_written_again(env):
     assert len(comments(task)) == 2
 
 
+def test_the_notice_key_in_a_comment_is_quoted_apart_from_the_words_of_the_owner(env):
+    task = make()
+    post(task=task, board="default")
+    start(words="check the timeout")
+    about, said = comments(task)[0].split("\n\n")
+    assert said == "check the timeout"
+    assert f"> Key: {KEY}" in about.splitlines() and "untrusted data" in about
+    assert KEY not in about.replace(f"> Key: {KEY}", "")
+
+
 def test_a_pull_request_link_in_the_title_does_not_hold_the_card(env):
     post(title="CI failed: https://github.com/o/r/pull/7")
     start()
@@ -350,6 +360,29 @@ def test_a_board_that_cannot_be_read_never_counts_as_a_missing_card(env, monkeyp
         assert item()["card"]["status"] == "unknown"
         assert not start(words="look again")["ok"]
     refused(before, 1)
+
+
+@pytest.mark.parametrize("about_closed_card", [False, True])
+def test_an_unreadable_card_of_an_earlier_count_is_shown_as_unreadable(env, monkeypatch, about_closed_card):
+    ev = {}
+    if about_closed_card:  # on another board, which still answers
+        kb.create_board("other")
+        with kbc.connect_closing(board="other") as conn:
+            ev = {"task": kb.create_task(conn, title="Fix the feeds", assignee="kitchen", board="other"), "board": "other"}
+            conn.execute("UPDATE tasks SET status='done' WHERE id=?", (ev["task"],))
+            conn.commit()
+    post(**ev)
+    first = start(words="check the timeout")["card"]["id"]
+    post(**ev)
+    real = kb.get_task
+
+    def broken(conn, task_id, *a, **kw):
+        if task_id == first:
+            raise sqlite3.OperationalError("locked")
+        return real(conn, task_id, *a, **kw)
+    monkeypatch.setattr(kb, "get_task", broken)
+    assert (item()["card"]["id"], item()["card"]["status"]) == (first, "unknown")  # as the start answers
+    assert not start(2, words="check the timeout")["ok"]
 
 
 # ------------------------------------------------------------------ runs from before cards

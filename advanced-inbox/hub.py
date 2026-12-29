@@ -665,7 +665,8 @@ class Hub:
 
     def _cards_of(self, rows: list[dict]) -> dict[str, dict]:
         """Notice key -> the card to show on it, read from the board now. ``handed``: this very post was given to it. Else
-        it is the card the notice is about, or one still open for an earlier count."""
+        it is the card the notice is about, or one still open for an earlier count. One that could not be read comes first,
+        because a start is refused until it can be."""
         links: dict[tuple, list[dict]] = {}
         for link in self.runs.links():
             links.setdefault((link["notice"], link["since"]), []).append(link)
@@ -680,7 +681,8 @@ class Hub:
                 continue
             about = now[r["board"] or "", r["task"]] if r["task"] else None
             before = [now[k["board"], k["task"]] for k in want[r["key"]] if k["count"] < r["count"]]
-            found = about if about and about["open"] else next((c for c in reversed(before) if c["open"]), about)
+            near = ([about] if about else []) + before[::-1]  # in the order ``_hand`` looks at them
+            found = next((c for c in near if c["status"] == cards.UNKNOWN), None) or next((c for c in near if c["open"]), about)
             if found:
                 out[r["key"]] = {**found, "handed": False}
         return out
