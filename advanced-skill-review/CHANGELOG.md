@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.19
+
+- **New owner choice: Revise and prepare a new proposal.** It sends the skill decision to its author with the reviewer's concrete recommendation, checks and options, preserves grouped and replacement scope, and never applies or approves the original. The revised proposal still needs an explicit owner decision. Review all marks its recommended choice inline as `(Recommended)` while keeping the choice value unchanged.
+
 ## 1.7.18
 
 - **`/skill-review` no longer times out in Desktop.** Desktop ends a slash command after 30 seconds, for all its questions together, so the review failed while you were reading. In a Desktop chat with a daily review waiting, the command now starts the Review all agent turn in that chat, and every question carries a recommendation with a reason. It needs `plugins.entries.advanced-skill-review.allow_gateway_injection: true`; without it the command asks as before. Terminals and messaging chats are unchanged.

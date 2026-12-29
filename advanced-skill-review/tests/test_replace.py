@@ -102,7 +102,8 @@ def test_both_staging_orders_are_one_question(plugin, hermes, monkeypatch, inbox
     new, gone = stage_pair(plugin, monkeypatch, prof, delete_first=delete_first)
     key, kw = ask(plugin, root, inbox)
     assert len(inbox["asks"]) == 1 and key.startswith(f"skill-review:coding:{new}:g")
-    assert kw["options"] == ["Replace", "Add new and keep old", "Reject both", "Send back to improve"]
+    assert kw["options"] == ["Replace", "Add new and keep old", "Reject both", "Revise and prepare a new proposal",
+                            "Send back to improve"]
     assert kw["title"] == f"Skill: {NEW} replaces {OLD} (coding)"
     assert f"Adds: {NEW}" in kw["text"] and f"Removes: {OLD}" in kw["text"]
     assert new in kw["text"] and gone in kw["text"]

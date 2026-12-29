@@ -59,7 +59,7 @@ def test_compatible_edits_are_one_decision_and_both_apply(plugin, hermes, monkey
     patch(monkeypatch, prof, "Bravo step.", "Bravo step, logged.")
     run(plugin, root)
     [(key, kw)] = inbox["asks"]
-    assert kw["options"] == ["Approve", "Reject", "Send back to improve"] and "2 pending changes" in kw["text"]
+    assert kw["options"] == ["Approve", "Reject", "Revise and prepare a new proposal", "Send back to improve"] and "2 pending changes" in kw["text"]
     assert skill.read_text() == SKILL  # nothing is written before the owner answers
     inbox["answers"][key] = "Approve"
     plugin.inbox_pass(root)

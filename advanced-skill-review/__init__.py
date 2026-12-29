@@ -619,7 +619,7 @@ def _reject_label(group: consolidate.Group) -> str:
 
 
 def _options(group: consolidate.Group, revisable: bool) -> list[str]:
-    tail = [SEND_BACK] if revisable else []
+    tail = [REVISE_PREPARE, SEND_BACK] if revisable else []
     if group.replacement:
         return [REPLACE, KEEP_OLD, _reject_label(group)] + tail
     if not group.conflict:
@@ -753,7 +753,14 @@ def _approve_group(root: Path, group: consolidate.Group,
 
 def _answer_group(root: Path, group: consolidate.Group, choice: str,
                   validate: Optional[Callable[[], bool]] = None) -> tuple[bool, str]:
-    """Return the decision outcome and its message."""
+    """Apply or route one skill choice; revision choices enqueue work without applying the proposal."""
+    if choice in ("revise_prepare", "send_back"):
+        if validate is not None and not validate():
+            return False, "That decision changed. List again before deciding."
+        why = _changed(root, group)
+        if why:
+            return False, f"{', '.join(group.ids)}: not sent back, {why}."
+        return True, _request_revision(root, group.leader, SEND_BACK)
     if choice.startswith("use_"):
         kept = group.choose(int(choice[4:]))
         if kept is None:
@@ -1341,7 +1348,7 @@ def _choice(picked: str) -> Optional[str]:
     if picked.startswith("Use #") and picked[5:].isdigit():
         return f"use_{picked[5:]}"
     return {"Approve": "approve", "Reject": "reject", "Reject all": "reject", "Reject both": "reject",
-            REPLACE: "replace", KEEP_OLD: "keep_old"}.get(picked)
+            REVISE_PREPARE: "revise_prepare", REPLACE: "replace", KEEP_OLD: "keep_old"}.get(picked)
 
 
 def _inbox_skill_answer(root: Path, group: consolidate.Group, key: str, picked: str) -> None:
@@ -1644,6 +1651,7 @@ def _decide(root: Path, rec: dict, action: str, result_note: str = "", *, close_
 
 
 SEND_BACK = "Send back to improve"
+REVISE_PREPARE = "Revise and prepare a new proposal"
 HOW_TO_COMMENT = ("Text typed instead of a choice cannot be read here; send a skill back with "
                   "/skill-review revise <id> <what to change>.")
 SEND_BACK_BRIEF = "Bring it up to date with the live skill and improve it, or retire it."
@@ -1785,13 +1793,16 @@ def _choices(exp: Optional[dict] = None) -> list[dict]:
 
 
 def _group_choices(group: consolidate.Group) -> list[dict]:
+    revision = [{"value": "revise_prepare", "label": REVISE_PREPARE},
+                {"value": "send_back", "label": SEND_BACK}]
     if group.replacement:
         return [{"value": "replace", "label": REPLACE}, {"value": "keep_old", "label": KEEP_OLD},
-                {"value": "reject", "label": _reject_label(group)}, {"value": "skip", "label": "Skip for now"}]
+                {"value": "reject", "label": _reject_label(group)}, *revision,
+                {"value": "skip", "label": "Skip for now"}]
     if not group.conflict:
-        return _choices()
+        return _choices()[:-1] + revision + _choices()[-1:]
     return ([{"value": f"use_{i}", "label": f"Use #{i}"} for i in range(1, len(group.distinct) + 1)]
-            + [{"value": "reject", "label": "Reject all"}, {"value": "skip", "label": "Skip for now"}])
+            + [{"value": "reject", "label": "Reject all"}, *revision, {"value": "skip", "label": "Skip for now"}])
 
 
 def _question(root: Path, group: consolidate.Group, fresh: dict) -> tuple[str, list[dict]]:

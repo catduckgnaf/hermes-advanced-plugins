@@ -257,7 +257,8 @@ def test_review_walks_skills_memory_then_failures_and_resolves(plugin, hermes, m
     tick(plugin, root, 9, 8)
     out, asked = run_review(plugin, monkeypatch, ["Approve", "Approve", "Retry"], "daily")
     assert [labels for _, labels in asked] == [
-        ["Approve", "Reject", "Send back to improve", "Skip for now"], ["Approve", "Reject", "Skip for now"],
+        ["Approve", "Reject", "Revise and prepare a new proposal", "Send back to improve", "Skip for now"],
+        ["Approve", "Reject", "Revise and prepare a new proposal", "Send back to improve", "Skip for now"],
         ["Retry", "Reject", "Skip for now"]]
     assert "tea-timer" in asked[0][0] and "Likes ferns." in asked[1][0] and "the folder is locked" in asked[2][0]
     assert not any("recommend" in q.lower() for q, _ in asked)
@@ -491,7 +492,7 @@ def test_conflicts_offer_use_n(plugin, hermes, monkeypatch, daily):
     tick(plugin, root, 9, 8)
     assert "conflict" in items(daily)[0][1]
     _, asked = run_review(plugin, monkeypatch, ["Use #2"], "daily")
-    assert asked[0][1] == ["Use #1", "Use #2", "Reject all", "Send back to improve", "Skip for now"]
+    assert asked[0][1] == ["Use #1", "Use #2", "Reject all", "Revise and prepare a new proposal", "Send back to improve", "Skip for now"]
     assert "Alpha step two." in skill.read_text() and pending(root) == []
 
 
@@ -585,7 +586,35 @@ def test_tool_form_asks_once_with_reason_and_recommendation_first(plugin, hermes
              "fingerprint": item["fingerprint"], "choice": "reject", "reason": "Conflicts with live skill"}))
     assert result["ok"] and len(asked) == 1
     assert "Conflicts with live skill" in asked[0]["question"]
-    assert asked[0]["choices"][0].startswith("Reject")
+    assert asked[0]["choices"][0] == "Reject (Recommended)"
+
+
+def test_grouped_tool_recommendation_marks_revision_first_without_changing_its_value(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    live_skill(root)
+    first = patch(monkeypatch, root, "Alpha step.", "Alpha step one.")
+    second = patch(monkeypatch, root, "Alpha step.", "Alpha step two.")
+    tick(plugin, root, 9, 8)
+    item = plugin.daily.listing(root)["items"][0]
+    seen = []
+
+    try:
+        from tools.mcp.elicitation import bound_form_asker
+    except ImportError:
+        from tools.mcp_elicitation_form import bound_form_asker
+
+    def asker(questions):
+        choices = questions[0]["choices"]
+        seen.extend(choices)
+        return {"answers": {"q0": choices[0]}}
+
+    with bound_form_asker(asker):
+        result = json.loads(plugin.daily.review_tool({"operation": "decide", "ids": item["ids"],
+            "fingerprint": item["fingerprint"], "choice": "revise_prepare", "reason": "Reconcile both"}))
+    assert result["ok"] and seen[0] == "Revise and prepare a new proposal (Recommended)"
+    assert seen.count("Revise and prepare a new proposal (Recommended)") == 1
+    assert pending(root) == sorted([first, second])
+    assert all(saved(root)["proposals"][f"default:{pid}"]["revision"] for pid in (first, second))
 
 
 def test_tool_without_form_asker_fails_closed(plugin, hermes, monkeypatch, daily):

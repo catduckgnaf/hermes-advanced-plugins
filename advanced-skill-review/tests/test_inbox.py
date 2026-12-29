@@ -61,7 +61,7 @@ def test_skill_proposal_becomes_an_inbox_only_question_once(plugin, hermes, monk
     plugin.inbox_pass(root)
     [(key, kw)] = inbox["asks"]
     assert key == f"skill-review:coding:{pid}:inbox"
-    assert kw["inbox_only"] and kw["options"] == ["Approve", "Reject", "Send back to improve"]
+    assert kw["inbox_only"] and kw["options"] == ["Approve", "Reject", "Revise and prepare a new proposal", "Send back to improve"]
     assert kw["title"] == "Skill: demo-a (coding)" and pid in kw["text"]
 
 
