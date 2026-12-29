@@ -1,13 +1,11 @@
 # Changelog
 
-## 1.7.20
-
-- **Fixable reviewed drafts go back before owner approval.** Daily review and Review all automatically route concrete reviewer checks and options to the owning profile, suppress the original while revision is pending, and leave the replacement for a fresh review and explicit owner decision. Automatic reviewer revisions use the existing weekly cap and are never applied or approved.
-- Manual `Revise and prepare a new proposal` remains a separate owner choice. Grouped decisions create one revision request and preserve the grouped scope.
-
 ## 1.7.19
 
-- **New owner choice: Revise and prepare a new proposal.** It sends the skill decision to its author with the reviewer's concrete recommendation, checks and options, preserves grouped and replacement scope, and never applies or approves the original. The revised proposal still needs an explicit owner decision. Review all marks its recommended choice inline as `(Recommended)` while keeping the choice value unchanged.
+- **A draft that only needs corrections goes back to its author before you are asked.** In Review all, the agent passes its concrete `corrections`; with `review_first`, the reviewer records them. The author gets one revision request with them, the original leaves your queue, and the replacement is reviewed again before you decide it. Nothing is applied or approved on the way. A review without corrections, or one written for different content, never sends anything back by itself.
+- **It is limited.** A proposal goes back this way once, and a skill at most `max_revision_rounds` times in 7 days, also when its replacement has another name. After that, or when the request fails, you are asked and the question says why.
+- **New choice: Revise and prepare a new proposal.** It replaces "Send back to improve" everywhere a skill is decided, and passes on the reviewer's points and the agent's reason. Grouped changes make one request. An answer to a question asked before the update still counts.
+- **The recommended choice in Review all says "(Recommended)"**, and stays first. In Desktop, picking it counts as that choice, not as a typed comment.
 
 ## 1.7.18
 
