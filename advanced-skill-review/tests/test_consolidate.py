@@ -130,7 +130,7 @@ def test_conflicting_edits_need_resolution_and_keep_one(plugin, hermes, monkeypa
     run(plugin, root)
     [(key, kw)] = inbox["asks"]
     assert kw["title"].startswith("Needs resolution:")
-    assert kw["options"] == ["Use #1", "Use #2", "Reject all", "Send back to improve"]
+    assert kw["options"] == ["Use #1", "Use #2", "Reject all", "Revise and prepare a new proposal", "Send back to improve"]
     out = plugin.ctx.commands["skill-review"]("approve all --yes")
     assert "Skipped: 2" in out and skill.read_text() == SKILL and len(pending(prof)) == 2
     inbox["answers"][key] = "Use #2"

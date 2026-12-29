@@ -409,7 +409,7 @@ def test_a_link_without_a_pending_removal_is_a_note(plugin, hermes, monkeypatch,
     new = stage_skill(monkeypatch, prof, NEW)
     assert explain(plugin, new, replaces=[OLD])["ok"]
     key, kw = ask(plugin, root, inbox)
-    assert kw["options"] == ["Approve", "Reject", "Send back to improve"]
+    assert kw["options"] == ["Approve", "Reject", "Revise and prepare a new proposal", "Send back to improve"]
     assert f"Said to replace {OLD}" in kw["text"]
     inbox["answers"][key] = "Approve"
     plugin.inbox_pass(root)
