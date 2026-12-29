@@ -1189,7 +1189,9 @@ def _clear_settled_inbox_notices(conn, board: Optional[str]) -> None:
         return
     try:
         # Serialize the status decision with concurrent board updates through the Inbox clear.
-        conn.execute("BEGIN IMMEDIATE")
+        # A caller may already have an open write transaction; it already holds the lock.
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute("SELECT id, status FROM tasks").fetchall()
         inbox = sqlite3.connect(str(db_path))
         inbox.row_factory = sqlite3.Row
