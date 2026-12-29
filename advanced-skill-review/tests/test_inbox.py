@@ -83,6 +83,24 @@ def test_inbox_answers_apply_like_skill_review(plugin, hermes, monkeypatch, inbo
     assert not inbox["cleared"]
 
 
+def test_inbox_revision_answer_routes_once_without_applying(plugin, hermes, monkeypatch, inbox):
+    root, prof = hermes
+    pid = stage_skill(monkeypatch, prof, "demo-revise-inbox")
+    plugin.scan(root)
+    plugin.inbox_pass(root)
+    key = f"skill-review:coding:{pid}:inbox"
+    inbox["answers"][key] = "Revise and prepare a new proposal"
+    revisions = []
+    monkeypatch.setattr(plugin.actions, "revision_card", lambda *args, **kwargs: revisions.append((args, kwargs)) or "t_inbox_revision")
+    applied = []
+    monkeypatch.setattr(plugin.actions, "apply_decision", lambda *args, **kwargs: applied.append(args))
+    plugin.inbox_pass(root)
+    entry = json.loads((root / "plugin-data/advanced-skill-review/state.json").read_text())["proposals"][f"coding:{pid}"]
+    assert len(revisions) == 1 and revisions[0][0][1] == "coding"
+    assert entry["revision"]["card"] == "t_inbox_revision"
+    assert not applied and (prof / "pending/skills" / f"{pid}.json").exists()
+
+
 def test_nothing_is_asked_while_the_inbox_is_unused(plugin, hermes, monkeypatch, inbox):
     root, prof = hermes
     inbox["active"] = False
