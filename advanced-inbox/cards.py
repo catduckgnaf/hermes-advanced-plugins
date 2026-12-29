@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from typing import Any, Iterable, Optional
 
 from . import core, runs, work
@@ -110,8 +111,9 @@ def find(board: str, key: str) -> Optional[tuple[str, str]]:
 
 
 def says(body: str, instructions: str) -> bool:
-    """Whether a card was made with these instructions."""
-    return _no_pr_urls(instructions) in body
+    """Whether a card was made with exactly these instructions. The whole section is compared: the same words may also be
+    in the prompt, in the notice or inside other instructions."""
+    return not instructions or _no_pr_urls(work.SAID.format(said=instructions)) + "\nThe notice is between" in body
 
 
 def create(board: str, key: str, row: dict, profile: str, instructions: str, after: str = "") -> str:
@@ -124,8 +126,9 @@ def create(board: str, key: str, row: dict, profile: str, instructions: str, aft
     body = ("The owner of the Advanced Inbox asked for this from a notice. Put the result in this card's completion summary; "
             "it is shown on the notice.\n\n" + (f"Follow-up to Kanban card {after}, which is closed. Do only what is new.\n\n"
                                                  if after else "") + work.build_prompt(row, instructions))
+    title = work.session_title({**row, "title": _no_pr_urls(str(row["title"] or row["key"]))})
     with kbc.connect_closing(board=board) as conn:
-        return kb.create_task(conn, title=work.session_title(row), body=_no_pr_urls(body), assignee=profile,
+        return kb.create_task(conn, title=title, body=_no_pr_urls(body), assignee=profile,
                               created_by=core.PLUGIN, workspace_kind="scratch", idempotency_key=key, board=board)
 
 
@@ -133,8 +136,9 @@ def comment(board: str, task_id: str, row: dict, instructions: str) -> None:
     """The owner's words on a card that is still open. The same words for the same post are written once."""
     from hermes_cli import kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc
+    since = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(row["first_seen"]))  # tells a new post from a repeat
     said = _no_pr_urls(f"From the owner, on Advanced Inbox notice {' '.join(str(row['key']).split())} "
-                       f"(seen {row['count']} times):\n{instructions}")
+                       f"(seen {row['count']} times since {since} UTC):\n{instructions}")
     with kbc.connect_closing(board=board) as conn:
         if said.strip() not in [c.body for c in kb.list_comments(conn, task_id) if c.author == core.PLUGIN]:
             kb.add_comment(conn, task_id, core.PLUGIN, said)

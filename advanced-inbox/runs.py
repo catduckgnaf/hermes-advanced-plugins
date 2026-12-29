@@ -78,7 +78,13 @@ def public(row: Optional[dict]) -> Optional[dict]:
     out["cancel_requested"] = bool(out["cancel_requested"])
     out["handoff"] = bool(out["handoff"])
     out["active"] = out["state"] in ACTIVE
+    out["waiting"] = never_left(row)
     return out
+
+
+def never_left(row: dict) -> bool:
+    """An older run still waiting for a window to send it. No window does that any more, so it gives way to a card."""
+    return row["state"] in ACTIVE and not row["admission_id"] and not row["sending"]
 
 
 class Runs:

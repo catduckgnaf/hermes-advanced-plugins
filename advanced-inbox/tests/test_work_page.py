@@ -253,7 +253,7 @@ const picked = t => all(t, n => n.type === __t.Select)[0].props.value
 const hint = over => text(all(form(over)(), n => n.props?.className === 'acl-work-note'))
 const card = (status, over = {}) => ({ id: 't_1', board: 'default', status, profile: 'garden', result: '', open: !['done', 'archived', 'missing', 'unknown'].includes(status), handed: true, ...over })
 const STATES = { none: {}, about: { card: card('blocked', { handed: false }) }, handed: { card: card('ready') }, done: { card: card('done') },
-  unknown: { card: card('unknown') }, active: { run: { state: 'running', active: true } }, finished: { run: { state: 'completed' } }, failed: { run: { state: 'failed' } } }
+  unknown: { card: card('unknown') }, active: { run: { state: 'running', active: true } }, waiting: { run: { state: 'queued', active: true, waiting: true } }, finished: { run: { state: 'completed' } }, failed: { run: { state: 'failed' } } }
 out.plans = Object.fromEntries(Object.entries(STATES).map(([name, over]) => {
   const f = form(over)
   const main = () => buttons(f()).at(-1).props
@@ -355,11 +355,12 @@ def test_no_hidden_session_can_be_started_from_the_page():
 def test_the_form_says_what_the_button_does(page):
     label = {name: got[0] for name, got in page["plans"].items()}
     assert label == {"none": "Run in background", "about": "Use its card", "handed": "Add to card", "done": "Open follow-up card",
-                     "unknown": "Run in background", "active": "Run in background", "finished": "Open follow-up card", "failed": "Run in background"}
+                     "unknown": "Run in background", "active": "Run in background",
+                     "waiting": "Run in background", "finished": "Open follow-up card", "failed": "Run in background"}
     # disabled with no instructions, then with some
     assert {name: got[1:3] for name, got in page["plans"].items()} == {
         "none": [False, False], "about": [False, False], "handed": [True, False], "done": [True, False],
-        "unknown": [True, True], "active": [True, True], "finished": [True, False], "failed": [False, False]}
+        "unknown": [True, True], "active": [True, True], "waiting": [False, False], "finished": [True, False], "failed": [False, False]}
     assert "even with this app closed" in page["plans"]["none"][3] and "t_1" in page["plans"]["about"][3]
 
 

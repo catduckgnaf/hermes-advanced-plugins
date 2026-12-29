@@ -137,6 +137,32 @@ def test_new_words_are_not_lost_with_the_record(env):
     assert len(comments(card)) == 1 and "and the second feed" in comments(card)[0]
 
 
+@pytest.mark.parametrize("first, then", [("", "smallest change"), ("do not deploy", "deploy"), ("", "2 of 5 sources failed.")])
+def test_words_found_elsewhere_on_the_card_are_still_new_words(env, first, then):
+    post()
+    card = start(words=first)["card"]["id"]
+    (env / "runs.db").unlink()
+    assert start(words=then)["card"]["id"] == card
+    assert len(comments(card)) == 1 and comments(card)[0].endswith(then)
+
+
+def test_the_same_words_for_a_new_post_of_the_notice_are_written_again(env):
+    task = make()
+    post(task=task, board="default")
+    start(words="check the timeout")
+    with core.Store() as st:  # cleared and posted anew: the same key and count, another post
+        st.db.execute("UPDATE notice SET first_seen=first_seen+60 WHERE key=?", (KEY,))
+    start(words="check the timeout")
+    start(words="check the timeout")
+    assert len(comments(task)) == 2
+
+
+def test_a_pull_request_link_in_the_title_does_not_hold_the_card(env):
+    post(title="CI failed: https://github.com/o/r/pull/7")
+    start()
+    assert tasks()[0].title == "Inbox: CI failed: o/r#7"
+
+
 def test_status_and_result_are_read_from_the_board_after_a_reload(env):
     post()
     card = start()["card"]["id"]
@@ -183,9 +209,22 @@ def test_a_board_that_fails_starts_nothing(env, monkeypatch):
             raise sqlite3.OperationalError("disk I/O error")
         m.setattr(kb, "create_task", broken)
         out = start()
-    assert not out["ok"] and "nothing was started" in out["message"]
+    assert not out["ok"] and "never makes a second card" in out["message"]
     refused(before)
     assert start()["created"]  # and it can simply be tried again
+
+
+def test_a_failure_after_the_card_exists_does_not_say_that_nothing_was_started(env, monkeypatch):
+    post()
+    card = start()["card"]["id"]
+    (env / "runs.db").unlink()
+    with monkeypatch.context() as m:
+        def broken(*_, **__):
+            raise sqlite3.OperationalError("disk I/O error")
+        m.setattr(runbook.Runs, "save_link", broken)
+        out = start()
+    assert not out["ok"] and "nothing was started" not in out["message"] and "may already" in out["message"]
+    assert start()["card"]["id"] == card and len(tasks()) == 1
 
 
 def test_a_profile_that_does_not_exist_gets_no_card(env):
@@ -327,6 +366,8 @@ def legacy(state="queued", **over):
 def test_a_handoff_nobody_started_is_never_run_and_gives_way_to_a_card(env):
     post()
     rid = legacy(handoff=1)
+    review = importlib.import_module("advanced_inbox.review")
+    assert item()["run"]["waiting"] is True and "work" in [c["value"] for c in review._choices([item()])]
     assert not hasattr(hub(), "run_claim") and tasks() == []
     assert start()["created"] and runbook.Runs().get(rid)["state"] == "cancelled"
 
@@ -335,6 +376,7 @@ def test_a_handoff_nobody_started_is_never_run_and_gives_way_to_a_card(env):
 def test_an_older_run_that_may_still_work_gets_no_card_beside_it(env, over):
     post()
     rid = legacy(**over)
+    assert item()["run"]["waiting"] is False
     out = start(words="again")
     assert out["ok"] and not out["created"] and out["run"]["id"] == rid and tasks() == []
     assert runbook.Runs().get(rid)["cancel_requested"] == 0  # asking for a card does not stop it

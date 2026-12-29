@@ -147,7 +147,7 @@ def _skill_item(item: dict) -> bool:
 def _work_label(item: dict) -> str:
     """What Work on it would do with this notice now, or "" when it has nothing to offer: a card or run has it already."""
     run, card = item.get("run") or {}, item.get("card") or {}
-    if card.get("status") == "unknown" or (card.get("open") and card.get("handed")) or run.get("active"):
+    if card.get("status") == "unknown" or (card.get("open") and card.get("handed")) or (run.get("active") and not run.get("waiting")):
         return ""
     if card.get("open"):
         return f"Use its open card {card['id']}"

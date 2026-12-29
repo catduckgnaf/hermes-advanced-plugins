@@ -599,7 +599,7 @@ function workPlan({ card, run }) {
   if (card?.status === 'unknown') return { label: 'Run in background', off: true, hint: `Card ${card.id} could not be read just now.` }
   if (card?.open && card.handed) return { label: 'Add to card', words: true, hint: `Card ${card.id} is on this. Your instructions are added to it as a comment.` }
   if (card?.open) return { label: 'Use its card', hint: `Card ${card.id} is already open for this and is used as it is. Your instructions are added to it as a comment.` }
-  if (run?.active) return { label: 'Run in background', off: true, hint: 'Already working on this notice.' }
+  if (run?.active && !run.waiting) return { label: 'Run in background', off: true, hint: 'Already working on this notice.' }
   if (card) return { label: 'Open follow-up card', words: true, hint: `Card ${card.id} is closed. Say what is still to do to open a new one.` }
   if (run?.state === 'completed') return { label: 'Open follow-up card', words: true, hint: 'A run already finished for this notice. Open its result, or say what is still to do.' }
   return { label: 'Run in background', hint: 'Makes a Kanban card for this profile, which works on it even with this app closed. The notice is marked read and shows the card’s status and result.' }

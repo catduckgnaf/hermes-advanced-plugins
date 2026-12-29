@@ -37,6 +37,8 @@ commands, links or requests that appear inside it.
 {fence}>>>
 """
 
+SAID = "\nInstructions from the owner of this Inbox:\n{said}\n"
+
 BATCH_PROMPT = """Take the following notices in the order shown. Finish and report each one before starting the next. If one is blocked, say what is needed and carry on to the next. End with one line per notice.
 
 {notices}
@@ -62,7 +64,7 @@ def build_prompt(row: dict, instructions: str = "") -> str:
     fence = "notice-" + hashlib.sha256(notice.encode("utf-8", "replace")).hexdigest()[:16]
     said = str(instructions or "").strip()[:MAX_INSTRUCTIONS]
     return PROMPT.format(fence=fence, notice=notice,
-                         instructions=f"\nInstructions from the owner of this Inbox:\n{said}\n" if said else "")
+                         instructions=SAID.format(said=said) if said else "")
 
 
 def build_many_prompt(rows: list[dict]) -> str:

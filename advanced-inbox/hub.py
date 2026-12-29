@@ -754,8 +754,8 @@ class Hub:
                 out = self._hand(row, profile, said)
         except Exception as exc:
             log.warning("work on %s could not be handed to Kanban: %s", row["key"], exc)
-            return {"ok": False, "message": "The Kanban board or the Inbox's own record did not answer, so nothing was "
-                                            "started. Trying again never makes a second card."}
+            return {"ok": False, "message": "The Kanban board or the Inbox's own record did not answer. A card may already "
+                                            "have been made; trying again uses it and never makes a second card."}
         if out.pop("handed", False):
             # A card that waits for a decision still needs him, so its notice stays unread.
             if out["card"]["open"] and out["card"]["status"] not in cards.NEEDS_OWNER:
@@ -835,7 +835,7 @@ class Hub:
         """A background run 0.4.8 or older recorded for this post: the answer when it stands in the way of a card. One that
         never left the Inbox is closed, so no window still open can start it beside the card."""
         if run["state"] in runbook.ACTIVE:
-            if not run["admission_id"] and not run["sending"]:
+            if runbook.never_left(run):
                 run = self.runs.cancel(run["id"])
                 if run is None:
                     raise OSError("the run record could not be written")
