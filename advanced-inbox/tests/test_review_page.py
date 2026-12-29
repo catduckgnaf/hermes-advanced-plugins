@@ -68,6 +68,7 @@ const page = (review_all, saved = {}, over = {}) => {
     spooled: 0, hidden_wait_released: 0, review_all, ...over }
   return mount(__t.InboxPage, { ctx })
 }
+const selection = t => all(t, n => n.props?.className === 'acl-inbox-selection')[0]
 const bulk = t => all(t, n => n.props?.className === 'acl-inbox-bulk')[0]
 const drawItem = t => { const p = all(t, n => n.type === __t.Item).find(n => n.props.item.key === daily.key).props; return names(mount(__t.Item, p)()) }
 
@@ -100,10 +101,36 @@ for (const profile of ['garden', 'removed']) {
   reset()
   const one = notice('cron:one', { profile }), live = page(false, {}, { items: [one] })
   all(live(), n => n.type === __t.Item)[0].props.onSelect(one)
-  const open = buttons(bulk(live()))[0]
+  const open = buttons(selection(live()))[0]
   open.props.onClick(); await settle()
   out.many.push([open.props.children, open.props.disabled, rest[0][0], rest[0][1].profile])
 }
+
+// The profile picker of the selection row, and how long a choice lasts.
+reset(); globalThis.__profiles = ['default', 'garden', 'kitchen']
+answer['/work-many'] = body => ({ ok: true, profile: body.profile, prompt: 'SEVERAL', skipped: [], notices: [] })
+host.newChat = async p => { front.push(['newChat', p]) }
+host.composer = { getDraft: async () => '', setDraft: async (id, text) => { front.push(['setDraft', id, text]); return true } }
+const [a, b, c] = [notice('cron:a'), notice('cron:b'), notice('cron:c', { profile: 'kitchen' })]
+const many = page(true, {}, { items: [a, b, c] })
+const toggle = item => all(many(), n => n.type === __t.Item)[0].props.onSelect(item)
+const opener = () => buttons(selection(many())).find(b => /^Open /.test(b.props.children)).props
+const picker = () => all(selection(many()), n => n.type === __t.Select)[0]
+const choose = p => picker().props.onValueChange(p)
+const press = name => buttons(selection(many())).find(b => b.props.children === name).props.onClick()
+const label = () => [opener().children, picker().props.value]
+out.noSelection = selection(many()) === undefined
+out.defaults = [a, c, b].map(item => { toggle(item); return label() })
+out.offered = all(picker(), n => n.type === __t.SelectItem).map(n => n.props.value)
+out.rows = [names(selection(many())), names(bulk(many())), all(bulk(many()), n => n === selection(many())).length]
+choose('kitchen'); out.chosen = label()
+toggle(b); out.keptOnRemove = label(); toggle(b); out.keptOnAdd = label()
+opener().onClick(); await settle()
+out.opened = [rest.find(r => r[0] === '/work-many')[1].profile, front, selection(many()) === undefined]
+toggle(a); out.afterOpen = label()
+choose('kitchen'); press('Unselect'); toggle(a); out.afterUnselect = label()
+choose('kitchen'); toggle(a); toggle(a); out.afterLastRemoved = label()
+choose('kitchen'); globalThis.__profiles = ['default', 'garden']; out.choiceGone = label()
 console.log(JSON.stringify(out))
 process.exit(0)
 """
@@ -115,14 +142,14 @@ def page(tmp_path_factory):
     names = [n.strip() for n in re.search(r"import\s*\{([^}]*)\}\s*from\s*'@hermes/plugin-sdk'", SRC).group(1).split(",") if n.strip()]
     special = {"atom": "v => { let x = v; return { get: () => x, set: n => { x = n } } }", "host": "{}",
                "queryClient": "{ invalidateQueries() {} }", "KANBAN_CARD_AREAS": "{ badges: 'b' }",
-               "useQuery": "o => ({ data: o.queryKey[1] === 'profiles' ? ['garden'] : globalThis.__query, isSuccess: true })",
+               "useQuery": "o => ({ data: o.queryKey[1] === 'profiles' ? (globalThis.__profiles || ['garden']) : globalThis.__query, isSuccess: true })",
                "useMutation": "() => ({ isPending: false, mutate() {} })"}
     (tmp / "sdk.mjs").write_text("\n".join(f"export const {n} = {special.get(n) or f'function {n}() {{ return null }}'}" for n in names))
     (tmp / "react.mjs").write_text("export const useState = v => globalThis.__useState(v)")
     (tmp / "jsx.mjs").write_text("export const jsx = (type, props, key) => ({ type, props, key }); export const jsxs = jsx")
     source = (SRC.replace("'@hermes/plugin-sdk'", "'./sdk.mjs'").replace("from 'react'", "from './react.mjs'")
               .replace("'react/jsx-runtime'", "'./jsx.mjs'"))
-    (tmp / "plugin.mjs").write_text(source + "\nexport const __t = { InboxPage, Item, Button, reviewAll }\n", encoding="utf-8")
+    (tmp / "plugin.mjs").write_text(source + "\nexport const __t = { InboxPage, Item, Button, Select, SelectItem, reviewAll }\n", encoding="utf-8")
     shutil.copy(Path(__file__).with_name("desktop_gateway.mjs"), tmp)
     (tmp / "run.mjs").write_text(HARNESS, encoding="utf-8")
     done = subprocess.run(["node", "run.mjs"], cwd=tmp, text=True, capture_output=True, timeout=60)
@@ -160,3 +187,38 @@ def test_a_refused_review_opens_nothing_and_says_why(page):
 def test_the_batch_button_opens_the_profile_it_names(page):
     assert page["many"] == [["Open 1 in one chat in garden", False, "/work-many", "garden"],
                             ["Open 1 in one chat in home", False, "/work-many", "home"]]
+
+
+def test_a_mixed_selection_starts_where_most_of_it_belongs_else_in_default(page):
+    assert page["defaults"] == [["Open 1 in one chat in garden", "garden"], ["Open 2 in one chat in default", "default"],
+                                ["Open 3 in one chat in garden", "garden"]]
+
+
+def test_the_picked_profile_is_offered_kept_while_the_selection_changes_and_opened(page):
+    assert page["offered"] == ["default", "garden", "kitchen"]
+    assert page["chosen"] == ["Open 3 in one chat in kitchen", "kitchen"]
+    assert page["keptOnRemove"] == ["Open 2 in one chat in kitchen", "kitchen"] and page["keptOnAdd"] == page["chosen"]
+    assert page["opened"] == ["kitchen", [["newChat", "kitchen"], ["setDraft", "new", "SEVERAL"]], True]
+
+
+def test_the_picked_profile_is_forgotten_once_the_selection_is_empty_or_it_cannot_be_reached(page):
+    fresh = ["Open 1 in one chat in garden", "garden"]
+    assert page["afterOpen"] == page["afterUnselect"] == page["afterLastRemoved"] == page["choiceGone"] == fresh
+
+
+def test_selection_actions_have_their_own_row_apart_from_the_section_actions(page):
+    selected, section, nested = page["rows"]
+    assert selected == ["Open 3 in one chat in garden", "Mark read", "Snooze 1d", "Clear", "Unselect"]
+    assert section == ["Review all 3", "Mark all read", "Clear read"] and nested == 0
+    assert page["noSelection"] is True
+
+
+def test_the_first_row_moves_its_checkbox_as_far_as_its_title_and_dot():
+    def px(selector, prop):
+        rule = re.search(r"^" + re.escape(selector) + r"\{([^}]*)\}", SRC, re.M)
+        assert rule, selector
+        return int(re.search(rf"(?:^|;){prop}:(\d+)px", rule.group(1)).group(1))
+
+    title = px(".acl-item", "padding") - px(".acl-item:first-child", "padding-top")
+    assert title == px(".acl-item-dot", "top") - px(".acl-item:first-child .acl-item-dot", "top")
+    assert title == px(".acl-item-select", "top") - px(".acl-item:first-child .acl-item-select", "top")

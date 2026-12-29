@@ -202,11 +202,22 @@ def test_work_many_answers_with_identities_only(env):
 
 @pytest.mark.parametrize("first, second, asked, opens", [
     ("garden", "garden", None, "garden"), ("garden", "garden", "default", "default"),  # the page cannot reach garden
-    ("garden", "kitchen", None, "home"), ("garden", "", None, "home"),                 # mixed: the active profile
+    ("garden", "kitchen", None, "default"), ("garden", "", None, "default"),           # a tie: never the active profile
+    ("garden", "kitchen", "kitchen", "kitchen"),                                     # the picked one
     ("", "", None, "default"), ("../x", "../x", None, "default")])
 def test_work_many_picks_a_profile_as_one_notice_does(env, monkeypatch, first, second, asked, opens):
     monkeypatch.setattr(core, "active_profile", lambda: "home")
     assert hub().work_many(pair(first, second), asked)["profile"] == opens
+
+
+@pytest.mark.parametrize("third, opens", [("garden", "garden"), ("kitchen", "kitchen"), ("", "default"), ("../x", "default")])
+def test_work_many_opens_a_mix_where_most_of_the_notices_belong(env, monkeypatch, third, opens):
+    monkeypatch.setattr(core, "active_profile", lambda: "home")
+    chosen = pair("garden", "kitchen")
+    with core.Store() as st:
+        st.post({"key": "cron:third", "section": "cron", "title": "Third", "text": "third notice", "profile": third})
+    chosen.append({k: row("cron:third")[k] for k in ("key", "count", "last_seen")})
+    assert hub().work_many(chosen)["profile"] == opens
 
 
 def test_work_many_refuses_a_bad_profile(env):

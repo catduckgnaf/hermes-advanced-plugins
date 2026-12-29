@@ -151,6 +151,15 @@ out.profileNames = [
   __t.selectedProfileName([{ profile: 'removed' }, { profile: 'removed' }], reachable, 'home'),
   __t.selectedProfileName([{ profile: 'removed' }], [], 'home'),
 ]
+const from = (...profiles) => profiles.map(profile => ({ profile }))
+out.mixedNames = {
+  most: __t.selectedProfileName(from('kitchen', 'garden', 'garden'), reachable, 'home'),
+  mostUnnamed: __t.selectedProfileName(from('garden', '', 'default'), reachable, 'garden'),
+  tie: __t.selectedProfileName(from('garden', 'kitchen'), reachable, 'garden'),
+  mostUnreachable: __t.selectedProfileName(from('removed', 'removed', 'garden'), reachable, 'home'),
+  noDefault: __t.selectedProfileName(from('removed', 'kitchen', 'garden', 'garden', 'removed', 'removed'), ['garden', 'home', 'kitchen'], 'home'),
+  noneReachable: __t.selectedProfileName(from('removed', 'gone'), ['home'], 'home'),
+}
 out.selectionOrder = __t.selectedNotices([
   { key: 'cron:first', count: 1, last_seen: 1000, type: 'notice' },
   { key: 'cron:second', count: 2, last_seen: 2000, type: 'notice' },
@@ -425,8 +434,10 @@ def test_open_in_new_chat_marks_the_notice_read_only_after_the_chat_opens(page):
     assert [r[0] for r in page["draftNoBoxRest"]] == ["/work-prompt"]
 
 
-def test_batch_chat_profile_falls_back_as_one_notice_does_and_a_mix_opens_in_the_active_one(page):
-    assert page["profileNames"] == ["garden", "home", "home", "default", "default", "home"]
+def test_batch_chat_profile_falls_back_as_one_notice_does_and_a_mix_never_opens_in_an_unrelated_one(page):
+    assert page["profileNames"] == ["garden", "default", "default", "default", "default", "home"]
+    assert page["mixedNames"] == {"most": "garden", "mostUnnamed": "default", "tie": "default", "mostUnreachable": "default",
+                                  "noDefault": "garden", "noneReachable": "default"}
     assert page["selectionOrder"] == ["cron:second", "cron:first"]
     assert page["integerSelectionOrder"] == ["10", "2"]
     assert page["clearedSelection"] == ["cron:cleared"]
