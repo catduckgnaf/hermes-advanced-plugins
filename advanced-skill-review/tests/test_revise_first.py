@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -11,7 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_consolidate import live_skill, patch, pending  # noqa: E402
-from test_daily_inbox import daily, run_review, saved, tick  # noqa: E402,F401  (fixture)
+from test_daily_inbox import at, daily, run_review, saved, tick  # noqa: E402,F401  (fixture)
 from test_inbox import inbox, stage_skill  # noqa: E402,F401  (fixture)
 
 REVISE = "Revise and prepare a new proposal"
@@ -282,3 +283,112 @@ def test_the_chat_command_sends_a_fixable_draft_back_first(plugin, hermes, monke
     review(plugin, pid)
     out, asked = run_command(plugin, monkeypatch, [])
     assert asked == [] and len(sent) == 1 and "sent back for revision" in out and pending(author) == [pid]
+
+
+# --------------------------------------------------------------------------- when it cannot go back
+
+def broken_board(plugin, monkeypatch):
+    def broken(*_, **__):
+        raise RuntimeError("the board is locked")
+    monkeypatch.setattr(plugin.actions, "revision_card", broken)
+
+
+@pytest.fixture
+def questions(plugin, hermes, inbox):
+    """review_first with one Inbox question per proposal."""
+    plugin.ctx.profile_name = "default"
+    plugin.ctx.settings.update(review_first="default", explain_wait_minutes=0, review_wait_hours=10 ** 6,
+                               all_profiles=True, inbox="on")
+    return inbox
+
+
+@pytest.mark.parametrize("blocked, why", [("limit", "the limit of 0"), ("failed", "the board is locked")])
+def test_the_inbox_question_says_why_a_draft_was_not_sent_back(plugin, hermes, monkeypatch, questions, blocked, why):
+    root, author = hermes
+    pid = stage_skill(monkeypatch, author, "tea-timer")
+    review(plugin, pid)
+    if blocked == "limit":
+        used_up(plugin)
+    else:
+        broken_board(plugin, monkeypatch)
+    tick(plugin, root, 9, 8)
+    [(_, asked)] = questions["asks"]
+    assert f"was not sent back automatically: {why}" in " ".join(asked["text"].split())
+    assert asked["text"].index("not sent back") < asked["text"].index(FIXES)  # a long proposal cannot cut it off
+    assert REVISE in asked["options"] and pending(author) == [pid]
+
+
+def test_an_inbox_draft_goes_back_when_the_scan_does_not_send_it(plugin, hermes, monkeypatch, questions, sent):
+    root, author = hermes
+    pid = stage_skill(monkeypatch, author, "tea-timer")
+    review(plugin, pid)
+    plugin.ctx.settings["review_first"] = ""  # no reviewer any more: the scan sends nothing back
+    tick(plugin, root, 9, 8)
+    tick(plugin, root, 9, 9)
+    assert len(sent) == 1 and questions["asks"] == [] and pending(author) == [pid]
+
+
+def test_a_failed_request_is_in_the_digest_of_the_same_day(plugin, hermes, monkeypatch, reviewer):
+    root, author = hermes
+    pid = stage_skill(monkeypatch, author, "tea-timer")
+    review(plugin, pid)
+    broken_board(plugin, monkeypatch)
+    tick(plugin, root, 9, 8)
+    assert saved(root)["digest"]["keys"] == [f"coding:{pid}"]
+
+
+def test_a_draft_sent_back_is_not_in_the_digest(plugin, hermes, monkeypatch, reviewer, sent):
+    root, author = hermes
+    review(plugin, stage_skill(monkeypatch, author, "tea-timer"))
+    tick(plugin, root, 9, 8)
+    assert len(sent) == 1 and saved(root)["digest"]["keys"] == []
+
+
+def test_a_draft_the_owner_was_asked_about_stays_with_him(plugin, hermes, monkeypatch, reviewer, sent):
+    """The limit was reached when he was asked. Older rounds running out must not take it from his queue."""
+    root, author = hermes
+    pid = stage_skill(monkeypatch, author, "tea-timer")
+    review(plugin, pid)
+    with plugin.store.locked_state(root) as state:
+        state.setdefault("skills", {})["coding:tea-timer"] = {
+            "rounds": [{"at": at(plugin, 3, 8), "card": card} for card in ("t_a", "t_b")]}
+    tick(plugin, root, 9, 8)
+    tick(plugin, root, 12, 8)
+    assert sent == [] and saved(root)["digest"]["keys"] == [f"coding:{pid}"]
+
+
+def test_nobody_is_asked_while_the_request_is_being_made(plugin, hermes, monkeypatch, daily):
+    root, author = hermes
+    pid = stage_skill(monkeypatch, author, "tea-timer")
+    tick(plugin, root, 9, 8)
+    group = plugin._group_of(root, plugin.store.find(root, pid, all_profiles=True))
+    seen = []
+
+    def revision_card(*_, **__):  # what another process sees at this moment
+        assert not seen, "requested twice"
+        with plugin.store.locked_state(root) as state:
+            seen.append(plugin._decisions(root, state, plugin._proposals(root), time.time())[0])
+        seen.append(plugin._revise_first(root, group, FIXES)[0])
+        return "t_1"
+    monkeypatch.setattr(plugin.actions, "revision_card", revision_card)
+    assert plugin._revise_first(root, group, FIXES)[0]
+    assert seen == [[], True]
+
+
+def test_an_interrupted_request_reaches_the_owner_later(plugin, hermes, monkeypatch, daily):
+    root, author = hermes
+    pid = stage_skill(monkeypatch, author, "tea-timer")
+    tick(plugin, root, 9, 8)
+    group = plugin._group_of(root, plugin.store.find(root, pid, all_profiles=True))
+
+    def stopped(*_, **__):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(plugin.actions, "revision_card", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        plugin._revise_first(root, group, FIXES)
+    assert f"coding:{pid}" in plugin._held(root)
+    later = time.time() + plugin.APPLYING_TTL + 60
+    with plugin.store.locked_state(root) as state:
+        assert len(plugin._decisions(root, state, plugin._proposals(root), later)[0]) == 1
+    sent_back, why = plugin._revise_first(root, group, FIXES, now=later)
+    assert not sent_back and "interrupted" in why
