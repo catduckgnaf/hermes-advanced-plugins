@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_consolidate import live_skill, patch, pending  # noqa: E402
 from test_daily_inbox import at, daily, run_review, saved, tick  # noqa: E402,F401  (fixture)
+from test_exact_content import edit  # noqa: E402
 from test_inbox import inbox, stage_skill  # noqa: E402,F401  (fixture)
 
 REVISE = "Revise and prepare a new proposal"
@@ -190,6 +191,18 @@ def test_a_recommended_answer_without_its_mark_is_that_choice(plugin, hermes, mo
         assert len(sent) == 1 and "Owner override" not in sent[0]["body"] and "Two ways to fix it" in sent[0]["body"]
 
 
+@pytest.mark.parametrize("choice", ["approve", "reject", "skip"])
+def test_a_reason_for_another_choice_is_not_a_review_point(plugin, hermes, monkeypatch, daily, sent, choice):
+    """The agent argued for something else and the owner picked Revise: its reason is not what to change."""
+    root, author = hermes
+    pid = stage_skill(monkeypatch, author, "tea-timer")
+    tick(plugin, root, 9, 8)
+    out, asked = decide(plugin, root, choice, lambda _: REVISE, reason="A reason for that choice")
+    assert out["ok"] and "A reason for that choice" in asked[0]["question"] and pending(author) == [pid]
+    [card] = sent
+    assert "A reason for that choice" not in card["body"] and "review points above and prepare" not in card["body"]
+
+
 # --------------------------------------------------------------------------- a configured reviewer (review_first)
 
 @pytest.fixture
@@ -326,6 +339,30 @@ def test_an_inbox_draft_reviewed_after_the_scan_goes_back_unasked(plugin, hermes
     plugin.inbox_pass(root, now=now)
     tick(plugin, root, 9, 8)
     assert len(sent) == 1 and questions["asks"] == [] and pending(author) == [pid]
+
+
+def test_corrections_for_edited_content_do_not_reach_the_author(plugin, hermes, monkeypatch, reviewer, sent):
+    root, author = hermes
+    pid = stage_skill(monkeypatch, author, "tea-timer")
+    review(plugin, pid)
+    edit(author, pid)
+    group = plugin._group_of(root, plugin.store.find(root, pid, all_profiles=True))
+    assert plugin._answer_group(root, group, "revise_prepare")[0]
+    [card] = sent
+    assert FIXES not in card["body"] and "corrections were written for different content" in card["body"]
+
+
+def test_corrections_for_another_group_are_not_instructions(plugin, hermes, monkeypatch, reviewer, sent):
+    root, author = hermes
+    live_skill(author)
+    first = patch(monkeypatch, author, "Alpha step.", "Alpha step one.")
+    review(plugin, first)
+    patch(monkeypatch, author, "Bravo step.", "Bravo step two.")
+    group = plugin._group_of(root, plugin.store.find(root, first, all_profiles=True))
+    assert len(group.members) == 2 and plugin._answer_group(root, group, "revise_prepare")[0]
+    [card] = sent
+    assert "Reviewer corrections (verbatim)" not in card["body"]
+    assert "corrections were written for different content" in card["body"]
 
 
 def test_recorded_corrections_count_when_the_reviewer_is_turned_off(plugin, hermes, monkeypatch, questions, sent):
