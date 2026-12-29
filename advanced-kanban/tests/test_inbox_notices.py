@@ -202,9 +202,9 @@ def test_board_pass_holds_board_write_lock_until_notice_clear_finishes(monkeypat
     inbox_db = tmp_path / "inbox" / "inbox.db"
     inbox_db.parent.mkdir(parents=True, exist_ok=True)
     spool = __import__("runpy").run_path(str(SPOOL))
-    spool["notify"](["--route", "inbox", "--section", "kanban", "--level", "warning",
-                      "--key", "kanban:wait:t_done", "--title", "Notice", "--card", "t_done",
-                      "--board", "default", "--", "settled"])
+    spool["main"](["notify", "--route", "inbox", "--section", "kanban", "--level", "warning",
+                   "--key", "kanban:wait:t_done", "--title", "Notice", "--card", "t_done",
+                   "--board", "default", "--", "settled"])
     observed = []
     real_run = ak.subprocess.run
 
