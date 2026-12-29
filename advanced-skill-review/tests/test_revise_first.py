@@ -318,14 +318,24 @@ def test_the_inbox_question_says_why_a_draft_was_not_sent_back(plugin, hermes, m
     assert REVISE in asked["options"] and pending(author) == [pid]
 
 
-def test_an_inbox_draft_goes_back_when_the_scan_does_not_send_it(plugin, hermes, monkeypatch, questions, sent):
+def test_an_inbox_draft_reviewed_after_the_scan_goes_back_unasked(plugin, hermes, monkeypatch, questions, sent):
+    root, author = hermes
+    pid, now = stage_skill(monkeypatch, author, "tea-timer"), at(plugin, 9, 7)
+    plugin.scan(root, now=now)
+    review(plugin, pid)
+    plugin.inbox_pass(root, now=now)
+    tick(plugin, root, 9, 8)
+    assert len(sent) == 1 and questions["asks"] == [] and pending(author) == [pid]
+
+
+def test_recorded_corrections_count_when_the_reviewer_is_turned_off(plugin, hermes, monkeypatch, questions, sent):
     root, author = hermes
     pid = stage_skill(monkeypatch, author, "tea-timer")
     review(plugin, pid)
-    plugin.ctx.settings["review_first"] = ""  # no reviewer any more: the scan sends nothing back
+    plugin.ctx.settings["review_first"] = ""
     tick(plugin, root, 9, 8)
     tick(plugin, root, 9, 9)
-    assert len(sent) == 1 and questions["asks"] == [] and pending(author) == [pid]
+    assert len(sent) == 1 and questions["asks"] == [] and saved(root)["digest"]["keys"] == []
 
 
 def test_a_failed_request_is_in_the_digest_of_the_same_day(plugin, hermes, monkeypatch, reviewer):
@@ -392,3 +402,57 @@ def test_an_interrupted_request_reaches_the_owner_later(plugin, hermes, monkeypa
         assert len(plugin._decisions(root, state, plugin._proposals(root), later)[0]) == 1
     sent_back, why = plugin._revise_first(root, group, FIXES, now=later)
     assert not sent_back and "interrupted" in why
+
+
+# --------------------------------------------------------------------------- a review that comes after he was asked
+
+def test_a_late_review_leaves_an_open_inbox_question_alone(plugin, hermes, monkeypatch, questions, sent):
+    root, author = hermes
+    plugin.ctx.settings.update(review_wait_hours=1, digest_hour=23)
+    pid = stage_skill(monkeypatch, author, "tea-timer")
+    tick(plugin, root, 9, 8)
+    assert questions["asks"] == []  # waiting for the reviewer
+    tick(plugin, root, 9, 10)
+    [(key, _)] = questions["asks"]
+    review(plugin, pid)
+    tick(plugin, root, 9, 11)
+    assert sent == [] and len(questions["asks"]) == 1 and questions["cleared"] == []
+    questions["answers"][key] = REVISE  # his answer still counts, and carries the late corrections
+    tick(plugin, root, 9, 12)
+    assert len(sent) == 1 and FIXES in sent[0]["body"] and "The owner reviewed" in sent[0]["body"]
+
+
+def test_a_late_review_leaves_a_listed_draft_with_the_owner(plugin, hermes, monkeypatch, reviewer, sent):
+    root, author = hermes
+    plugin.ctx.settings["review_wait_hours"] = 1
+    pid = stage_skill(monkeypatch, author, "tea-timer")
+    tick(plugin, root, 9, 7)
+    tick(plugin, root, 9, 9)
+    assert saved(root)["digest"]["keys"] == [f"coding:{pid}"]
+    review(plugin, pid)
+    tick(plugin, root, 9, 10)
+    tick(plugin, root, 10, 8)
+    assert sent == [] and saved(root)["digest"]["keys"] == [f"coding:{pid}"]
+    _, asked = run_review(plugin, monkeypatch, ["Skip"], "daily")
+    assert len(asked) == 1 and "already waiting for your decision" in asked[0][0] and sent == []
+
+
+def test_a_draft_he_skipped_in_review_all_is_not_taken_back(plugin, hermes, monkeypatch, daily, sent):
+    root, author = hermes
+    pid = stage_skill(monkeypatch, author, "tea-timer")
+    tick(plugin, root, 9, 8)
+    decide(plugin, root, "approve", lambda _: "Skip for now")
+    _, asked = decide(plugin, root, "revise_prepare", corrections=FIXES)
+    assert len(asked) == 1 and "already waiting for your decision" in asked[0]["question"]
+    assert sent == [] and pending(author) == [pid]
+
+
+def test_a_decision_made_meanwhile_stops_the_automatic_revision(plugin, hermes, monkeypatch, daily, sent):
+    root, author = hermes
+    pid = stage_skill(monkeypatch, author, "tea-timer")
+    tick(plugin, root, 9, 8)
+    group = plugin._group_of(root, plugin.store.find(root, pid, all_profiles=True))
+    monkeypatch.setattr(plugin, "_changed", lambda *_: "")  # he decides right after this check
+    with plugin.store.locked_state(root) as state:
+        state["proposals"][f"coding:{pid}"]["decision"] = {"action": "reject", "by": "owner", "at": int(time.time())}
+    assert plugin._revise_first(root, group, FIXES)[0] is False and sent == []
