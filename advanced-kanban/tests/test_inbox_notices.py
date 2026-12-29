@@ -192,6 +192,40 @@ def test_board_pass_clears_settled_notices_but_keeps_open_and_verify(monkeypatch
     assert rows["other:wait:t_b"]["cleared_at"] is None
 
 
+def test_board_pass_holds_board_write_lock_until_notice_clear_finishes(monkeypatch, tmp_path, inbox):
+    board_path = tmp_path / "board.db"
+    board = sqlite3.connect(str(board_path), timeout=0)
+    board.row_factory = sqlite3.Row
+    board.execute("CREATE TABLE tasks (id TEXT, status TEXT)")
+    board.execute("INSERT INTO tasks VALUES ('t_done', 'done')")
+    board.commit()
+    inbox_db = tmp_path / "inbox" / "inbox.db"
+    inbox_db.parent.mkdir(parents=True, exist_ok=True)
+    spool = __import__("runpy").run_path(str(SPOOL))
+    spool["notify"](["--route", "inbox", "--section", "kanban", "--level", "warning",
+                      "--key", "kanban:wait:t_done", "--title", "Notice", "--card", "t_done",
+                      "--board", "default", "--", "settled"])
+    observed = []
+    real_run = ak.subprocess.run
+
+    def check_lock_then_clear(args, **kwargs):
+        competing = sqlite3.connect(str(board_path), timeout=0)
+        try:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                competing.execute("UPDATE tasks SET status='ready' WHERE id='t_done'")
+            observed.append(True)
+        finally:
+            competing.close()
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(ak.subprocess, "run", check_lock_then_clear)
+    ak._clear_settled_inbox_notices(board, "default")
+    assert observed == [True]
+    board.execute("UPDATE tasks SET status='ready' WHERE id='t_done'")
+    board.commit()
+    board.close()
+
+
 def test_board_pass_keeps_repeat_posted_after_its_scan(monkeypatch, tmp_path, inbox):
     board = _triage_board(tmp_path, monkeypatch)
     board.conn.execute("UPDATE tasks SET status='done' WHERE id='t_b'")
