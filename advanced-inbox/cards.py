@@ -112,8 +112,11 @@ def find(board: str, key: str) -> Optional[tuple[str, str]]:
 
 def says(body: str, instructions: str) -> bool:
     """Whether a card was made with exactly these instructions. The whole section is compared: the same words may also be
-    in the prompt, in the notice or inside other instructions."""
-    return not instructions or _no_pr_urls(work.SAID.format(said=instructions)) + "\nThe notice is between" in body
+    in the prompt, in the notice or inside other instructions. It runs from the first end of the fixed text above it to
+    the last start of the line below it: only fixed text comes before, and every notice line after it is quoted."""
+    above, below = work.PROMPT.split("{instructions}")
+    section = body.partition(above)[2].rpartition(below.split("{fence}")[0])[0]
+    return not instructions or section == _no_pr_urls(work.SAID.format(said=instructions))
 
 
 def create(board: str, key: str, row: dict, profile: str, instructions: str, after: str = "") -> str:

@@ -15,6 +15,7 @@ core = inbox.core
 hub_mod = importlib.import_module("advanced_inbox.hub")
 runbook = importlib.import_module("advanced_inbox.runs")
 cards = importlib.import_module("advanced_inbox.cards")
+work = importlib.import_module("advanced_inbox.work")
 KEY = "cron:feed-watch"
 
 
@@ -144,6 +145,18 @@ def test_words_found_elsewhere_on_the_card_are_still_new_words(env, first, then)
     (env / "runs.db").unlink()
     assert start(words=then)["card"]["id"] == card
     assert len(comments(card)) == 1 and comments(card)[0].endswith(then)
+
+
+@pytest.mark.parametrize("first", ["do not deploy\n\nThe notice is between us", "do not deploy\n\nThe notice is between the two notice-0 markers",
+                                   "do not deploy\n" + work.PROMPT])
+def test_the_start_of_longer_words_is_not_taken_for_the_same_words(env, first):
+    post()
+    card = start(words=first)["card"]["id"]
+    (env / "runs.db").unlink()
+    assert start(words=first)["card"]["id"] == card and comments(card) == []
+    (env / "runs.db").unlink()
+    assert start(words="do not deploy")["card"]["id"] == card
+    assert len(comments(card)) == 1 and comments(card)[0].endswith("\n\ndo not deploy")
 
 
 def test_the_same_words_for_a_new_post_of_the_notice_are_written_again(env):
