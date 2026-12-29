@@ -61,7 +61,7 @@ def test_skill_proposal_becomes_an_inbox_only_question_once(plugin, hermes, monk
     plugin.inbox_pass(root)
     [(key, kw)] = inbox["asks"]
     assert key == f"skill-review:coding:{pid}:inbox"
-    assert kw["inbox_only"] and kw["options"] == ["Approve", "Reject", "Send back to improve"]
+    assert kw["inbox_only"] and kw["options"] == ["Approve", "Reject", "Revise and prepare a new proposal"]
     assert kw["title"] == "Skill: demo-a (coding)" and pid in kw["text"]
 
 
@@ -81,6 +81,35 @@ def test_inbox_answers_apply_like_skill_review(plugin, hermes, monkeypatch, inbo
         assert state["proposals"][f"coding:{reject}"]["decision"]["action"] == "reject"
     # Answered questions are left as they are (the Inbox shows the answer), not cleared.
     assert not inbox["cleared"]
+
+
+def test_inbox_revision_answer_routes_once_without_applying(plugin, hermes, monkeypatch, inbox):
+    root, prof = hermes
+    pid = stage_skill(monkeypatch, prof, "demo-revise-inbox")
+    plugin.scan(root)
+    plugin.inbox_pass(root)
+    key = f"skill-review:coding:{pid}:inbox"
+    inbox["answers"][key] = "Revise and prepare a new proposal"
+    revisions = []
+    monkeypatch.setattr(plugin.actions, "revision_card", lambda *args, **kwargs: revisions.append((args, kwargs)) or "t_inbox_revision")
+    applied = []
+    monkeypatch.setattr(plugin.actions, "apply_decision", lambda *args, **kwargs: applied.append(args))
+    plugin.inbox_pass(root)
+    entry = json.loads((root / "plugin-data/advanced-skill-review/state.json").read_text())["proposals"][f"coding:{pid}"]
+    assert len(revisions) == 1 and revisions[0][0][1] == "coding"
+    assert entry["revision"]["card"] == "t_inbox_revision"
+    assert not applied and (prof / "pending/skills" / f"{pid}.json").exists()
+
+
+def test_an_open_question_from_before_the_revise_choice_still_sends_back(plugin, hermes, monkeypatch, inbox):
+    root, prof = hermes
+    pid = stage_skill(monkeypatch, prof, "demo-old-question")
+    plugin.scan(root)
+    plugin.inbox_pass(root)
+    inbox["answers"][f"skill-review:coding:{pid}:inbox"] = "Send back to improve"
+    plugin.inbox_pass(root)
+    entry = json.loads((root / "plugin-data/advanced-skill-review/state.json").read_text())["proposals"][f"coding:{pid}"]
+    assert entry["revision"]["card"] and (prof / "pending/skills" / f"{pid}.json").exists()
 
 
 def test_nothing_is_asked_while_the_inbox_is_unused(plugin, hermes, monkeypatch, inbox):

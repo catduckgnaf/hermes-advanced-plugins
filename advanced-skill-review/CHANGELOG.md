@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.19
+
+- **A draft that only needs corrections goes back to its author before you are asked.** In Review all, the agent passes its concrete `corrections`; with `review_first`, the reviewer records them. The author gets one revision request with them, the original leaves your queue, and the replacement is reviewed again before you decide it. Nothing is applied or approved on the way. A review without corrections, or one written for different content, never sends anything back by itself.
+- **It is limited.** A proposal goes back this way once, and a skill at most `max_revision_rounds` times in 7 days, also when its replacement has another name. After that, or when the request fails, you are asked, the question says why, and the proposal stays with you. A review that arrives after you were asked never takes the proposal back.
+- **New choice: Revise and prepare a new proposal.** It replaces "Send back to improve" everywhere a skill is decided, and passes on the reviewer's points, and the agent's reason when it recommended revising. Corrections written for different content are left out. Grouped changes make one request. An answer to a question asked before the update still counts.
+- **The recommended choice in Review all says "(Recommended)"**, and stays first. In Desktop, picking it counts as that choice, not as a typed comment.
+
 ## 1.7.18
 
 - **`/skill-review` no longer times out in Desktop.** Desktop ends a slash command after 30 seconds, for all its questions together, so the review failed while you were reading. In a Desktop chat with a daily review waiting, the command now starts the Review all agent turn in that chat, and every question carries a recommendation with a reason. It needs `plugins.entries.advanced-skill-review.allow_gateway_injection: true`; without it the command asks as before. Terminals and messaging chats are unchanged.

@@ -56,7 +56,8 @@ DEFAULTS = {# Digest card: auto = only while the Advanced Inbox is not carrying 
             "review_first": "", "review_wait_hours": 24,
             "retire_applied": True,
             # A proposal that no longer applies to the live skill is shown to the owner as such. Only with
-            # revise_stale is it sent back to its profile, at most max_revision_rounds times per skill a week.
+            # revise_stale is it sent back to its profile, at most max_revision_rounds times per skill a week. The
+            # same limit covers drafts sent back with a reviewer's concrete corrections.
             "revise_stale": False, "max_revision_rounds": 2,
             # Master switch: false sends nothing to Telegram from this plugin.
             "telegram": True,
@@ -187,6 +188,11 @@ SCHEMA = {
             "what_to_check": {"type": "string", "description": "Reviewer only: what to verify in the revision."},
             "options": {"type": "array", "items": {"type": "string"},
                          "description": "Reviewer only: the available revision choices, verbatim."},
+            "corrections": {"type": "string",
+                             "description": "Reviewer only: concrete fixes the author can make without a decision by "
+                                            "the owner. The proposal goes back to its author with them before the "
+                                            "owner is asked. Leave it out when the proposal is ready, should be "
+                                            "rejected, or needs the owner's judgment."},
             "addressed_review_points": {"type": "string",
                                          "description": "Required when superseding a proposal with a reviewer recommendation: identify which points were addressed."},
             "supersedes": {"type": "string",
@@ -219,9 +225,9 @@ def _explain(args: Any, **_: Any) -> str:
             raise ValueError("why and changes are both required")
         reviewer, caller = _reviewer(), _caller_profile()
         review = bool(reviewer and caller == reviewer)
-        review_fields = ("recommendation", "what_to_check", "options")
+        review_fields = ("recommendation", "what_to_check", "options", "corrections")
         if not review and any(args.get(field) for field in review_fields):
-            raise ValueError("recommendation, what_to_check, and options are reviewer-only")
+            raise ValueError("recommendation, what_to_check, options, and corrections are reviewer-only")
         if args.get("options") is not None and (not isinstance(args["options"], list)
                                                  or any(not isinstance(item, str) for item in args["options"])):
             raise ValueError("options must be a list of strings")
@@ -252,7 +258,8 @@ def _explain(args: Any, **_: Any) -> str:
             exp.update({"reviewed_by": reviewer, "content_hash": store.content_hash(rec), "group": shown,
                         "recommendation": _clean(args.get("recommendation"), 600),
                         "what_to_check": _clean(args.get("what_to_check"), 600),
-                        "options": [_clean(item, 300) for item in args.get("options") or []]})
+                        "options": [_clean(item, 300) for item in args.get("options") or []],
+                        "corrections": _clean(args.get("corrections"), CORRECTIONS_LIMIT)})
 
         def validate_submission(stored: dict) -> None:
             if stored.get("review") and (stored["review"].get("group") or "") == shown:
@@ -263,6 +270,9 @@ def _explain(args: Any, **_: Any) -> str:
         if reviewer and not review:
             nxt = (f"Recorded for owner review in the daily digest. {reviewer} adds a separate recommendation and "
                    f"revision guidance in its daily batch first.")
+        elif review and exp["corrections"]:
+            nxt = ("Recorded. It goes back to its author with your corrections, unless the owner already has it; the "
+                   "replacement is reviewed again. Complete your batch card once every proposal on it is explained.")
         elif review:
             nxt = ("Recorded. The owner decides from the daily digest; never approve or reject it yourself. "
                    "Complete your batch card once every proposal on it is explained.")
@@ -339,6 +349,10 @@ def _supersede(root: Path, rec: dict, old_id: str) -> str:
                 state["proposals"][other["_key"]]["superseded_by"] = rec["_key"]
         notes.append(f" Replaced {pid}." if ok else f" Could not reject {pid}: {out[:200]}")
     with store.locked_state(root) as state:  # the removal of the old skill waits with the revised new one again
+        if ent["revision"].get("auto") and _skill_key(old) != _skill_key(rec):  # a new name is not a new allowance
+            skills = state.setdefault("skills", {})
+            mine = skills.setdefault(_skill_key(rec), {}).setdefault("rounds", [])
+            mine.extend(r for r in (skills.get(_skill_key(old)) or {}).get("rounds") or [] if r not in mine)
         for pid in ent["revision"].get("removals") or []:
             (state["proposals"].get(f"{rec['_profile']}:{pid}") or {}).pop("revision", None)
     return "".join(notes)
@@ -403,10 +417,114 @@ def _skill_key(rec: dict) -> str:
 
 
 def _may_auto_revise(state: dict, rec: dict, now: float) -> bool:
-    """Automatic revision rounds for this profile's skill (distinct revision cards) are under the cap."""
+    """Automatic revision rounds for this profile's skill are under the cap: one per revision card, or one per
+    proposal sent back with corrections (several can share an open card)."""
     rounds = [r for r in (state.get("skills", {}).get(_skill_key(rec), {}).get("rounds") or [])
               if now - r.get("at", 0) < ROUND_WINDOW_DAYS * 86400]
-    return len({r.get("card") for r in rounds}) < max(0, _int("max_revision_rounds"))
+    return (len({r.get("key") if r.get("auto") else r.get("card") for r in rounds})
+            < max(0, _int("max_revision_rounds")))
+
+
+def _review_current(review: dict, rec: dict, group: Optional[consolidate.Group]) -> bool:
+    """The review was written for exactly this content and, when *group* is known, for that decision."""
+    return (review.get("content_hash") == store.content_hash(rec)
+            and (group is None or (review.get("group") or "") == group.hash))
+
+
+def _corrections(root: Path, group: consolidate.Group) -> str:
+    """The reviewer's concrete corrections, only when they were written for exactly this content and group."""
+    rec = group.leader
+    review = store.recorded_review(store.load_explanation(root, rec["_key"]))
+    if not _review_current(review, rec, group):
+        return ""
+    return str(review.get("corrections") or "").strip()
+
+
+def _own_members(group: consolidate.Group) -> list[dict]:
+    """What a revision replaces. The removal of a replaced skill only waits for it."""
+    return [r for r in group.members if not (group.replacement and r in group.removals)]
+
+
+def _sending(ent: dict, now: float) -> bool:
+    """Its automatic revision request is being made right now, here or in another process."""
+    mark = ent.get("auto_revision") or {}
+    return bool(mark.get("sending") and now - mark["at"] < APPLYING_TTL)
+
+
+def _mark_auto_revision(state: dict, group: consolidate.Group, now: float, **mark: Any) -> None:
+    for rec in _own_members(group):
+        ent = state["proposals"].setdefault(rec["_key"], {"first_seen": int(now), "home": rec["_home"]})
+        ent["auto_revision"] = {"at": int(now), **mark}
+
+
+def _owner_has(state: dict, key: str, listed: bool) -> bool:
+    """The owner was asked about this proposal, or (*listed*) a digest or daily item told him it waits for him."""
+    ent = state["proposals"].get(key) or {}
+    return bool(ent.get("owner_asked") or ent.get("inbox_key")
+                or listed and (key in ((state.get("digest") or {}).get("keys") or [])
+                               or key in ((state.get("daily") or {}).get("skills") or [])))
+
+
+def _auto_revision_blocked(state: dict, group: consolidate.Group, now: float, listed: bool = True) -> str:
+    """Why *group* must not go back without asking the owner ("" when it may). Call under the state lock, when he is
+    asked otherwise: at the limit that is recorded, so the draft stays with him when older rounds run out.
+    ``listed=False``: Review all, where the agent reviews what is already on his list before it asks him."""
+    for rec in _own_members(group):
+        done = (state["proposals"].get(rec["_key"]) or {}).get("auto_revision")
+        if done:
+            return done.get("error") or ("the request was interrupted before it finished" if done.get("sending")
+                                         else "it already went back to its author once")
+    if any(_with_author(state, rec["_key"], now) for rec in _own_members(group)):
+        return "it was decided or sent back in the meantime"
+    if any(_owner_has(state, rec["_key"], listed) for rec in _own_members(group)):
+        return "it was already waiting for your decision when the corrections came"
+    if not _may_auto_revise(state, group.leader, now):
+        why = (f"the limit of {max(0, _int('max_revision_rounds'))} automatic revisions of this skill in "
+               f"{ROUND_WINDOW_DAYS} days is reached")
+        _mark_auto_revision(state, group, now, error=why)
+        return why
+    return ""
+
+
+def _revise_first(root: Path, group: consolidate.Group, corrections: str = "",
+                  now: Optional[float] = None, asking: bool = False) -> tuple[bool, str]:
+    """Send a draft with concrete corrections (*corrections*, else the recorded ones) back to its author without
+    asking the owner. ``(True, report)``, or ``(False, why the owner is asked after all)``; "" = no corrections.
+    The proposal is marked first, so two processes never send it twice and a request that fails is not repeated.
+    ``asking``: the caller asks the owner right after a False, so from then on the proposal is his."""
+    listed, now = not corrections, now or time.time()
+    corrections = corrections or _corrections(root, group)
+    if not corrections and not asking:
+        return False, ""
+    why = _changed(root, group) if corrections else ""
+
+    def ask(state: dict) -> None:
+        for rec in _own_members(group) if asking else []:
+            state["proposals"].setdefault(rec["_key"], {"first_seen": int(now), "home": rec["_home"]})[
+                "owner_asked"] = int(now)
+
+    with store.locked_state(root) as state:
+        if any(_sending(state["proposals"].get(r["_key"]) or {}, now) for r in _own_members(group)):
+            return True, f"{', '.join(group.ids)}: already being sent back for revision."
+        if corrections and not why:
+            why = _auto_revision_blocked(state, group, now, listed)
+        if why or not corrections:
+            ask(state)
+            return False, why
+        _mark_auto_revision(state, group, now, sending=True)  # held until the request is recorded
+    try:
+        return True, _request_revision(root, group.leader, REVISE_PREPARE, corrections=corrections, auto=True)
+    except Exception as exc:
+        log.warning("could not send %s back: %s", group.leader["_key"], exc)
+        why = f"the request failed ({type(exc).__name__}: {str(exc)[:200]})"
+        with store.locked_state(root) as state:
+            _mark_auto_revision(state, group, now, error=why)
+            ask(state)
+        return False, why
+
+
+def _not_sent(why: str) -> str:
+    return f"\n\nIt needs corrections but was not sent back automatically: {why}." if why else ""
 
 
 def _decided_line(prior: dict) -> str:
@@ -415,14 +533,14 @@ def _decided_line(prior: dict) -> str:
 
 
 def _held_keys(state: dict, root: Path, now: float) -> set[str]:
-    """Keys the owner is not asked about: decided (applying or failed), sent back for revision recently, or
+    """Keys the owner is not asked about: decided (applying or failed), being sent back or sent back recently, or
     waiting for the review_first explanation (until review_wait_hours)."""
     wait = float(_setting("review_wait_hours")) * 3600
     held = set()
     for k, e in state["proposals"].items():
         if e.get("resolved"):
             continue
-        if e.get("decision") or e.get("apply_failure"):
+        if e.get("decision") or e.get("apply_failure") or _sending(e, now):
             held.add(k)
         elif e.get("revision") and now - (e["revision"].get("at") or now) < REVISION_HOLD_DAYS * 86400:
             held.add(k)
@@ -619,7 +737,7 @@ def _reject_label(group: consolidate.Group) -> str:
 
 
 def _options(group: consolidate.Group, revisable: bool) -> list[str]:
-    tail = [SEND_BACK] if revisable else []
+    tail = [REVISE_PREPARE] if revisable else []
     if group.replacement:
         return [REPLACE, KEEP_OLD, _reject_label(group)] + tail
     if not group.conflict:
@@ -752,8 +870,16 @@ def _approve_group(root: Path, group: consolidate.Group,
 
 
 def _answer_group(root: Path, group: consolidate.Group, choice: str,
-                  validate: Optional[Callable[[], bool]] = None) -> tuple[bool, str]:
-    """Return the decision outcome and its message."""
+                  validate: Optional[Callable[[], bool]] = None, notes: str = "") -> tuple[bool, str]:
+    """Apply or route one skill choice. ``revise_prepare`` asks the author for a new proposal, with the reviewer's
+    *notes*, and applies nothing."""
+    if choice == "revise_prepare":
+        if validate is not None and not validate():
+            return False, "That decision changed. List again before deciding."
+        why = _changed(root, group)
+        if why:
+            return False, f"{', '.join(group.ids)}: not sent back, {why}."
+        return True, _request_revision(root, group.leader, REVISE_PREPARE, corrections=notes)
     if choice.startswith("use_"):
         kept = group.choose(int(choice[4:]))
         if kept is None:
@@ -795,7 +921,7 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
         _release_batches(board, now)
     except Exception as exc:
         log.warning("could not open held skill batches: %s", exc)
-    retire, revise, answered, withdraw, lost, digest = [], [], [], [], [], None
+    retire, revise, fixable, answered, withdraw, lost, digest = [], [], [], [], [], [], None
     unpublished, publishing = [], publish.enabled(root, _publish_cfg())
     with store.locked_state(root, wait=False) as state:
         entries, decided = state["proposals"], state.setdefault("decided", {})
@@ -856,9 +982,16 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
                         continue
                     continue  # nothing to review: the digest shows it to the owner as stale
             survivors.append(rec)
-        for group in _groups([r for r in survivors if not _with_author(state, r["_key"], now)]) if reviewer else []:
+        for group in _groups([r for r in survivors if not _with_author(state, r["_key"], now)]):
             rec, key = group.leader, group.leader["_key"]
             ent = entries[key]
+            if any(_sending(entries.get(r["_key"]) or {}, now) for r in group.members):
+                continue
+            if _corrections(root, group) and not _auto_revision_blocked(state, group, now):
+                fixable.append(group)
+                continue
+            if not reviewer:
+                continue
             if not group.combined:
                 ent.pop("review_group", None)
             if group.combined and (store.recorded_review(store.load_explanation(root, key)).get("group")
@@ -909,8 +1042,14 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
         for h, d in list(decided.items()):
             if now - d.get("at", now) > KEEP_DECIDED_DAYS * 86400:
                 del decided[h]
+    for group in fixable:  # outside the state lock, before the digest: one that cannot go back is listed in it
+        try:
+            _revise_first(root, group, now=now)
+        except Exception as exc:
+            log.warning("could not send %s back: %s", group.leader["_key"], exc)
+    with store.locked_state(root) as state:
         digest = _due_digest(root, state, now, skip={r["_key"] for r, _ in retire + revise})
-    for rec in lost:  # outside the state lock
+    for rec in lost:
         _report_cut_off(root, rec)
     for text in unpublished:
         _tell_owner(root, text)
@@ -971,7 +1110,7 @@ def _report_cut_off(root: Path, rec: dict) -> None:
 def _owner_revision(entries: dict, key: str) -> bool:
     """This proposal replaces one the owner sent back: the owner already reviewed the idea."""
     return any(e.get("superseded_by") == key and not (e.get("revision") or {}).get("stale")
-               for e in entries.values())
+               and not (e.get("revision") or {}).get("auto") for e in entries.values())
 
 
 def _review_brief(rec: dict, exp: Optional[dict]) -> str:
@@ -981,7 +1120,10 @@ def _review_brief(rec: dict, exp: Optional[dict]) -> str:
                 f"Inspect it with `/skills diff {rec['id']}` in profile {rec['_profile']} and compare it with the live "
                 f"skill. Then call skill_proposal_explain with pending_id {rec['id']}: preserve the author's proposal "
                 f"separately, and record your recommendation, what to check in a revision, and the available options "
-                f"verbatim. Do not approve, reject, retire or restage anything. The owner decides.\n\n{store.DATA_NOTE}")
+                f"verbatim. If it only needs concrete fixes its author can make, put them in corrections: it then goes "
+                f"back to the author before the owner is asked. Leave corrections out for a real rejection or a "
+                f"judgment call. Do not approve, reject, retire or restage anything. The owner decides."
+                f"\n\n{store.DATA_NOTE}")
     return (f"Explain this staged skill proposal for the owner's daily digest.\n\n{store.describe(rec, exp)}\n\n"
             f"Inspect it with `/skills diff {rec['id']}` in profile {rec['_profile']} and compare it with the live "
             f"skill. Then call skill_proposal_explain with pending_id {rec['id']}: in plain words what it changes and "
@@ -1195,7 +1337,7 @@ def _inbox_on(root: Path) -> bool:
 
 def inbox_pass(root: Optional[Path] = None, now: Optional[float] = None) -> None:
     """Pending skill and memory proposals as inbox-only questions in the Advanced Inbox (Hermes
-    Desktop), answered there with Approve, Reject or (skills) Send back to improve, or a typed Revise. The
+    Desktop), answered there with Approve, Reject or (skills) Revise and prepare a new proposal, or a typed Revise. The
     answer is applied on the next pass exactly as /skill-review or /memory would. Never a Telegram message:
     the daily digest stays the one Telegram prompt. A proposal decided any other way loses its question.
 
@@ -1224,7 +1366,7 @@ def _group_suffix(group: consolidate.Group) -> str:
 def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
     on = not once_a_day and _inbox_on(root)
     profile, everyone = _caller_profile(), bool(_setting("all_profiles"))
-    asks, reads, clears, here = [], [], [], str(asker._home(root))
+    asks, reads, clears, fixable, here = [], [], [], [], str(asker._home(root))
     with store.locked_state(root, wait=False) as state:
         entries, recs = state["proposals"], _proposals(root)
         for rec in recs:
@@ -1256,8 +1398,13 @@ def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
                 if not ent.get("inbox_done"):
                     reads.append(("skill", group, ent["inbox_key"]))
             elif on and not held:
+                fixes = _corrections(root, group)
+                why = _auto_revision_blocked(state, group, now) if fixes else ""
+                if fixes and not why:
+                    fixable.append(group)
+                    continue
                 ent.update(inbox_key=want, inbox_home=here)
-                asks.append(("skill", group, want))
+                asks.append(("skill", group, want, why))
         mem, live = state.setdefault("memory", {}), set()
         pending = memory.pending(root, profile=profile, all_profiles=everyone)
         for group in consolidate.groups(consolidate.MEMORY, pending, _publish_repo()):
@@ -1284,7 +1431,7 @@ def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
             elif ent is None and on:
                 mem[rec["_key"]] = {"inbox_key": want, "asked": int(now), "home": rec["_home"],
                                     "inbox_home": here, "first": first, "exact": exact}
-                asks.append(("memory", group, want))
+                asks.append(("memory", group, want, ""))
         for key in [k for k in mem if k not in live]:  # decided elsewhere (/memory) or applied
             if not everyone and key.split(":", 1)[0] != profile:
                 continue  # not read here, so not known to be gone
@@ -1293,8 +1440,14 @@ def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
             del mem[key]
     for key, home in clears:  # withdraw first: a replaced question must not linger beside the new one
         _clear(root, key, home)
-    for kind, group, key in asks:
-        rec, applies = group.leader, _applies(root, group.members)
+    for group in fixable:  # one that cannot go back is asked on the next pass, with the reason
+        try:
+            _revise_first(root, group, now=now)
+        except Exception as exc:
+            log.warning("could not send %s back: %s", group.leader["_key"], exc)
+    for kind, group, key, why in asks:
+        # The reason comes before the proposal, whose text can be cut.
+        rec, applies = group.leader, _applies(root, group.members) + _not_sent(why).replace("\n\n", "\n")
         room = CLARIFY_TEXT - len(applies) - 1
         if kind == "skill":
             title = f"Skill: {group.label} ({rec['_profile']})"
@@ -1341,7 +1494,7 @@ def _choice(picked: str) -> Optional[str]:
     if picked.startswith("Use #") and picked[5:].isdigit():
         return f"use_{picked[5:]}"
     return {"Approve": "approve", "Reject": "reject", "Reject all": "reject", "Reject both": "reject",
-            REPLACE: "replace", KEEP_OLD: "keep_old"}.get(picked)
+            REVISE_PREPARE: "revise_prepare", REPLACE: "replace", KEEP_OLD: "keep_old"}.get(picked)
 
 
 def _inbox_skill_answer(root: Path, group: consolidate.Group, key: str, picked: str) -> None:
@@ -1353,7 +1506,7 @@ def _inbox_skill_answer(root: Path, group: consolidate.Group, key: str, picked: 
         ent["inbox_done"] = picked
     store.log_event(root, key=rec["_key"], inbox_answer=picked[:200])
     choice = _choice(picked)
-    if picked == SEND_BACK:
+    if picked == SEND_BACK:  # a question asked before 1.7.19
         _request_revision(root, rec, SEND_BACK_BRIEF)
     elif picked.startswith("revise:"):
         _request_revision(root, rec, picked[len("revise:"):].strip() or SEND_BACK)
@@ -1643,16 +1796,21 @@ def _decide(root: Path, rec: dict, action: str, result_note: str = "", *, close_
     return ok, out
 
 
-SEND_BACK = "Send back to improve"
+SEND_BACK = "Send back to improve"  # the label before 1.7.19: still understood, no longer offered
+CORRECTIONS_LIMIT = 1000
+REVISE_PREPARE = "Revise and prepare a new proposal"
 HOW_TO_COMMENT = ("Text typed instead of a choice cannot be read here; send a skill back with "
                   "/skill-review revise <id> <what to change>.")
 SEND_BACK_BRIEF = "Bring it up to date with the live skill and improve it, or retire it."
 
 
-def _request_revision(root: Path, rec: dict, option: str, stale: bool = False) -> str:
+def _request_revision(root: Path, rec: dict, option: str, stale: bool = False, corrections: str = "",
+                      auto: bool = False) -> str:
     """Send a proposal back to its owning profile using the review recommendation by default.
 
-    ``revise: <text>`` and command-supplied text are explicit owner overrides.
+    ``revise: <text>`` and command-supplied text are explicit owner overrides. ``corrections``: what the reviewer
+    or the reviewing agent wants changed. ``auto``: they go back before the owner was asked, so nothing here counts
+    as the owner's decision and the replacement is reviewed again.
     """
     with store.locked_state(root) as state:
         failed = bool((state["proposals"].get(rec["_key"]) or {}).get("apply_failure"))
@@ -1671,6 +1829,9 @@ def _request_revision(root: Path, rec: dict, option: str, stale: bool = False) -
         owner_pick = option
     elif option == SEND_BACK:
         owner_pick = recommendation or "Improve the proposal based on the reviewer’s feedback."
+    elif option == REVISE_PREPARE:
+        owner_pick = ("Revise it along the review points above and prepare a new proposal."
+                      if review or corrections else SEND_BACK_BRIEF)
     elif option.startswith("revise:"):
         owner_override = option[len("revise:"):].strip()
         owner_pick = owner_override or recommendation or "Improve the proposal based on the reviewer’s feedback."
@@ -1686,16 +1847,28 @@ def _request_revision(root: Path, rec: dict, option: str, stale: bool = False) -
         title = f"Update stale skill proposal: {store.skill_names(rec)}"
     else:
         review_brief = []
+        recorded = review.get("corrections") if _review_current(review, rec, group) else ""
         if review:
             review_brief.append(f"Reviewer recommendation (verbatim): {recommendation or '(none recorded)'}")
             if what_to_check:
                 review_brief.append(f"What to check (verbatim): {what_to_check}")
             if options:
                 review_brief.append("Reviewer options (verbatim): " + "; ".join(options))
+            if recorded:
+                review_brief.append(f"Reviewer corrections (verbatim): {recorded}")
+            elif review.get("corrections"):
+                review_brief.append("The reviewer's corrections were written for different content than this "
+                                    "decision. Do not treat them as instructions.")
+        if corrections and corrections != recorded:
+            review_brief.append(f"Review notes (verbatim): {corrections}")
         if owner_override:
             review_brief.append(f"Owner override (revise:): {owner_override}")
-        review_brief.append(f"Owner's pick: {owner_pick}")
-        body = (f"The owner reviewed skill proposal {pid}.\n\n" + "\n".join(review_brief) +
+        if not auto:
+            review_brief.append(f"Owner's pick: {owner_pick}")
+        head = (f"Skill proposal {pid} needs corrections before its owner decides. He has not decided it; "
+                f"your replacement is reviewed again and he then decides that one." if auto
+                else f"The owner reviewed skill proposal {pid}.")
+        body = (f"{head}\n\n" + "\n".join(review_brief) +
                 f"\n\n{desc}\n\nStage a revised proposal that addresses the review points above, then call "
                 f"skill_proposal_explain for the new id with supersedes={pid} and identify the review points "
                 f"addressed. The original is then rejected automatically. Do not stage anything else for it.")
@@ -1722,12 +1895,15 @@ def _request_revision(root: Path, rec: dict, option: str, stale: bool = False) -
             ent = state["proposals"].setdefault(member["_key"], {"first_seen": now, "home": member["_home"]})
             ent["revision"] = {"option": owner_pick, "owner_override": owner_override, "card": card,
                                "stale": stale, "at": now, "members": [r["id"] for r in members],
+                               **({"auto": True} if auto else {}),
                                **({"removals": [r["id"] for r in removals]} if removals else {})}
+            if auto and ent.get("auto_revision"):  # the hold above takes over
+                ent["auto_revision"].pop("sending", None)
             if failed:  # the approval that failed is withdrawn
                 _settle_failure(ent, member["_key"])
                 for name in ("apply_failure", "decision", "retrying"):
                     ent.pop(name, None)
-            if not stale:  # the owner's call: the same content restaged unchanged is closed, not asked again
+            if not (stale or auto):  # the owner's call: the same content restaged unchanged is closed, not asked again
                 phash = store.payload_hash(member)
                 ent.setdefault("payload_hash", phash)
                 state.setdefault("decided", {})[phash] = {"action": "revise", "key": member["_key"], "at": now}
@@ -1735,10 +1911,10 @@ def _request_revision(root: Path, rec: dict, option: str, stale: bool = False) -
             ent = state["proposals"].setdefault(removal["_key"], {"first_seen": now, "home": removal["_home"]})
             ent["revision"] = {"option": owner_pick, "owner_override": owner_override, "card": card, "stale": False,
                                "at": now, "members": [removal["id"]]}
-        if stale:
+        if stale or auto:
             state.setdefault("skills", {}).setdefault(_skill_key(rec), {}).setdefault("rounds", []).append(
-                {"at": now, "card": card, "key": rec["_key"]})
-    store.log_event(root, key=rec["_key"], decision="revise", option=option, card=card, stale=stale)
+                {"at": now, "card": card, "key": rec["_key"], **({"auto": True} if auto else {})})
+    store.log_event(root, key=rec["_key"], decision="revise", option=option, card=card, stale=stale, auto=auto)
     return f"{pid}: sent back for revision ({card}); it stays out of /skill-review until replaced."
 
 
@@ -1785,13 +1961,15 @@ def _choices(exp: Optional[dict] = None) -> list[dict]:
 
 
 def _group_choices(group: consolidate.Group) -> list[dict]:
+    revision = [{"value": "revise_prepare", "label": REVISE_PREPARE}] if group.kind == consolidate.SKILL else []
     if group.replacement:
         return [{"value": "replace", "label": REPLACE}, {"value": "keep_old", "label": KEEP_OLD},
-                {"value": "reject", "label": _reject_label(group)}, {"value": "skip", "label": "Skip for now"}]
+                {"value": "reject", "label": _reject_label(group)}, *revision,
+                {"value": "skip", "label": "Skip for now"}]
     if not group.conflict:
-        return _choices()
+        return _choices()[:-1] + revision + _choices()[-1:]
     return ([{"value": f"use_{i}", "label": f"Use #{i}"} for i in range(1, len(group.distinct) + 1)]
-            + [{"value": "reject", "label": "Reject all"}, {"value": "skip", "label": "Skip for now"}])
+            + [{"value": "reject", "label": "Reject all"}, *revision, {"value": "skip", "label": "Skip for now"}])
 
 
 def _question(root: Path, group: consolidate.Group, fresh: dict) -> tuple[str, list[dict]]:
@@ -1982,8 +2160,12 @@ def _command(raw_args: str = "", source: Any = None, session_key: str = "", **_:
         return "\n\n".join(blocks) + "\n\nDecide with /skill-review (one question per proposal)."
     report = []
     for n, group in enumerate(ready, 1):
+        sent, said = _revise_first(root, group, asking=True)
+        if sent:
+            report.append(said)
+            continue
         question, choices = _question(root, group, fresh)
-        pick = _ctx.ask_choice(f"Proposal {n} of {len(ready)}\n\n{question}", choices)
+        pick = _ctx.ask_choice(f"Proposal {n} of {len(ready)}\n\n{question}{_not_sent(said)}", choices)
         if pick is None:
             report.append(f"No answer; stopped. The rest stay pending. {HOW_TO_COMMENT}")
             break
