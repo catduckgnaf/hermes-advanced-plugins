@@ -26,8 +26,8 @@ const reset = () => {
   host.profileRoutes = async () => ['kitchen', 'garden'].map(p => ({ connectionId: 'c1', mode: 'local', profile: p, targetProfile: p }))
   host.openSession = async (id, o) => { front.push(['openSession', id, o.profile]) }
   host.composer = { submit: (id, text) => { front.push(['submit', id, text]); return true } }
-  const conf = { caps: ['durable-admission-v1'], primary: 'base', own: [], served: ['base', 'kitchen', 'garden'] }
-  connect(host, conf, [], method => {
+  const conf = { primary: 'base', own: [], served: ['base', 'kitchen', 'garden'] }
+  connect(host, conf, method => {
     if (method === 'session.create') return { session_id: 's1' }
     if (method === 'prompt.submit') return { admission_id: 'a1' }
     return { status: 'terminal', outcome: 'completed' }
@@ -94,17 +94,6 @@ out.again = buttons(bulk(live()))[0].props.disabled
 reset(); answer['/review-all'] = { ok: false, message: 'Nothing here to review.' }
 await __t.reviewAll(ctx, { section: null, filter: 'any' }); out.refused = [front, rpc, notes]
 
-const run = { id: 'r1', profile: 'garden', state: 'queued', handoff: false, request_id: 'q', submission_id: 'u', active: true }
-let taken = false
-reset()
-answer['/run-claim'] = () => taken ? { ok: false } : (taken = true, { ok: true, run, plan: { title: 'T', prompt: 'WORK' } })
-answer['/run-report'] = b => ({ ok: true, run: { ...run, state: b.state || 'queued' } })
-await Promise.all([__t.pickUp(ctx, run), __t.pickUp(ctx, run)]); await __t.pickUp(ctx, run); await settle()
-out.pickUp = rpc.filter(c => c[0] === 'prompt.submit').map(c => [c[1].profile, c[1].text])
-out.claimed = rest.filter(r => r[0] === '/run-claim')[0][1]
-reset(); taken = false
-await __t.pickUp(ctx, { ...run, id: 'r2', connection: 'c2' }); await settle()
-out.pickUpAway = [rest.length, rpc.length]
 // Several notices in one chat: the button names the profile it sends, also when the app cannot reach the notice's own.
 out.many = []
 for (const profile of ['garden', 'removed']) {
@@ -133,7 +122,7 @@ def page(tmp_path_factory):
     (tmp / "jsx.mjs").write_text("export const jsx = (type, props, key) => ({ type, props, key }); export const jsxs = jsx")
     source = (SRC.replace("'@hermes/plugin-sdk'", "'./sdk.mjs'").replace("from 'react'", "from './react.mjs'")
               .replace("'react/jsx-runtime'", "'./jsx.mjs'"))
-    (tmp / "plugin.mjs").write_text(source + "\nexport const __t = { InboxPage, Item, Button, reviewAll, pickUp }\n", encoding="utf-8")
+    (tmp / "plugin.mjs").write_text(source + "\nexport const __t = { InboxPage, Item, Button, reviewAll }\n", encoding="utf-8")
     shutil.copy(Path(__file__).with_name("desktop_gateway.mjs"), tmp)
     (tmp / "run.mjs").write_text(HARNESS, encoding="utf-8")
     done = subprocess.run(["node", "run.mjs"], cwd=tmp, text=True, capture_output=True, timeout=60)
@@ -171,9 +160,3 @@ def test_a_refused_review_opens_nothing_and_says_why(page):
 def test_the_batch_button_opens_the_profile_it_names(page):
     assert page["many"] == [["Open 1 in one chat in garden", False, "/work-many", "garden"],
                             ["Open 1 in one chat in home", False, "/work-many", "home"]]
-
-
-def test_a_handed_off_run_is_started_once(page):
-    assert page["pickUp"] == [["garden", "WORK"]]
-    assert page["claimed"] == {"run": "r1", "connection": "c1"}
-    assert page["pickUpAway"] == [0, 0]  # it repeats a request sent over another connection: left to a window there

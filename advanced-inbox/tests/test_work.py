@@ -1,6 +1,7 @@
-"""Work on it, the backend half: one background run per notice and count, the prompt built from the stored notice, chat
+"""Work on it, the backend half: the prompt built from the stored notice, the background runs of 0.4.8 and older, chat
 actions whose prompt comes from the source plugin at click time, and JSON notices kept whole. Sample data only."""
 import importlib
+import itertools
 import json
 import sqlite3
 import sys
@@ -13,6 +14,7 @@ hub_mod = importlib.import_module("advanced_inbox.hub")
 runbook = importlib.import_module("advanced_inbox.runs")
 work = importlib.import_module("advanced_inbox.work")
 KEY = "cron:feed-watch"
+IDS = itertools.count(1)
 TEXT = "2 of 5 sources failed: weather-feed (timeout), recipe-feed (HTTP 500)."
 
 
@@ -20,6 +22,7 @@ TEXT = "2 of 5 sources failed: weather-feed (timeout), recipe-feed (HTTP 500)."
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("ADVANCED_INBOX_DIR", str(tmp_path / "inbox"))
     monkeypatch.setattr(core, "plugin_settings", lambda: {})
+    monkeypatch.setattr(hub_mod, "enabled_plugins", lambda: ["advanced-kanban"])
     monkeypatch.setattr(core, "active_profile", lambda: "default")
     return tmp_path / "inbox"
 
@@ -44,6 +47,18 @@ def item(h, key=KEY, **kw):
     return next(i for i in h.items(**kw)["items"] if i["key"] == key)
 
 
+def old_run(count=1, profile="garden", at=None, key=KEY, runs=None, since=None):
+    """A background run as 0.4.8 recorded it, before its page sent anything."""
+    at = core.time.time() if at is None else at
+    since = row(key)["first_seen"] if since is None else since
+    rid = f"r{next(IDS)}"
+    runs = runs or runbook.Runs()
+    runs._write(lambda db: db.execute(
+        "INSERT INTO run(id, notice, count, since, attempt, state, detail, profile, request_id, submission_id, marked, created_at, "
+        "updated_at) VALUES(?,?,?,?,1,'queued','Starting.',?,?,?,0,?,?)", (rid, key, count, since, profile, f"q{rid}", f"s{rid}", at, at)))
+    return runbook.public(runs.get(rid))
+
+
 def admit(h, run, n=1):
     h.run_report(run["id"], detail="Sending.", sending=True)
     return h.run_report(run["id"], "running", "Sent.", f"s{n}", f"adm{n}")["run"]
@@ -54,133 +69,47 @@ def store(run, outcome="completed", **over):
     return lambda profile, admission: rec if (profile, admission) == (run["profile"], "adm1") else None
 
 
-# ------------------------------------------------------------------ one run per notice and count
+# ------------------------------------------------------------------ runs of 0.4.8 and older
 
-def test_a_second_start_answers_with_the_run_already_there(env):
+def test_a_repeat_shows_the_earlier_run_that_is_still_working(env):
     post()
-    first = hub().run_start(KEY, 1, "garden", "check the timeout")
-    assert first["ok"] and first["started"] and first["run"]["state"] == "queued" and first["run"]["profile"] == "garden"
-    for _ in range(3):  # a double click, a second window, a reload: each request is a new Hub
-        again = hub().run_start(KEY, 1, "kitchen", "something else")
-        assert again["ok"] and not again["started"] and "plan" not in again
-        assert again["run"]["id"] == first["run"]["id"]
-    assert item(hub())["run"]["active"] is True
-    assert [r["id"] for r in hub().items()["active_runs"]] == [first["run"]["id"]]
-
-
-def test_a_repeat_of_the_notice_allows_a_new_run_and_still_shows_the_earlier_one(env):
+    first = admit(hub(), old_run())
     post()
-    h = hub()
-    first = admit(h, h.run_start(KEY, 1, "garden")["run"])
-    post()
-    assert not h.run_start(KEY, 1, "garden")["ok"]  # the page still shows the old count
-    second = h.run_start(KEY, 2, "garden")
-    assert second["started"] and second["run"]["id"] != first["id"]
-    got = item(h)
-    assert got["run"]["id"] == second["run"]["id"] and got["earlier_run"]["id"] == first["id"]
+    assert item(hub())["run"] is None and item(hub())["earlier_run"]["id"] == first["id"]
 
 
 def test_a_dropped_notice_posted_again_is_not_taken_for_the_old_one(env):
     post(ts=1000.0)
-    h = hub()
-    h.run_report(h.run_start(KEY, 1, "garden")["run"]["id"], "completed")
+    old_run()
+    assert item(hub())["run"]
     with core.Store() as st:
         st.db.execute("DELETE FROM notice")
     post(ts=2000.0)
-    assert item(h)["run"] is None and h.run_start(KEY, 1, "garden")["started"]
+    assert item(hub())["run"] is None
 
 
-def test_finished_never_clears_the_notice_and_is_not_run_twice(env):
+def test_a_finished_run_never_clears_the_notice(env):
     post()
     before = row()
-    run = hub().run_start(KEY, 1, "garden")["run"]
-    run = admit(hub(), run)
+    run = admit(hub(), old_run())
     done = hub(read=store(run)).run_report(run["id"], "completed", "The page says so.")["run"]
     assert done["state"] == "completed" and "Check the result" in done["detail"]
-    assert row() == {**before, "read_at": row()["read_at"]} and row()["read_at"]  # read when it started, nothing else
-    again = hub().run_start(KEY, 1, "garden")
-    assert again["ok"] and not again["started"] and "already finished" in again["message"]
+    assert row() == {**before, "read_at": row()["read_at"]} and row()["read_at"]
 
 
-def test_retry_repeats_the_last_attempt_unless_told_otherwise(env):
-    post()
-    h = hub()
-    first = h.run_start(KEY, 1, "garden", "check the timeout")
-    h.run_report(first["run"]["id"], "failed", "No route.")
-    plain = h.run_start(KEY, 1, "garden")
-    assert not plain["ok"] and "Retry" in plain["message"]
-    again = h.run_start(KEY, 1, retry=True)
-    assert again["started"] and again["run"]["attempt"] == 2 and again["run"]["profile"] == "garden"
-    assert again["plan"]["prompt"] == first["plan"]["prompt"]
-    assert again["run"]["submission_id"] != first["run"]["submission_id"]  # nothing was sent: fresh ids
-    h.run_cancel(again["run"]["id"])
-    third = h.run_start(KEY, 1, "kitchen", "try the other feed", retry=True)
-    assert third["run"]["profile"] == "kitchen" and "try the other feed" in third["plan"]["prompt"]
-
-
-def unconfirmed(h, connection="c1"):
-    """A request the gateway may hold: claimed for sending, never confirmed."""
-    first = h.run_start(KEY, 1, "garden", "check the timeout", connection=connection)
-    h.run_report(first["run"]["id"], detail="Sending.", sending=True)
-    h.run_report(first["run"]["id"], "failed", "No answer.")
-    return first
-
-
-@pytest.mark.parametrize("asked", [{}, {"profile": "garden", "instructions": "check the timeout"}])
-def test_a_retry_of_an_unconfirmed_send_repeats_the_same_request_exactly(env, asked):
-    # The gateway may hold the first request. Same ids, profile and prompt: it answers with what it holds.
-    post()
-    h = hub()
-    first = unconfirmed(h)
-    with core.Store() as st:
-        st.fixed(KEY, "a fix changed the note and level", "error", keep_actions=True)
-    again = h.run_start(KEY, 1, retry=True, connection="c1", **asked)
-    for field in ("request_id", "submission_id", "profile", "connection"):
-        assert again["run"][field] == first["run"][field]
-    assert again["plan"]["prompt"] == first["plan"]["prompt"]
-
-
-@pytest.mark.parametrize("profile,words,connection", [("kitchen", "check the timeout", "c1"), ("garden", "different words", "c1"),
-                                                      ("garden", "", "c1"), ("garden", "check the timeout", "c2"),
-                                                      ("garden", "check the timeout", "")])
-def test_a_changed_retry_of_an_unconfirmed_send_is_refused_not_replaced(env, profile, words, connection):
-    post()
-    h = hub()
-    first = unconfirmed(h)
-    out = h.run_start(KEY, 1, profile, words, retry=True, connection=connection)
-    assert out["ok"] is False and out["started"] is False and "plan" not in out
-    assert "attempt 1 in garden" in out["message"] and "may still hold it" in out["message"]
-    assert runbook.Runs().current()[0]["id"] == first["run"]["id"]  # no attempt was added
-
-
-def test_a_retry_that_was_never_sent_still_remembers_the_request_before_it(env):
-    post()
-    h = hub()
-    first = unconfirmed(h)
-    second = h.run_start(KEY, 1, retry=True, connection="c1")["run"]
-    h.run_cancel(second["id"])  # before it was sent: attempt 1 may still be in the gateway
-    assert h.run_start(KEY, 1, "kitchen", "different words", retry=True, connection="c1")["ok"] is False
-    third = h.run_start(KEY, 1, retry=True, connection="c1")["run"]
-    assert third["attempt"] == 3 and third["submission_id"] == first["run"]["submission_id"]
-
-
-def test_a_retry_after_the_gateway_said_how_it_ended_may_change_everything(env):
-    post()
-    run = admit(hub(), hub().run_start(KEY, 1, "garden", "old", connection="c1")["run"])
-    hub(read=store(run, "failed")).run_report(run["id"], "failed")
-    again = hub().run_start(KEY, 1, "kitchen", "new", retry=True, connection="c2")
-    assert again["started"] and (again["run"]["profile"], again["run"]["connection"]) == ("kitchen", "c2")
-    assert again["run"]["submission_id"] != run["submission_id"]
-
-
-def test_only_a_window_on_the_same_connection_takes_a_repeated_handoff(env):
-    post()
-    h = hub()
-    unconfirmed(h)
-    run = h.run_start(KEY, 1, "garden", "check the timeout", retry=True, handoff=True)["run"]
-    assert run["connection"] == "c1"
-    assert not h.run_claim(run["id"], "c2")["ok"] and not h.run_claim(run["id"])["ok"]
-    assert h.run_claim(run["id"], "c1")["run"]["connection"] == "c1"
+def test_abandoned_runs_are_closed(tmp_path):
+    runs = runbook.Runs(tmp_path / "runs.db")
+    state = lambda run, now: next(r for r in runs.current(now) if r["id"] == run["id"])["state"]
+    made = lambda n: old_run(at=0, key=f"k{n}", runs=runs, since=1.0)
+    unsent = made(1)
+    assert state(unsent, runbook.UNSENT - 1) == "queued" and state(unsent, runbook.UNSENT) == "failed"
+    claimed = made(2)
+    runs.report(claimed["id"], sending=True, now=0)
+    assert state(claimed, runbook.UNCONFIRMED - 1) == "queued" and state(claimed, runbook.UNCONFIRMED) == "failed"
+    assert runs.may_be_held(runs.get(claimed["id"])) and not runs.may_be_held(runs.get(unsent["id"]))
+    silent = made(3)
+    runs.report(silent["id"], "running", session_id="s", admission_id="a", sending=True, now=0)
+    assert state(silent, runbook.STALE - 1) == "running" and state(silent, runbook.STALE) == "failed"
 
 
 # ------------------------------------------------------------------ who may end a run
@@ -188,11 +117,10 @@ def test_only_a_window_on_the_same_connection_takes_a_repeated_handoff(env):
 @pytest.mark.parametrize("over", [{"status": "started"}, {"target_session_id": "other"}, {"request_id": "other"}])
 def test_only_hermes_own_record_ends_an_admitted_run(env, over):
     post()
-    run = admit(hub(), hub().run_start(KEY, 1, "garden")["run"])
+    run = admit(hub(), old_run())
     for state in runbook.TERMINAL:
         assert hub().run_report(run["id"], state)["run"]["state"] == "running"
         assert hub(read=store(run, **over)).run_report(run["id"], state)["run"]["state"] == "running"
-    assert not hub().run_start(KEY, 1, "garden", retry=True)["started"]
 
 
 @pytest.mark.parametrize("outcome, asked, shown", [
@@ -200,7 +128,7 @@ def test_only_hermes_own_record_ends_an_admitted_run(env, over):
     ("interrupted", False, "failed"), ("interrupted", True, "cancelled"), ("failed", True, "failed")])
 def test_an_admitted_run_ends_as_hermes_says(env, outcome, asked, shown):
     post()
-    run = admit(hub(), hub().run_start(KEY, 1, "garden")["run"])
+    run = admit(hub(), old_run())
     if asked:
         got = hub().run_cancel(run["id"])["run"]
         assert got["state"] == "running" and got["cancel_requested"] is True  # not called cancelled yet
@@ -210,7 +138,7 @@ def test_an_admitted_run_ends_as_hermes_says(env, outcome, asked, shown):
 
 def test_a_cancel_before_sending_settles_here_and_the_claim_then_sees_it(env):
     post()
-    run = hub().run_start(KEY, 1, "garden")["run"]
+    run = old_run()
     assert hub().run_cancel(run["id"])["run"]["state"] == "cancelled"
     assert hub().run_report(run["id"], detail="Sending.", sending=True)["run"]["state"] == "cancelled"
     assert not hub().run_cancel("nope")["ok"] and not hub().run_report("nope", "failed")["ok"]
@@ -218,33 +146,10 @@ def test_a_cancel_before_sending_settles_here_and_the_claim_then_sees_it(env):
 
 def test_a_run_that_ended_while_the_app_was_closed_is_read_from_hermes(env):
     post()
-    run = admit(hub(), hub().run_start(KEY, 1, "garden")["run"])
+    run = admit(hub(), old_run())
     with sqlite3.connect(env / "runs.db") as db:
         db.execute("UPDATE run SET updated_at=updated_at-?", (runbook.STALE * 2,))
     assert item(hub(read=store(run)))["run"]["state"] == "completed"
-
-
-def test_abandoned_runs_are_closed_so_they_never_block_the_notice(tmp_path):
-    runs = runbook.Runs(tmp_path / "runs.db")
-    start = lambda n, **kw: runs.start(f"k{n}", 1, 1.0, "garden", **kw)
-    _, unsent = start(1, now=0)
-    assert start(1, now=runbook.UNSENT - 1)[0] == "active" and start(1, now=runbook.UNSENT)[0] == "retry"
-    _, claimed = start(2, now=0)
-    runs.report(claimed["id"], sending=True, now=0)
-    assert start(2, now=runbook.UNCONFIRMED - 1)[0] == "active" and start(2, now=runbook.UNCONFIRMED)[0] == "retry"
-    _, silent = start(3, now=0)
-    runs.report(silent["id"], "running", session_id="s", admission_id="a", sending=True, now=0)
-    assert start(3, now=runbook.STALE - 1)[0] == "active"
-    how, again = start(3, retry=True, now=runbook.STALE)
-    assert how == "started" and again["submission_id"] == silent["submission_id"]  # it may still be there
-
-
-def test_an_unusable_run_file_starts_nothing_and_the_inbox_still_opens(env):
-    post()
-    (env / "runs.db").mkdir()
-    out = hub().run_start(KEY, 1, "garden")
-    assert not out["ok"] and "nothing was started" in out["message"]
-    assert item(hub())["run"] is None
 
 
 def test_opening_the_inbox_creates_no_run_file(env):
@@ -312,7 +217,7 @@ def test_work_many_refuses_a_bad_profile(env):
 
 def test_records_keep_no_notice_text_prompt_or_credential(env):
     post()
-    run = hub().run_start(KEY, 1, "garden")["run"]
+    run = old_run()
     got = hub().run_report(run["id"], "failed", "401 Authorization: Bearer abc123 token=xyz789")["run"]
     assert "abc123" not in got["detail"] and "xyz789" not in got["detail"]
     with sqlite3.connect(env / "runs.db") as db:
@@ -323,7 +228,7 @@ def test_records_keep_no_notice_text_prompt_or_credential(env):
 
 def test_only_a_change_is_broadcast_not_every_poll(env):
     post()
-    run, heard = admit(hub(), hub().run_start(KEY, 1, "garden")["run"]), []
+    run, heard = admit(hub(), old_run()), []
     for _ in range(3):
         hub(heard=heard).run_report(run["id"], "running", "Working on it.")
     assert len(heard) == 1
@@ -354,12 +259,9 @@ def age(env, seconds):
         db.execute("UPDATE run SET updated_at=updated_at-?", (seconds,))
 
 
-@pytest.mark.parametrize("handoff", [False, True])
-def test_the_notice_is_read_once_the_gateway_admitted_the_run_and_never_cleared(env, handoff):
+def test_the_notice_is_read_once_the_gateway_admitted_the_run_and_never_cleared(env):
     post()
-    run = hub().run_start(KEY, 1, "garden", handoff=handoff)["run"]
-    if handoff:  # chosen in a Review all chat, started by an open window
-        assert not read() and hub().run_claim(run["id"])["ok"]
+    run = old_run()
     hub().run_report(run["id"], detail="Sending.", sending=True)
     assert not read()  # opened and being sent is not started
     run = hub().run_report(run["id"], "running", "Sent.", "s1", "adm1")["run"]
@@ -370,7 +272,7 @@ def test_the_notice_is_read_once_the_gateway_admitted_the_run_and_never_cleared(
 @pytest.mark.parametrize("state", ["failed", "cancelled"])
 def test_a_start_that_never_reached_the_gateway_leaves_it_unread(env, state, sending):
     post()
-    run = hub().run_start(KEY, 1, "garden")["run"]
+    run = old_run()
     hub().run_report(run["id"], detail="Sending.", sending=sending)
     assert hub().run_report(run["id"], state, "Could not start.")["run"]["state"] == state and not read()
 
@@ -379,7 +281,7 @@ def test_a_start_that_never_reached_the_gateway_leaves_it_unread(env, state, sen
 @pytest.mark.parametrize("outcome, stays", [("completed", True), ("cancelled", True), ("failed", False), ("interrupted", False)])
 def test_only_a_run_that_failed_makes_it_unread_again(env, outcome, stays, closed):
     post()
-    run = admit(hub(), hub().run_start(KEY, 1, "garden")["run"])
+    run = admit(hub(), old_run())
     assert read()
     if closed:  # no window reports the end: the next look at the Inbox finds it
         age(env, runbook.QUIET * 2)
@@ -391,14 +293,14 @@ def test_only_a_run_that_failed_makes_it_unread_again(env, outcome, stays, close
 
 def test_a_run_closed_as_silent_makes_it_unread_again(env):
     post()
-    admit(hub(), hub().run_start(KEY, 1, "garden")["run"])
+    admit(hub(), old_run())
     age(env, runbook.STALE * 2)
     assert not read() and item(hub())["run"]["state"] == "failed"
 
 
 def test_each_change_is_made_once_so_the_owner_has_the_last_word(env):
     post()
-    run = admit(hub(), hub().run_start(KEY, 1, "garden")["run"])
+    run = admit(hub(), old_run())
     hub().act(KEY, "unread")
     hub().run_report(run["id"], "running", "Working on it.")
     assert not read()
@@ -411,7 +313,7 @@ def test_each_change_is_made_once_so_the_owner_has_the_last_word(env):
 @pytest.mark.parametrize("when", ["before the admission", "while it runs"])
 def test_a_cleared_notice_is_never_brought_back(env, when):
     post()
-    run = hub().run_start(KEY, 1, "garden")["run"]
+    run = old_run()
     if when == "before the admission":
         hub().act(KEY, "clear")
     run = admit(hub(), run)
@@ -423,7 +325,7 @@ def test_a_cleared_notice_is_never_brought_back(env, when):
 
 def test_an_old_run_never_touches_a_newer_repeat(env):
     post()
-    run = hub().run_start(KEY, 1, "garden")["run"]
+    run = old_run()
     post()
     run = admit(hub(), run)
     assert not read()  # admitted after the repeat: the repeat stays unread
@@ -434,28 +336,16 @@ def test_an_old_run_never_touches_a_newer_repeat(env):
 
 def test_a_repeat_posted_while_the_run_works_stays_unread(env):
     post()
-    run = admit(hub(), hub().run_start(KEY, 1, "garden")["run"])
+    run = admit(hub(), old_run())
     post()
     assert not read()
     hub(read=store(run)).run_report(run["id"], "completed")
     assert not read()
 
 
-def test_a_retry_follows_the_same_rules(env):
-    post()
-    run = admit(hub(), hub().run_start(KEY, 1, "garden")["run"])
-    hub(read=store(run, "failed")).run_report(run["id"], "failed")
-    again = hub().run_start(KEY, 1, retry=True)["run"]
-    assert not read()
-    hub().run_report(again["id"], "failed", "Could not start.")
-    assert not read()
-    admit(hub(), hub().run_start(KEY, 1, retry=True)["run"], 2)
-    assert read()
-
-
 def test_a_mark_the_store_refused_is_made_on_the_next_look(env, monkeypatch):
     post()
-    run = hub().run_start(KEY, 1, "garden")["run"]
+    run = old_run()
     with monkeypatch.context() as m:
         def busy(*_):
             raise sqlite3.OperationalError("database is locked")
@@ -466,7 +356,7 @@ def test_a_mark_the_store_refused_is_made_on_the_next_look(env, monkeypatch):
 
 def test_runs_from_before_this_rule_do_not_change_their_notices(env):
     post()
-    run = admit(hub(), hub().run_start(KEY, 1, "garden")["run"])
+    run = admit(hub(), old_run())
     hub(read=store(run, "failed")).run_report(run["id"], "failed")
     hub().act(KEY, "read")
     with sqlite3.connect(env / "runs.db") as db:
@@ -611,14 +501,14 @@ def test_a_json_notice_without_a_title_gets_a_readable_one(env):
     assert got["title"] == "Cron notice" and got["text"] == '{"ok": false}'
 
 
-def test_an_older_inbox_db_works_and_gets_a_run(env):
+def test_an_older_inbox_db_works(env):
     env.mkdir(parents=True)
     with sqlite3.connect(env / "inbox.db") as db:
         db.execute("CREATE TABLE notice(key TEXT PRIMARY KEY, section TEXT NOT NULL, level TEXT NOT NULL, title TEXT, "
                    "text TEXT, profile TEXT, source TEXT, task TEXT, board TEXT, count INTEGER NOT NULL DEFAULT 1, "
                    "first_seen REAL, last_seen REAL, read_at REAL, cleared_at REAL)")
         db.execute("INSERT INTO notice(key, section, level, text, first_seen, last_seen) VALUES(?, 'alerts', 'info', 'old', 1, 1)", (KEY,))
-    assert item(hub())["profile"] == "" and hub().run_start(KEY, 1, "default")["started"]
+    assert item(hub())["profile"] == "" and item(hub())["card"] is None
 
 
 def test_the_shared_inbox_keeps_its_runs_beside_it(tmp_path, monkeypatch):
@@ -668,11 +558,14 @@ def test_the_routes_ignore_a_prompt_or_command_from_the_client(env, monkeypatch)
     assert opened == {"ok": True, "marked": True}
     assert item(hub())["read"] and not item(hub(), "cron:batch")["read"]
     assert hub().items()["unread"] == 1  # the other stored notice remains unread
-    started = client.post("/x/run-start", json=body).json()
-    assert draft["prompt"] == started["plan"]["prompt"] and "EVIL" not in json.dumps([draft, started])
-    run = started["run"]["id"]
-    assert started["run"]["connection"] == "c1"
-    assert client.post("/x/run-claim", json={"run": run, "connection": "c1"}).json()["ok"] is False  # not handed off
+    asked = []
+    monkeypatch.setattr(hub_mod.Hub, "_hand", lambda self, *a: asked.append(a) or {"ok": True, "created": True, "message": "Made."})
+    started = client.post("/x/run-start", json={**body, "retry": True}).json()  # as a page from before the update sends it
+    (notice, profile, said), = asked
+    assert started["ok"] and (notice["key"], profile, said) == (KEY, "garden", "be brief")
+    assert work.build_prompt(notice, said) == draft["prompt"] and "EVIL" not in json.dumps([draft, notice])
+    assert client.post("/x/run-claim", json={"run": "r1"}).status_code in (404, 405)  # no window can start a stored run
+    run = old_run()["id"]
     held = client.post("/x/run-report", json={"run": run, "state": "running", "session_id": "s1", "admission_id": "adm1"}).json()
     assert held["run"]["state"] == "running"
     said = client.post("/x/run-report", json={"run": run, "state": "completed", "receipt": True, "settled_by": "gateway"}).json()

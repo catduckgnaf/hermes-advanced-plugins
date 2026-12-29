@@ -43,6 +43,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("ADVANCED_CLARIFY_DIR", str(tmp_path / "clarify"))
     monkeypatch.setattr(core, "plugin_settings", lambda: settings)
     monkeypatch.setattr(core, "active_profile", lambda: "default")
+    monkeypatch.setattr(hub_mod, "enabled_plugins", lambda: ["advanced-kanban"])
     monkeypatch.setattr(hub_mod, "find_clarify", lambda: None)
     monkeypatch.setattr(hub_mod, "find_fixer", lambda name: None)
     monkeypatch.setattr(hub_mod, "_broadcast", lambda: None)
@@ -565,29 +566,22 @@ def test_a_failed_change_is_not_reported_as_done(env):
     assert out["ok"] is False and out["applied"] == 0 and "not enabled" in out["message"]
 
 
-def test_work_is_handed_to_desktop_once_in_the_items_own_profile(env):
+def test_work_he_picks_goes_to_the_items_own_profile_with_the_approved_words(env, monkeypatch):
+    asked_for = []
+    monkeypatch.setattr(hub_mod.Hub, "_hand", lambda self, row, *a: asked_for.append((row["key"], *a)) or
+                        {"ok": True, "created": True, "message": "Card t_1 is on the Kanban board."})
     post()
     out, asked = decide("Work on it", "work", instructions="Check the feed first.")
-    assert out["ok"] and "Check the feed first." in asked[0][0]["question"]
-    hub = hub_mod.Hub()
-    run = hub.items()["active_runs"][0]
-    assert (run["profile"], run["handoff"], run["admission_id"]) == ("garden", True, "")
-    got = hub.run_claim(run["id"], "c1")
-    assert got["run"]["connection"] == "c1"
-    assert "Check the feed first." in got["plan"]["prompt"] and got["run"]["handoff"] is False
-    assert hub.run_claim(run["id"])["ok"] is False and row()["read_at"] is None
-    hub.run_report(run["id"], "running", "Sent.", "s1", "adm1")
-    assert row()["read_at"] and row()["cleared_at"] is None  # read once it really started
-    assert "work" not in [c["choice"] for c in listed()["items"][0]["choices"]]
+    assert out["ok"] and out["applied"] == 1 and "t_1" in out["message"] and "Check the feed first." in asked[0][0]["question"]
+    assert asked_for == [("cron:feed", "garden", "Check the feed first.")]
 
 
-def test_a_handed_off_run_is_dropped_when_its_notice_changed(env):
+def test_work_that_cannot_be_handed_over_changes_nothing(env, monkeypatch):
+    monkeypatch.setattr(hub_mod, "enabled_plugins", lambda: [])
     post()
-    decide("Work on it", "work")
-    post()
-    hub = hub_mod.Hub()
-    run = hub.items()["active_runs"][0]
-    assert hub.run_claim(run["id"])["ok"] is False and hub.runs.get(run["id"])["state"] == "cancelled"
+    out, _ = decide("Work on it", "work")
+    assert out["ok"] is False and out["applied"] == 0 and "Advanced Kanban is not enabled" in out["message"]
+    assert row()["read_at"] is None
 
 
 def test_an_older_runs_db_gets_the_new_columns(env, tmp_path):
@@ -596,8 +590,10 @@ def test_an_older_runs_db_gets_the_new_columns(env, tmp_path):
     with sqlite3.connect(path) as db:
         db.executescript(runbook.SCHEMA.replace("  handoff INTEGER NOT NULL DEFAULT 0,\n", "")
                          .replace("  connection TEXT NOT NULL DEFAULT '',\n", ""))
-    how, run = runbook.Runs(path).start("k", 1, 1.0, "garden", connection="c1")
-    assert how == "started" and run["handoff"] == 0 and run["connection"] == "c1"
+        db.execute("INSERT INTO run(id, notice, count, since, attempt, state, profile, request_id, submission_id, created_at, updated_at) "
+                   "VALUES('r1', 'k', 1, 1.0, 1, 'completed', 'garden', 'q', 's', 1, 1)")
+    run = runbook.Runs(path).get("r1")
+    assert run["handoff"] == 0 and run["connection"] == "" and runbook.Runs(path).links() == []
 
 
 def test_a_question_is_answered_through_clarify(env, clarify):
@@ -704,32 +700,6 @@ def test_turning_review_all_off_stops_a_chat_that_is_already_open(env):
     for got in (listing, shown, out):
         assert got["ok"] is False and "Review all is off" in got["message"]
     assert not asked and row()["cleared_at"] is None
-
-
-# ------------------------------------------------------------------ the tool: Work on it does what was approved
-
-@pytest.mark.parametrize("profile,words", [("garden", "Old words."), ("kitchen", "New words.")])
-def test_work_is_refused_when_only_another_request_could_be_repeated(env, profile, words):
-    post()
-    hub = hub_mod.Hub()
-    first = hub.run_start("cron:feed", 1, profile, words)["run"]
-    hub.run_report(first["id"], detail="Sending.", sending=True)
-    hub.run_report(first["id"], "failed", "No answer.")
-    out, asked = decide("Work on it", "work", instructions="New words.")
-    assert asked and out["ok"] is False and out["applied"] == 0
-    assert f"attempt 1 in {profile}" in out["message"] and "may still hold it" in out["message"] and "Retry" in out["message"]
-    assert hub.items()["active_runs"] == [] and runbook.Runs().current()[0]["id"] == first["id"]  # no run was added
-
-
-def test_work_that_matches_the_earlier_request_repeats_it_under_its_ids(env):
-    post()
-    hub = hub_mod.Hub()
-    first = hub.run_start("cron:feed", 1, "garden", "Same words.")["run"]
-    hub.run_report(first["id"], detail="Sending.", sending=True)
-    hub.run_report(first["id"], "failed", "No answer.")
-    out, _ = decide("Work on it", "work", instructions="Same words.")
-    run = hub.items()["active_runs"][0]
-    assert out["ok"] and (run["request_id"], run["submission_id"]) == (first["request_id"], first["submission_id"])
 
 
 def test_instructions_cannot_pass_for_the_items_own_lines(env):

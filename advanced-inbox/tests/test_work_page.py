@@ -18,12 +18,11 @@ import { connect } from './desktop_gateway.mjs'
 const out = {}
 const tick = () => new Promise(r => setImmediate(r))
 const settle = async () => { for (let i = 0; i < 30; i++) await tick() }
-let rpc, sock, rest, notes, front, record, conf, polls
-let runs = 0  // ids differ across scenarios: the page follows a run id once
+let rpc, rest, notes, front, record, conf, polls
 
 const reset = (over = {}) => {
-  rpc = []; sock = []; rest = []; notes = []; front = []; record = null; polls = 0
-  conf = { caps: ['durable-admission-v1'], receipts: [{ status: 'started' }], fail: {}, failTimes: {}, draft: '', composerAfter: 0,
+  rpc = []; rest = []; notes = []; front = []; record = null; polls = 0
+  conf = { receipts: [{ status: 'started' }], fail: {}, failTimes: {}, draft: '', composerAfter: 0,
     connection: 'c1', primary: 'base', own: [], served: ['base', 'garden', 'kitchen'],
     routes: ['garden', 'kitchen'].map(p => ({ connectionId: 'c1', mode: 'local', profile: p, targetProfile: p })), ...over }
   host.notify = m => notes.push(m.message)
@@ -47,9 +46,8 @@ const reset = (over = {}) => {
     focusedSessionOwner: { get: () => (conf.chatOn ? { connectionId: conf.chatOn, profile: 'garden' } : null) } }
   host.profileRoutes = async () => conf.routes
   host.retainProfile = async () => { rpc.push(['retain']); return () => rpc.push(['release']) }
-  connect(host, conf, sock, (method, params) => {
+  connect(host, conf, (method, params) => {
     if (method === 'session.create') return { session_id: params.hidden === false ? 'visible-chat-1' : 'hidden-1' }
-    if (method === 'prompt.submit') { conf.onSubmit?.(); return { admission_id: 'adm-1' } }
     if (method === 'prompt.receipt') { polls++; return conf.receipts.length > 1 ? conf.receipts.shift() : conf.receipts[0] }
     return {}
   })
@@ -72,15 +70,10 @@ const backend = async (path, opts) => {
   if (path === '/act' && body.key === conf.failActKey) throw new Error('socket closed')
   if (path === '/chat-action') return conf.chat
   if (path === '/run-start') {
-    conf.onStart?.()
-    if (conf.startSays) return conf.startSays
-    if (record && open(record)) return { ok: true, started: false, run: { ...record }, message: 'Already working on this notice.' }
-    record = { id: `r${++runs}`, state: 'queued', detail: 'Starting.', profile: conf.profile || body.profile || record.profile,
-      request_id: 'req1', submission_id: 'sub1', connection: body.connection, session_id: '', admission_id: '', active: true }
-    return { ok: true, started: true, run: { ...record }, plan: { title: 'Inbox: Feed Watch', prompt: 'PROMPT' }, message: 'Working on it.' }
+    if (conf.startFails) throw new Error('socket closed')
+    return conf.startSays || { ok: true, created: true, card: { id: 't_1' }, message: 'Card t_1 is on the Kanban board.' }
   }
   if (path === '/run-report') {
-    if (conf.cancelAt && rest.filter(r => r[0] === '/run-report').length === conf.cancelAt) await backend('/run-cancel', {})
     if (open(record)) {
       if (body.sending) record.sending = true
       const { run, sending, ...set } = body
@@ -104,71 +97,29 @@ const item = (over = {}) => ({ key: 'cron:feed-watch', count: 1, first_seen: 100
   text: '2 of 5 sources failed.', profile: 'garden', read: true, cleared: false, actions: [], run: null, earlier_run: null, ...over })
 const END = [{ status: 'terminal', outcome: 'completed' }]
 
-// ---- background start
-out.start = await run({ receipts: [{ status: 'queued' }, { status: 'started' }, ...END] },
-  () => __t.startWork(ctx, item(), { profile: 'garden', instructions: 'be brief' }))
-Object.assign(out, { startRpc: rpc.filter(c => ['runtime.describe', 'session.create', 'prompt.submit'].includes(c[0])), startRest: rest[0], startFront: front,
-  startStates: states(), startUnscoped: rpc.filter(c => /^(session|prompt)\./.test(c[0]) && c[1].profile !== c[2]).length,
-  startHeld: [rpc.filter(c => c[0] === 'retain').length, rpc.filter(c => c[0] === 'release').length] })
-
-// ---- who answers the capability check: the profile's own socket, or the window's socket when the profile shares it
-out.startSock = sock
-out.own = await run({ own: ['garden'], receipts: END }, () => __t.startWork(ctx, item(), { profile: 'garden' })); out.ownSock = sock
-out.primary = await run({ primary: 'garden', receipts: END }, () => __t.startWork(ctx, item(), { profile: 'garden' })); out.primarySock = sock
-
-// ---- double click, then a second window (its own page, same backend)
+// ---- run in background: one request to this plugin's backend, nothing on any gateway
+out.start = await run({}, () => __t.startWork(ctx, item(), { profile: 'garden', instructions: 'be brief' }))
+Object.assign(out, { startRest: rest, startRpc: rpc, startFront: front, startNotes: notes })
+reset(); host.requestProfile = undefined; host.profileRoutes = undefined
+out.plainHost = await __t.startWork(ctx, item(), { profile: 'garden' })
 reset()
-out.double = await Promise.all([1, 2].map(() => __t.startWork(ctx, item(), { profile: 'garden' })))
-out.doubleSubmits = methods().filter(m => m === 'prompt.submit').length
-out.second = await __t.startWork(ctx, item(), { profile: 'garden' }); out.secondNotes = notes.slice()
-out.secondSubmits = methods().filter(m => m === 'prompt.submit').length
-await settle()  // let the open follow loop reach its timer and park there
+out.double = await Promise.all([1, 2].map(() => __t.startWork(ctx, item(), { profile: 'garden' }))); out.doubleRest = rest.length
+out.refused = await run({ startSays: { ok: false, message: 'Not started: card t_9 is done.' } }, () => __t.startWork(ctx, item(), { profile: 'garden' })); out.refusedNotes = notes
+out.unsure = await run({ startSays: { ok: false, unsure: true, message: 'A card may already have been made.' } }, () => __t.startWork(ctx, item(), { profile: 'garden' }))
+out.lost = await run({ startFails: true }, () => __t.startWork(ctx, item(), { profile: 'garden' }))
 
-// ---- hosts that cannot
-for (const [name, over, prep] of [['noApi', {}, () => { host.requestProfile = undefined }], ['noCap', { caps: ['event-replay-v1'] }],
-  ['describeFails', { fail: { 'runtime.describe': 'boom' } }], ['noRoute', { routes: [] }],
-  ['onlyElsewhere', { routes: [{ connectionId: 'c2', mode: 'local', profile: 'garden', targetProfile: 'garden' }] }], ['chatElsewhere', { chatOn: 'c2' }],
-  ['otherProcess', { windowServes: ['base'] }], ['noSocket', {}, () => { host.getGateway = () => null }],
-  ['moved', { after: () => { conf.connection = 'c2' } }]]) {
-  reset(over); prep?.()
-  const res = await __t.startWork(ctx, item(), { profile: 'garden' })
-  out[name] = { unsupported: res.unsupported, why: res.why, rest: rest.length, front: front.length, sock: sock.length, sent: methods().filter(m => m !== 'runtime.describe') }
-}
-
-// ---- another machine has the same profile name: the connection the backend is on is used
-await run({ receipts: END, own: ['home'], routes: [{ connectionId: 'c2', mode: 'local', profile: 'garden', targetProfile: 'garden' },
-  { connectionId: 'c1', mode: 'remote', profile: 'home', targetProfile: 'garden' }] }, () => __t.startWork(ctx, item(), { profile: 'garden' }))
-out.connection = [...new Set(rpc.filter(c => c[3]).map(c => c[3]))]
-
-// ---- a run stays on the connection it was sent over
-await run({ onStart: () => { conf.connection = 'c2' } }, async () => { out.movedStart = await __t.startWork(ctx, item(), { profile: 'garden' }) })
-out.movedStartSent = methods().filter(m => m !== 'runtime.describe')
-out.heldStart = await run({ startSays: { ok: false, started: false, message: 'Not started. It may still hold it.' } },
-  () => __t.startWork(ctx, item(), { profile: 'garden', instructions: 'new words', retry: true }))
-out.heldSent = methods().filter(m => m !== 'runtime.describe')
+// ---- a run of an older version stays on the connection it was sent over
 reset(); record = { id: 'away', state: 'running', sending: true, active: true, profile: 'garden', session_id: 's', admission_id: 'adm-1', connection: 'c2' }
 await __t.cancelRun(ctx, { ...record }); await settle()
 out.awayCancel = [methods(), record.state, notes, rest.filter(r => /Lost contact/.test(r[1]?.detail)).length]
 
-// ---- lost answers, refusals, cancels while starting
-out.lostOnce = await run({ failTimes: { 'prompt.submit': 1 }, receipts: END }, () => __t.startWork(ctx, item(), { profile: 'garden' }))
-out.lostOnceIds = rpc.filter(c => c[0] === 'prompt.submit').map(c => [c[1].session_id, c[1].submission_id])
-out.noAnswer = await run({ fail: { 'prompt.submit': 'socket closed' } }, () => __t.startWork(ctx, item(), { profile: 'garden' })); out.noAnswerState = record.state
-out.refused = await run({ fail: { 'session.create': 'quota' } }, () => __t.startWork(ctx, item(), { profile: 'garden' })); out.refusedState = record.state
-for (const at of [1, 2]) {
-  const res = await run({ cancelAt: at }, () => __t.startWork(ctx, item(), { profile: 'garden' }))
-  out[`cancelAt${at}`] = [!!res.cancelled, record.state, methods().includes('prompt.submit')]
-}
-await run({ onSubmit: () => { record.cancel_requested = true }, receipts: [{ status: 'terminal', outcome: 'interrupted' }] },
-  () => __t.startWork(ctx, item(), { profile: 'garden' }))
-out.cancelLate = [methods().includes('prompt.cancel'), record.state]
+// ---- following one: losing contact or an unknown answer is not an outcome
+reset({ failTimes: { 'prompt.receipt': 2 }, receipts: [{ status: 'mystery' }, { status: 'started' }, ...END] }); hang = false
+record = { id: 'f1', state: 'running', sending: true, active: true, profile: 'garden', session_id: 's', admission_id: 'adm-1' }
+await __t.follow(ctx, { ...record }); await settle(); hang = true
+out.lostStates = states(); out.lostNotes = rest.filter(r => /Lost contact/.test(r[1]?.detail)).length; out.followed = [record.state, [...new Set(methods())]]
 
-// ---- following: losing contact or an unknown answer is not an outcome
-await run({ failTimes: { 'prompt.receipt': 2 }, receipts: [{ status: 'mystery' }, { status: 'started' }, ...END] },
-  () => __t.startWork(ctx, item(), { profile: 'garden' }))
-out.lostStates = states(); out.lostNotes = rest.filter(r => /Lost contact/.test(r[1]?.detail)).length
-
-// ---- cancel and retry from the status line
+// ---- cancel from the status line
 reset({ receipts: [{ status: 'terminal', outcome: 'cancelled' }] }); hang = false
 record = { id: 'c1', state: 'running', sending: true, active: true, profile: 'garden', session_id: 's', admission_id: 'adm-1' }
 await __t.cancelRun(ctx, { ...record }); await settle(); hang = true
@@ -177,9 +128,6 @@ reset({ fail: { 'prompt.cancel': 'refused' } })
 record = { id: 'c2', state: 'running', sending: true, active: true, profile: 'garden', session_id: 's', admission_id: 'adm-1' }
 await __t.cancelRun(ctx, { ...record })
 out.cancelRefused = [record.state, notes]; await settle()
-reset(); record = { id: 'old', state: 'failed', profile: 'kitchen' }
-out.retry = await __t.retryWork(ctx, item({ run: { ...record } })); out.retryBody = rest[0]
-out.retryProfile = rpc.find(c => c[0] === 'prompt.submit')[1].profile; await settle()
 
 // ---- open in new chat
 out.draft = await run({ composerAfter: 2 }, () => __t.draftWork(ctx, item(), { profile: 'kitchen', instructions: 'be brief' }))
@@ -304,9 +252,18 @@ globalThis.__query = ['garden', 'kitchen']
 const form = (over, active = 'home') => mount(__t.WorkForm, { ctx, item: item(over), active, close: () => { out.closed = (out.closed || 0) + 1 } })
 const picked = t => all(t, n => n.type === __t.Select)[0].props.value
 const hint = over => text(all(form(over)(), n => n.props?.className === 'acl-work-note'))
-out.formHint = [hint(), hint({ run: { state: 'running', active: true } })]
+const card = (status, over = {}) => ({ id: 't_1', board: 'default', status, profile: 'garden', result: '', open: !['done', 'archived', 'missing', 'unknown'].includes(status), handed: true, ...over })
+const STATES = { none: {}, about: { card: card('blocked', { handed: false }) }, handed: { card: card('ready') }, done: { card: card('done') },
+  unknown: { card: card('unknown') }, active: { run: { state: 'running', active: true } }, waiting: { run: { state: 'queued', active: true, waiting: true } }, finished: { run: { state: 'completed' } }, failed: { run: { state: 'failed' } } }
+out.plans = Object.fromEntries(Object.entries(STATES).map(([name, over]) => {
+  const f = form(over)
+  const main = () => buttons(f()).at(-1).props
+  const empty = !!main().disabled
+  all(f(), n => n.type === __t.Textarea)[0].props.onChange({ target: { value: 'more' } })
+  return [name, [main().children, empty, !!main().disabled, hint(over)]]
+}))
 out.pickOwn = picked(form()()); out.pickActive = picked(form({ profile: '' }, 'kitchen')()); out.pickGone = picked(form({ profile: 'removed' }, 'kitchen')())
-reset(); host.requestProfile = undefined; hang = false
+reset({ startSays: { ok: false, message: 'Advanced Kanban is not enabled in this profile, so nothing was started.' } }); hang = false
 const cannot = form(); press(cannot(), 'Run in background'); await settle()
 out.formSays = text(all(cannot(), n => n.props?.role === 'status')); out.formStill = names(cannot()); out.closedEarly = out.closed || 0
 press(cannot(), 'Open in new chat'); await settle(); out.formChat = front.map(f => f[0]); out.formClosed = out.closed
@@ -332,14 +289,17 @@ globalThis.__query = ['garden', 'kitchen']
 reset(); ctx.rest = async () => ({ ok: false, message: 'That notice was posted again since.' })
 const stale = draw(); press(stale(), 'Open chat in garden'); await settle(); out.oneClickStale = [front, notes]
 ctx.rest = backend; reset()
-const disabled = over => buttons(form(over)()).find(b => b.props.children === 'Run in background').props.disabled
-out.runDisabled = [disabled(), disabled({ run: { state: 'running', active: true } }), disabled({ run: { state: 'completed' } }), disabled({ run: { state: 'failed' } })]
-
-const line = over => __t.RunStatus({ ctx, retry: () => {}, run: { id: 'x', profile: 'garden', detail: 'd', session_id: 's', active: false, ...over } })
+const line = over => __t.RunStatus({ ctx, run: { id: 'x', profile: 'garden', detail: 'd', session_id: 's', active: false, ...over } })
 out.lines = Object.fromEntries([['queued', true], ['running', true], ['completed'], ['failed'], ['cancelled']].map(([state, active]) => {
   const t = line({ state, active: !!active }); return [state, [text(all(t, n => n.type === __t.Badge)), names(t)]] }))
 out.unsentLine = names(line({ state: 'failed', session_id: '' })); out.askedLine = names(line({ state: 'running', active: true, cancel_requested: true }))
 reset(); press(line({ state: 'completed' }), 'Open result'); out.result = front
+const shown = over => { const t = __t.CardStatus({ card: card('ready', over) }); return [text(all(t, n => n.type === __t.Badge)), names(t), text(t)] }
+out.cards = { ready: shown(), blocked: shown({ status: 'blocked' }), missing: shown({ status: 'missing', open: false }),
+  done: shown({ status: 'done', open: false, result: 'The timeout was too short.' }), related: shown({ handed: false, board: 'homelab' }) }
+out.noCard = __t.CardStatus({ card: null })
+reset(); press(__t.CardStatus({ card: card('ready') }), 'Open card'); out.openCard = front
+out.itemCard = all(draw({ card: card('done', { result: 'Fixed.' }), cleared: true })(), n => n.type === __t.CardStatus).length
 
 // ---- JSON notices
 const RAW = '{"feeds_failed": ["weather-feed", "recipe-feed"], "ok": false, "jobs": [{"name": "Feed Watch", "tries": 3}], "note": null}'
@@ -366,7 +326,7 @@ def page(tmp_path_factory):
     (tmp / "jsx.mjs").write_text("export const jsx = (type, props, key) => ({ type, props, key }); export const jsxs = jsx")
     source = (SRC.replace("'@hermes/plugin-sdk'", "'./sdk.mjs'").replace("from 'react'", "from './react.mjs'")
               .replace("'react/jsx-runtime'", "'./jsx.mjs'"))
-    (tmp / "plugin.mjs").write_text(source + "\nexport const __t = { startWork, retryWork, draftWork, chatAction, cancelRun, "
+    (tmp / "plugin.mjs").write_text(source + "\nexport const __t = { startWork, follow, draftWork, chatAction, cancelRun, CardStatus, Textarea, "
                                     "parseJson, JsonView, RunStatus, WorkForm, Item, Button, Badge, Select, openManyWork, applySelected, selectedProfileName, selectedNotices, staleSelectedNotices, clearSelection }\n", encoding="utf-8")
     shutil.copy(Path(__file__).with_name("desktop_gateway.mjs"), tmp)
     (tmp / "run.mjs").write_text(HARNESS, encoding="utf-8")
@@ -375,17 +335,70 @@ def page(tmp_path_factory):
     return json.loads(done.stdout.strip().splitlines()[-1])
 
 
-def test_background_start_is_detached_and_names_its_profile(page):
-    assert page["start"] == {"ok": True, "started": True} and page["startFront"] == []
-    describe, create, submit = page["startRpc"]
-    assert describe[:2] == ["runtime.describe", {}]
-    assert create[1] == {"request_id": "req1", "source": "tool", "hidden": True, "title": "Inbox: Feed Watch", "profile": "garden"}
-    assert submit[1] == {"session_id": "hidden-1", "text": "PROMPT", "submission_id": "sub1", "profile": "garden"}
-    assert page["startUnscoped"] == 0 and page["startHeld"] == [1, 1]
-    assert page["startStates"] == ["running", "queued", "running", "completed"]
+def test_run_in_background_is_one_request_and_starts_nothing_from_the_page(page):
+    assert page["start"] == {"ok": True} and page["startFront"] == [] and page["startRpc"] == []
+    assert page["startNotes"] == ["Card t_1 is on the Kanban board."]
     # Only the notice's identity, the profile and the owner's words leave the page.
-    assert page["startRest"] == ["/run-start", {"key": "cron:feed-watch", "count": 1, "profile": "garden",
-                                                "instructions": "be brief", "retry": False, "connection": "c1"}]
+    assert page["startRest"] == [["/run-start", {"key": "cron:feed-watch", "count": 1, "profile": "garden", "instructions": "be brief"}]]
+    assert page["plainHost"] == {"ok": True}  # no session API is needed
+    assert [r["ok"] for r in page["double"]] == [True, False] and page["doubleRest"] == 1
+
+
+def test_a_refusal_or_a_lost_answer_is_said_and_not_hidden(page):
+    assert page["refused"]["ok"] is False and "card t_9 is done" in page["refused"]["why"] and page["refusedNotes"] == []
+    assert "open it in a new chat" in page["refused"]["why"]
+    assert page["unsure"] == {"ok": False, "why": "A card may already have been made."}  # a chat could do the same work twice
+    assert page["lost"]["ok"] is False and "never makes a second card" in page["lost"]["why"]
+
+
+def test_no_hidden_session_can_be_started_from_the_page():
+    assert "prompt.submit" not in SRC and "hidden: true" not in SRC and "run-claim" not in SRC
+
+
+def test_the_form_says_what_the_button_does(page):
+    label = {name: got[0] for name, got in page["plans"].items()}
+    assert label == {"none": "Run in background", "about": "Use its card", "handed": "Add to card", "done": "Open follow-up card",
+                     "unknown": "Run in background", "active": "Run in background",
+                     "waiting": "Run in background", "finished": "Open follow-up card", "failed": "Run in background"}
+    # disabled with no instructions, then with some
+    assert {name: got[1:3] for name, got in page["plans"].items()} == {
+        "none": [False, False], "about": [False, False], "handed": [True, False], "done": [True, False],
+        "unknown": [True, True], "active": [True, True], "waiting": [False, False], "finished": [True, False], "failed": [False, False]}
+    assert "even with this app closed" in page["plans"]["none"][3] and "t_1" in page["plans"]["about"][3]
+
+
+def test_the_form_offers_a_new_chat_when_kanban_is_missing(page):
+    assert "Advanced Kanban is not enabled" in page["formSays"] and "open it in a new chat" in page["formSays"]
+    assert "Open in new chat" in page["formStill"] and page["closedEarly"] == 0
+    assert page["formChat"] == ["newChat", "setDraft"] and page["formClosed"] == 1
+
+
+def test_the_card_line_shows_status_result_and_a_way_to_the_board(page):
+    cards = page["cards"]
+    assert cards["ready"][:2] == ["Ready", ["Open card"]] and cards["blocked"][0] == "Blocked"
+    assert cards["done"][:2] == ["Done", ["Open card"]] and "The timeout was too short." in cards["done"][2]
+    assert cards["missing"][:2] == ["Not on the board", []]
+    assert "Related card t_1" in cards["related"][2] and "board homelab" in cards["related"][2]
+    assert page["noCard"] is None and page["openCard"] == [["navigate", "/kanban"]] and page["itemCard"] == 1
+
+
+def test_an_older_run_is_never_followed_or_cancelled_over_another_connection(page):
+    calls, state, notes, lost = page["awayCancel"]
+    assert (calls, state, lost) == ([], "running", 0) and "another connection" in notes[0]
+
+
+def test_an_older_run_is_followed_to_its_end_and_can_be_cancelled(page):
+    assert page["lostNotes"] == 1 and page["lostStates"] == ["running", "completed"]
+    assert page["followed"] == ["completed", ["prompt.receipt"]]
+    assert page["cancel"] == [["prompt.cancel", "prompt.receipt"], "cancelled"]
+    assert page["cancelRefused"][0] == "running" and "could not be stopped" in page["cancelRefused"][1][0]
+
+
+def test_the_line_of_an_older_run(page):
+    assert page["lines"] == {"queued": ["Working", ["Cancel"]], "running": ["Working", ["Cancel"]], "completed": ["Finished", ["Open result"]],
+                             "failed": ["Failed", ["Open result"]], "cancelled": ["Cancelled", ["Open result"]]}
+    assert page["unsentLine"] == [] and page["askedLine"] == []
+    assert page["result"] == [["openSession", "s", "garden", {"profile": "garden"}]]
 
 
 def test_selected_notice_missing_from_current_results_is_reported_and_kept_for_backend_validation(page):
@@ -400,75 +413,6 @@ def test_successful_multi_open_clears_selection_and_its_order():
 
 def test_unselect_button_clears_selection_and_its_order():
     assert "onClick: () => clearSelection(setSelected, setSelectionOrder), children: 'Unselect'" in SRC
-
-
-def test_a_profile_on_the_shared_socket_is_checked_on_that_socket(page):
-    # Desktop adds the profile to the first ask and the gateway refuses it, so the window's socket is asked without one;
-    # it must also serve the profile, or its answer says nothing about the run's gateway.
-    assert page["startSock"] == [["runtime.describe", {}], ["session.list", {"limit": 1, "profile": "garden"}]]
-    assert page["own"]["ok"] and page["ownSock"] == [] and page["primary"]["ok"] and page["primarySock"] == []
-
-
-def test_a_double_click_or_second_window_starts_nothing_more(page):
-    assert [r["ok"] for r in page["double"]] == [True, False] and page["doubleSubmits"] == 1
-    assert page["second"] == {"ok": True, "started": False} and page["secondSubmits"] == 1
-    assert "Already working on this notice." in page["secondNotes"]
-
-
-@pytest.mark.parametrize("name", ["noApi", "noCap", "describeFails", "noRoute", "onlyElsewhere", "chatElsewhere", "otherProcess", "noSocket", "moved"])
-def test_a_host_that_cannot_run_in_the_background_says_so_and_leaves_no_run(page, name):
-    got = page[name]
-    assert got["unsupported"] is True and got["why"]
-    assert (got["rest"], got["front"], got["sent"]) == (0, 0, [])
-
-
-@pytest.mark.parametrize("name, error", [("describeFails", "boom"), ("otherProcess", "profile_mismatch"),
-                                         ("noSocket", "invalid_params"), ("moved", "invalid_params")])
-def test_a_failed_check_names_the_real_error(page, name, error):
-    assert page[name]["why"] == f"The gateway did not describe its capabilities, so nothing was started ({error})."
-    assert name != "moved" or page[name]["sock"] == 0  # another connection is never asked
-
-
-def test_the_form_offers_a_new_chat_when_the_background_is_missing(page):
-    assert "cannot run work in the background" in page["formSays"] and "open it in a new chat" in page["formSays"]
-    assert "Open in new chat" in page["formStill"] and page["closedEarly"] == 0
-    assert page["formChat"] == ["newChat", "setDraft"] and page["formClosed"] == 1
-
-
-def test_the_run_goes_to_the_connection_the_inbox_is_on(page):
-    assert page["connection"] == ["c1"]
-
-
-def test_a_run_is_never_sent_followed_or_cancelled_over_another_connection(page):
-    assert page["movedStart"]["ok"] is False and "another connection" in page["movedStart"]["why"] and page["movedStartSent"] == []
-    calls, state, notes, lost = page["awayCancel"]
-    assert (calls, state, lost) == ([], "running", 0) and "another connection" in notes[0]
-
-
-def test_a_refused_retry_sends_nothing_and_says_why(page):
-    assert page["heldStart"] == {"ok": False, "why": "Not started. It may still hold it."} and page["heldSent"] == []
-
-
-def test_a_lost_answer_is_asked_again_under_the_same_ids(page):
-    assert page["lostOnce"]["ok"] and page["lostOnceIds"] == [["hidden-1", "sub1"]] * 2
-    assert not page["noAnswer"]["ok"] and "never sent twice" in page["noAnswer"]["why"] and page["noAnswerState"] == "failed"
-    assert "quota" in page["refused"]["why"] and page["refusedState"] == "failed"
-
-
-def test_cancel_works_at_every_point(page):
-    assert page["cancelAt1"] == page["cancelAt2"] == [True, "cancelled", False]  # before the send: never submitted
-    assert page["cancelLate"] == [True, "cancelled"]
-    assert page["cancel"] == [["prompt.cancel", "prompt.receipt"], "cancelled"]
-    assert page["cancelRefused"][0] == "running" and "could not be stopped" in page["cancelRefused"][1][0]
-
-
-def test_losing_contact_is_not_an_outcome(page):
-    assert page["lostNotes"] == 1 and page["lostStates"] == ["running", "running", "completed"]
-
-
-def test_retry_repeats_the_last_attempt(page):
-    assert page["retry"]["ok"] and page["retryProfile"] == "kitchen"
-    assert page["retryBody"] == ["/run-start", {"key": "cron:feed-watch", "count": 1, "connection": "c1", "retry": True}]
 
 
 def test_open_in_new_chat_marks_the_notice_read_only_after_the_chat_opens(page):
@@ -541,8 +485,6 @@ def test_every_uncleared_notice_offers_it(page):
     assert page["clearedButtons"] == [] and "Work on it" not in page["questionButtons"]
     assert page["checkbox"] == ["Select Feed Watch for bulk action", [["select", "cron:feed-watch"]]]
     assert (page["pickOwn"], page["pickActive"], page["pickGone"]) == ("garden", "kitchen", "kitchen")
-    assert page["runDisabled"] == [False, True, True, False]
-    assert "marked read when the background run starts" in page["formHint"][0] and page["formHint"][1] == "Already working on this notice."
 
 
 def test_one_click_opens_a_chat_where_the_notice_came_from(page):
@@ -552,14 +494,6 @@ def test_one_click_opens_a_chat_where_the_notice_came_from(page):
     assert page["oneClickEmpty"] == ["newChat", "kitchen"]
     assert page["oneClickNoDefault"] == "Open chat in kitchen" and page["loadingDisabled"] is True
     assert page["oneClickStale"] == [[], ["That notice was posted again since."]]
-
-
-def test_the_status_line(page):
-    assert page["lines"] == {"queued": ["Working", ["Cancel"]], "running": ["Working", ["Cancel"]],
-                             "completed": ["Finished", ["Open result"]], "failed": ["Failed", ["Open result", "Retry"]],
-                             "cancelled": ["Cancelled", ["Open result", "Retry"]]}
-    assert page["unsentLine"] == ["Retry"] and page["askedLine"] == []
-    assert page["result"] == [["openSession", "s", "garden", {"profile": "garden"}]]
 
 
 def test_json_is_readable_and_the_raw_text_stays_available(page):

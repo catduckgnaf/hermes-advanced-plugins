@@ -76,6 +76,7 @@ const CSS = `
 .acl-work-label{font-size:12px;color:var(--ui-text-secondary)}
 .acl-work-note{font-size:12px;line-height:18px;color:var(--ui-text-secondary)}
 .acl-run{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:3px}
+.acl-card-result{flex-basis:100%}
 .acl-json{display:flex;flex-direction:column;gap:2px;font-size:12px;line-height:18px;color:var(--ui-text-secondary);overflow-wrap:anywhere}
 .acl-json .acl-json{padding-left:12px;border-left:1px solid var(--ui-stroke-secondary)}
 .acl-json b{font-weight:600;color:var(--ui-text-primary)}
@@ -190,22 +191,19 @@ function JsonView({ value, rows = JSON_ROWS, depth = 0 }) {
 
 // ---------------------------------------------------------------------------------------------- Work on it
 //
-// Every uncleared notice can be worked on. Run in background starts a detached session through the gateway's session
-// API (host.requestProfile): no chat opens and nothing navigates; the result opens only when you choose Open result.
-// Open in new chat puts the same prompt in a new chat as a draft. The backend builds the prompt from the stored
-// notice and keeps one run per notice and count; this page sends only the notice's key and count, a profile and your
-// instructions.
+// Every uncleared notice can be worked on. Run in background asks this plugin's backend to give the notice to a Kanban
+// card; the backend does all of it, so nothing here has to stay open, and the notice shows the card's status and result
+// from the board. Open in new chat puts the same prompt in a new chat as a draft. The page sends only the notice's key and
+// count, a profile and your instructions.
+//
+// Hidden sessions that 0.4.8 and older started are only followed to their end, cancelled or opened. None is started.
 const POLL_RUN_MS = 4_000
 const REPORT_EVERY = 5   // while nothing changes, tell the backend the run is alive every fifth poll
-const SUBMIT_TRIES = 4
 const COMPOSER_TRIES = 20
-const CAPABILITY = 'durable-admission-v1'
 const driving = new Set()    // runs this window follows
 const starting = new Set()   // notices this window is starting something for: a double click starts nothing
 
 class Unsupported extends Error {}
-class Cancelled extends Error {}
-class Unconfirmed extends Error {}
 class Elsewhere extends Unsupported {}
 
 const wait = (ctx, ms) => new Promise(resolve => { ctx.setTimeout(resolve, ms) })
@@ -233,7 +231,7 @@ async function routes() {
 // `bound`: the connection a run was sent over. Its gateway is the only one that knows the run.
 async function routeFor(profile, bound = '') {
   if (typeof host.requestProfile !== 'function' || typeof host.profileRoutes !== 'function') {
-    throw new Unsupported('This version of Hermes cannot run work in the background.')
+    throw new Unsupported('This version of Hermes cannot reach a profile from here.')
   }
   if (connectionHere() === null) {
     throw new Unsupported('The open chat is on another connection than this window. Open a chat on this one first.')
@@ -261,99 +259,7 @@ function ask(route, profile, method, params) {
   return host.requestProfile(route, method, { ...params, profile })
 }
 
-// The capability list of the gateway that serves this route. runtime.describe takes no params, but Desktop adds
-// `profile` to every call for a profile that shares the window's socket, and the gateway refuses that. Only then the
-// window's own socket is asked, without a profile: it must be on the route's connection, and it must take a read that
-// names the profile (a gateway refuses a profile it does not serve), so another gateway's answer never counts.
-async function describe(route, profile) {
-  try {
-    return await host.requestProfile(route, 'runtime.describe', {})
-  } catch (err) {
-    const added = err?.data?.reason === 'invalid_params' && err.data.fields?.includes?.('profile')
-    const here = host.state?.connectionId?.get?.() === route.connectionId
-    const socket = added && here && typeof host.getGateway === 'function' ? host.getGateway() : null
-    if (!socket) throw err
-    const info = await socket.request('runtime.describe', {})
-    await socket.request('session.list', { limit: 1, profile })
-    return info
-  }
-}
-
-// Whether this profile's gateway can run work in the background. A refused or failed check is never support.
-async function backgroundRoute(profile, bound) {
-  const route = await routeFor(profile, bound)
-  let info
-  try {
-    info = await describe(route, profile)
-  } catch (err) {
-    throw new Unsupported(`The gateway did not describe its capabilities, so nothing was started (${err?.message || 'no answer'}).`)
-  }
-  if (!Array.isArray(info?.capabilities) || !info.capabilities.includes(CAPABILITY)) {
-    throw new Unsupported('This gateway cannot run work in the background (no durable admission), so nothing was started.')
-  }
-  return route
-}
-
 const report = (ctx, run, body) => ctx.rest('/run-report', { method: 'POST', body: { run, ...body } }).catch(() => null)
-
-// Read the record back right before anything is sent, so a run cancelled while it was starting is never submitted.
-// The last check also claims the run for sending: from then on a cancel only asks, and the gateway's receipt decides
-// how the run ended. Without the record's answer nothing is sent.
-async function stillWanted(ctx, run, claim = false) {
-  const now = await report(ctx, run.id, { detail: 'Sending.', ...(claim ? { sending: true } : {}) })
-  if (!now?.run) throw new Error('the run record did not answer')
-  if (!isOpen(now.run)) throw new Cancelled('Cancelled before it was sent.')
-}
-
-// Start one opened run: a hidden session in the profile, then the prompt. The gateway's durable admission keys a
-// prompt by session and submission id, so a lost answer is asked again under the same ids and never sends twice.
-async function launch(ctx, route, run, plan) {
-  const { profile } = run
-  let release = await hold(route)
-  try {
-    await stillWanted(ctx, run)
-    const made = await ask(route, profile, 'session.create', { request_id: run.request_id, source: 'tool', hidden: true,
-      title: plan.title })
-    const sid = made?.session_id
-    if (!sid) throw new Error('the gateway did not return a session')
-    await stillWanted(ctx, run, true)
-    let sent = null
-    let lost = null
-    for (let n = 0; n < SUBMIT_TRIES && !sent; n++) {
-      if (n) await wait(ctx, POLL_RUN_MS * n)
-      try {
-        sent = await ask(route, profile, 'prompt.submit', { session_id: sid, text: plan.prompt, submission_id: run.submission_id })
-      } catch (err) {
-        lost = err
-      }
-    }
-    if (!sent?.admission_id) throw new Unconfirmed(lost?.message || 'no answer')
-    const where = { session_id: sid, admission_id: sent.admission_id }
-    const now = await report(ctx, run.id, { state: 'running', detail: `Sent to ${profile}.`, ...where })
-    const asked = now?.run?.cancel_requested === true
-    if (asked) {
-      // Cancelled between the claim and the admission: stop what was admitted; the receipt says how it ended.
-      try { await ask(route, profile, 'prompt.cancel', where) } catch { /* the receipt below says what happened */ }
-    }
-    refresh()
-    const handoff = release
-    release = null
-    void follow(ctx, { ...run, ...where, cancel_requested: asked }, handoff)
-    return { ok: true }
-  } catch (err) {
-    release?.()
-    if (err instanceof Cancelled) {
-      refresh()
-      return { ok: false, cancelled: true, why: err.message }
-    }
-    const why = err instanceof Unconfirmed
-      ? `The gateway did not confirm the request (${err.message}). Retry asks again under the same request, so it is never sent twice.`
-      : `Could not start: ${err?.message || 'the gateway refused'}.`
-    await report(ctx, run.id, { state: 'failed', detail: why })
-    refresh()
-    return { ok: false, why }
-  }
-}
 
 // One admission's receipt as a run state. Anything the page does not recognize is null, and the run stays open.
 function fromReceipt(rec, cancelRequested) {
@@ -370,7 +276,7 @@ const LOST = 'Lost contact with the gateway; still checking how the run is going
 
 // Follow an admitted run until the backend's record says it ended. The page only passes on what the receipt says: the
 // backend ends a run when Hermes' own store shows it ended. Losing contact is not an outcome, so the run stays open
-// (no Retry that could send it twice) and the page keeps asking, also after a reload (the watcher in register).
+// and the page keeps asking, also after a reload (the watcher in register).
 async function follow(ctx, run, release) {
   if (driving.has(run.id) || !run.admission_id || !run.session_id) {
     release?.()
@@ -439,79 +345,25 @@ async function once(item, fn) {
   }
 }
 
-// Run in background. The gateway is checked first, so a host that cannot do it leaves no run behind: `unsupported`
-// tells the form to say why and point at Open in new chat. `retry` starts again after a failed or cancelled run;
-// `repeat` does so without naming a profile or instructions.
-function startWork(ctx, item, { profile, instructions = '', retry = false, repeat = false }) {
+// Run in background: one request, answered with the card. Asking again never makes a second one.
+function startWork(ctx, item, { profile, instructions = '' }) {
   return once(item, async () => {
-    const here = connectionHere()
-    let route
     try {
-      route = await backgroundRoute(profile)
-    } catch (err) {
-      return { ok: false, unsupported: true, why: err?.message || 'The gateway did not answer.' }
-    }
-    let res
-    try {
-      res = await ctx.rest('/run-start', { method: 'POST', body: { key: item.key, count: item.count, connection: route.connectionId,
-        ...(repeat ? { retry: true } : { profile, instructions, retry }) } })
-    } catch (err) {
-      return { ok: false, why: err?.message || 'The Inbox did not answer, so nothing was started.' }
-    }
-    refresh()
-    if (!res?.ok) return { ok: false, why: res?.message || 'Nothing was started.' }
-    if (!res.started) {
-      host.notify({ kind: 'info', message: res.message })
-      return { ok: true, started: false }
-    }
-    if (connectionHere() !== here) {
-      const why = 'The window moved to another connection, so nothing was sent.'
-      await report(ctx, res.run.id, { state: 'failed', detail: why })
+      const res = await ctx.rest('/run-start', { method: 'POST', body: { key: item.key, count: item.count, profile, instructions } })
       refresh()
-      return { ok: false, why }
-    }
-    // A repeated request keeps its last profile (the record says which), and so its route.
-    if (res.run.profile !== profile) {
-      try {
-        route = await backgroundRoute(res.run.profile, route.connectionId)
-      } catch (err) {
-        await report(ctx, res.run.id, { state: 'failed', detail: err?.message })
-        refresh()
-        return { ok: false, why: err?.message }
+      if (!res?.ok) {
+        // When a card may already exist, a chat could do the same work twice.
+        const chat = res?.unsure ? '' : ' You can also open it in a new chat.'
+        return { ok: false, why: `${res?.message || 'Nothing was started.'}${chat}` }
       }
+      host.notify({ kind: 'info', message: res.message })
+      return { ok: true }
+    } catch (err) {
+      refresh()
+      return { ok: false, why: `The Inbox did not answer (${err?.message || 'no reason given'}). Trying again never makes a second card.` }
     }
-    const out = await launch(ctx, route, res.run, res.plan)
-    if (out.ok) host.notify({ kind: 'info', message: res.message })
-    return out.ok ? { ok: true, started: true } : out
   })
 }
-
-// A run you picked in a Review all chat: the tool there records it, and one open window starts it. The backend gives the
-// plan to the first window that asks, so a second window or a second poll starts nothing.
-const claiming = new Set()
-async function pickUp(ctx, run) {
-  if (claiming.has(run.id)) return
-  claiming.add(run.id)
-  try {
-    const { connectionId } = await routeFor(run.profile, run.connection)
-    const res = await ctx.rest('/run-claim', { method: 'POST', body: { run: run.id, connection: connectionId } })
-    if (!res?.ok) return
-    let route
-    try {
-      route = await backgroundRoute(res.run.profile, connectionId)
-    } catch (err) {
-      await report(ctx, run.id, { state: 'failed', detail: err?.message || 'The gateway did not answer.' })
-      refresh()
-      return
-    }
-    await launch(ctx, route, res.run, res.plan)
-  } catch { /* no route here, or no answer from the backend: the next poll asks again, until the run expires */ } finally {
-    claiming.delete(run.id)
-  }
-}
-
-// Retry from the status line repeats the last attempt: its profile and instructions, which the backend kept.
-const retryWork = (ctx, item) => startWork(ctx, item, { profile: item.run.profile, repeat: true })
 
 // Stop a run. Before it reached the gateway the backend settles it; after, the gateway's own cancel does, and the
 // notice says Cancelled only once the run really ended.
@@ -710,10 +562,30 @@ function openResult(run) {
   void host.openSession(run.session_id, { profile: run.profile })
 }
 
+const CARD_LABEL = { triage: 'Triage', todo: 'To do', scheduled: 'Scheduled', ready: 'Ready', running: 'Working', blocked: 'Blocked',
+  review: 'In review', done: 'Done', archived: 'Archived', missing: 'Not on the board', unknown: 'Board not readable' }
+
+// The notice's card as the board has it now. Hermes has no link to one card, so Open card goes to the board. Done is muted,
+// not green: the card is done, which does not say the problem is gone.
+function CardStatus({ card }) {
+  if (!card) return null
+  const { status } = card
+  const there = card.open || status === 'done'
+  return jsxs('div', { className: 'acl-run', 'data-state': status, role: 'status', children: [
+    jsx(Badge, { variant: status === 'blocked' || status === 'triage' ? 'warn' : card.open ? undefined : 'muted', size: 'xs',
+      children: CARD_LABEL[status] || status }),
+    jsx('span', { className: 'acl-item-status', children: [`${card.handed ? 'Card' : 'Related card'} ${card.id}`, card.profile,
+      card.board && card.board !== 'default' ? `board ${card.board}` : ''].filter(Boolean).join(' · ') }),
+    there && jsx(Button, { size: 'sm', variant: 'outline', title: `Opens the Kanban board. Look for ${card.id}${card.board ? ` on board ${card.board}` : ''}.`,
+      onClick: () => host.navigate('/kanban'), children: 'Open card' }),
+    card.result && jsx('div', { className: 'acl-item-text acl-card-result', children: card.result })
+  ] })
+}
+
 const RUN_LABEL = { queued: 'Working', running: 'Working', completed: 'Finished', failed: 'Failed', cancelled: 'Cancelled' }
 
-// One status line per run. Finished is muted, not green: the run ended, which does not say the problem is fixed.
-function RunStatus({ ctx, run, retry, busy, earlier }) {
+// One status line per background run of an older version. Finished is muted, not green: the run ended, no more.
+function RunStatus({ ctx, run, earlier }) {
   if (!run) return null
   return jsxs('div', { className: 'acl-run', 'data-state': run.state, role: 'status', children: [
     jsx(Badge, { variant: run.active ? undefined : run.state === 'failed' ? 'destructive' : 'muted', size: 'xs',
@@ -721,9 +593,20 @@ function RunStatus({ ctx, run, retry, busy, earlier }) {
     jsx('span', { className: 'acl-item-status', children: [run.profile, run.detail].filter(Boolean).join(' · ') }),
     run.active && (run.cancel_requested ? jsx('span', { className: 'acl-item-status', children: 'Cancelling' })
       : jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => void cancelRun(ctx, run), children: 'Cancel' })),
-    !run.active && run.session_id && jsx(Button, { size: 'sm', variant: 'outline', onClick: () => openResult(run), children: 'Open result' }),
-    !run.active && run.state !== 'completed' && retry && jsx(Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: retry, children: 'Retry' })
+    !run.active && run.session_id && jsx(Button, { size: 'sm', variant: 'outline', onClick: () => openResult(run), children: 'Open result' })
   ] })
+}
+
+// What Run in background does for this notice: `label` for the button, `hint` under the form, `words` when it needs your
+// instructions, `off` when there is nothing to do. The backend decides again when you click.
+function workPlan({ card, run }) {
+  if (card?.status === 'unknown') return { label: 'Run in background', off: true, hint: `Card ${card.id} could not be read just now.` }
+  if (card?.open && card.handed) return { label: 'Add to card', words: true, hint: `Card ${card.id} is on this. Your instructions are added to it as a comment.` }
+  if (card?.open) return { label: 'Use its card', hint: `Card ${card.id} is already open for this and is used as it is. Your instructions are added to it as a comment.` }
+  if (run?.active && !run.waiting) return { label: 'Run in background', off: true, hint: 'Already working on this notice.' }
+  if (card) return { label: 'Open follow-up card', words: true, hint: `Card ${card.id} is closed. Say what is still to do to open a new one.` }
+  if (run?.state === 'completed') return { label: 'Open follow-up card', words: true, hint: 'A run already finished for this notice. Open its result, or say what is still to do.' }
+  return { label: 'Run in background', hint: 'Makes a Kanban card for this profile, which works on it even with this app closed. The notice is marked read and shows the card’s status and result.' }
 }
 
 // The profiles the app can reach; the notice's own is preselected when it is one of them.
@@ -741,25 +624,23 @@ function sourceProfile(item, known, active) {
   return active || known[0] || 'default'
 }
 
-function WorkForm({ ctx, item, active, note, close }) {
+function WorkForm({ ctx, item, active, close }) {
   const profileQuery = useProfiles()
   const known = profileQuery.profiles
   const [picked, setPicked] = useState('')
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
-  const [why, setWhy] = useState(note || '')
+  const [why, setWhy] = useState('')
   const profile = picked || sourceProfile(item, known, active)
   const profiles = known.includes(profile) ? known : [profile, ...known]
-  const over = item.run && !item.run.active && item.run.state !== 'completed'
-  const blocked = item.run?.active ? 'Already working on this notice.'
-    : item.run?.state === 'completed' ? 'A run already finished for this notice. Open its result, or continue in a new chat.' : ''
+  const plan = workPlan(item)
   const go = async fn => {
     setBusy(true)
     setWhy('')
-    const res = await fn(ctx, item, { profile, instructions: text.trim(), ...(over && fn === startWork ? { retry: true } : {}) })
+    const res = await fn(ctx, item, { profile, instructions: text.trim() })
     setBusy(false)
     if (res.ok) close()
-    else if (!res.busy) setWhy(res.unsupported ? `${res.why} You can open it in a new chat instead.` : res.why || '')
+    else if (!res.busy) setWhy(res.why || '')
   }
   return jsxs('div', { className: 'acl-work', children: [
     jsx(Textarea, { autoFocus: true, rows: 2, maxLength: 2000, value: text, 'aria-label': 'Instructions',
@@ -773,12 +654,11 @@ function WorkForm({ ctx, item, active, note, close }) {
       jsx('span', { className: 'acl-inbox-bar-fill' }),
       jsx(Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: close, children: 'Close' }),
       jsx(Button, { size: 'sm', variant: 'outline', disabled: busy, onClick: () => void go(draftWork), children: 'Open in new chat' }),
-      jsx(Button, { size: 'sm', disabled: busy || !!blocked, title: 'Uses the profile’s model. No chat opens.',
-        onClick: () => void go(startWork), children: 'Run in background' })
+      jsx(Button, { size: 'sm', disabled: busy || !!plan.off || (!!plan.words && !text.trim()), title: 'Uses the profile’s model. No chat opens.',
+        onClick: () => void go(startWork), children: plan.label })
     ] }),
-    (why || blocked) && jsx('div', { className: 'acl-work-note', role: 'status', children: why || blocked }),
-    !blocked && jsx('div', { className: 'acl-work-note',
-      children: 'The notice is marked read when the background run starts, and unread again if the run fails.' })
+    why && jsx('div', { className: 'acl-work-note', role: 'status', children: why }),
+    jsx('div', { className: 'acl-work-note', children: plan.hint })
   ] })
 }
 
@@ -807,7 +687,6 @@ function Item({ ctx, item, act, busy, showSection, active, reviewInBar, selected
   const profileQuery = useProfiles()
   const from = sourceProfile(item, profileQuery.profiles, active)
   const [working, setWorking] = useState(false)
-  const [workNote, setWorkNote] = useState('')
   const [pending, setPending] = useState(false)
   const [raw, setRaw] = useState(false)
   const [revising, setRevising] = useState(false)
@@ -826,13 +705,6 @@ function Item({ ctx, item, act, busy, showSection, active, reviewInBar, selected
     const res = await fn()
     setPending(false)
     return res
-  }
-  // A Retry the host cannot do opens the form, which says why and offers a new chat.
-  const retry = async () => {
-    const res = await during(() => retryWork(ctx, item))
-    if (res.ok || res.busy || res.cancelled) return
-    setWorkNote(res.unsupported ? `${res.why} You can open it in a new chat instead.` : res.why || '')
-    setWorking(true)
   }
   // One click: a new chat in the notice's own profile with the request as a draft.
   const openChat = async () => {
@@ -900,7 +772,7 @@ function Item({ ctx, item, act, busy, showSection, active, reviewInBar, selected
           title: 'A new chat with this notice as a draft. Nothing is sent until you send it.',
           onClick: () => void openChat(), children: `Open chat in ${from}` }),
         jsx(Button, { size: 'sm', variant: 'outline', disabled: pending, 'aria-expanded': working,
-          onClick: () => { setWorkNote(''); setWorking(v => !v) }, children: 'Work on it' }),
+          onClick: () => setWorking(v => !v), children: 'Work on it' }),
         jsx(Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: () => send(item.read ? 'unread' : 'read'),
           children: item.read ? 'Mark unread' : 'Mark read' }),
         jsx(Button, { size: 'sm', variant: 'ghost', disabled: busy,
@@ -908,8 +780,9 @@ function Item({ ctx, item, act, busy, showSection, active, reviewInBar, selected
           children: item.snooze_until ? 'End snooze' : 'Snooze 1d' }),
         jsx(Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: () => send('clear'), children: 'Clear' })
       ] }),
-      !question && !item.cleared && working && jsx(WorkForm, { ctx, item, active, note: workNote, close: () => setWorking(false) }, workNote),
-      !question && jsx(RunStatus, { ctx, run: item.run, busy: pending, retry: item.cleared ? null : () => void retry() }),
+      !question && !item.cleared && working && jsx(WorkForm, { ctx, item, active, close: () => setWorking(false) }),
+      !question && jsx(CardStatus, { card: item.card }),
+      !question && jsx(RunStatus, { ctx, run: item.run }),
       !question && jsx(RunStatus, { ctx, run: item.earlier_run, earlier: true })
     ] })
 }
@@ -1214,8 +1087,7 @@ export default {
       }
       nav(res?.unread || 0)
       for (const run of res?.active_runs || []) {
-        if (run.admission_id) void follow(ctx, run) // also after a reload
-        else if (run.handoff) void pickUp(ctx, run)
+        if (run.admission_id) void follow(ctx, run) // one from before cards, also after a reload
       }
       const next = new Set(res?.tasks || [])
       if (next.size !== tasks.size || [...next].some(t => !tasks.has(t))) {
