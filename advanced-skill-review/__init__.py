@@ -439,15 +439,31 @@ def _own_members(group: consolidate.Group) -> list[dict]:
     return [r for r in group.members if not (group.replacement and r in group.removals)]
 
 
+def _sending(ent: dict, now: float) -> bool:
+    """Its automatic revision request is being made right now, here or in another process."""
+    mark = ent.get("auto_revision") or {}
+    return bool(mark.get("sending") and now - mark["at"] < APPLYING_TTL)
+
+
+def _mark_auto_revision(state: dict, group: consolidate.Group, now: float, **mark: Any) -> None:
+    for rec in _own_members(group):
+        ent = state["proposals"].setdefault(rec["_key"], {"first_seen": int(now), "home": rec["_home"]})
+        ent["auto_revision"] = {"at": int(now), **mark}
+
+
 def _auto_revision_blocked(state: dict, group: consolidate.Group, now: float) -> str:
-    """Why *group* must not go back without asking the owner ("" when it may). Call under the state lock."""
+    """Why *group* must not go back without asking the owner ("" when it may). Call under the state lock, when he is
+    asked otherwise: at the limit that is recorded, so the draft stays with him when older rounds run out."""
     for rec in _own_members(group):
         done = (state["proposals"].get(rec["_key"]) or {}).get("auto_revision")
         if done:
-            return done.get("error") or "it already went back to its author once"
+            return done.get("error") or ("the request was interrupted before it finished" if done.get("sending")
+                                         else "it already went back to its author once")
     if not _may_auto_revise(state, group.leader, now):
-        return (f"the limit of {max(0, _int('max_revision_rounds'))} automatic revisions of this skill in "
-                f"{ROUND_WINDOW_DAYS} days is reached")
+        why = (f"the limit of {max(0, _int('max_revision_rounds'))} automatic revisions of this skill in "
+               f"{ROUND_WINDOW_DAYS} days is reached")
+        _mark_auto_revision(state, group, now, error=why)
+        return why
     return ""
 
 
@@ -462,22 +478,20 @@ def _revise_first(root: Path, group: consolidate.Group, corrections: str = "",
     why, now = _changed(root, group), now or time.time()
     if why:
         return False, why
-    keys = [r["_key"] for r in _own_members(group)]
     with store.locked_state(root) as state:
+        if any(_sending(state["proposals"].get(r["_key"]) or {}, now) for r in _own_members(group)):
+            return True, f"{', '.join(group.ids)}: already being sent back for revision."
         why = _auto_revision_blocked(state, group, now)
         if why:
             return False, why
-        for rec in _own_members(group):
-            ent = state["proposals"].setdefault(rec["_key"], {"first_seen": int(now), "home": rec["_home"]})
-            ent["auto_revision"] = {"at": int(now)}
+        _mark_auto_revision(state, group, now, sending=True)  # held until the request is recorded
     try:
         return True, _request_revision(root, group.leader, REVISE_PREPARE, corrections=corrections, auto=True)
     except Exception as exc:
         log.warning("could not send %s back: %s", group.leader["_key"], exc)
         why = f"the request failed ({type(exc).__name__}: {str(exc)[:200]})"
         with store.locked_state(root) as state:
-            for key in keys:
-                state["proposals"][key]["auto_revision"]["error"] = why
+            _mark_auto_revision(state, group, now, error=why)
         return False, why
 
 
@@ -491,14 +505,14 @@ def _decided_line(prior: dict) -> str:
 
 
 def _held_keys(state: dict, root: Path, now: float) -> set[str]:
-    """Keys the owner is not asked about: decided (applying or failed), sent back for revision recently, or
+    """Keys the owner is not asked about: decided (applying or failed), being sent back or sent back recently, or
     waiting for the review_first explanation (until review_wait_hours)."""
     wait = float(_setting("review_wait_hours")) * 3600
     held = set()
     for k, e in state["proposals"].items():
         if e.get("resolved"):
             continue
-        if e.get("decision") or e.get("apply_failure"):
+        if e.get("decision") or e.get("apply_failure") or _sending(e, now):
             held.add(k)
         elif e.get("revision") and now - (e["revision"].get("at") or now) < REVISION_HOLD_DAYS * 86400:
             held.add(k)
@@ -943,6 +957,8 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
         for group in _groups([r for r in survivors if not _with_author(state, r["_key"], now)]) if reviewer else []:
             rec, key = group.leader, group.leader["_key"]
             ent = entries[key]
+            if any(_sending(entries.get(r["_key"]) or {}, now) for r in group.members):
+                continue
             if _corrections(root, group) and not _auto_revision_blocked(state, group, now):
                 fixable.append(group)
                 continue
@@ -996,9 +1012,14 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
         for h, d in list(decided.items()):
             if now - d.get("at", now) > KEEP_DECIDED_DAYS * 86400:
                 del decided[h]
-        digest = _due_digest(root, state, now, skip={r["_key"] for r, _ in retire + revise}
-                             | {r["_key"] for g in fixable for r in g.members})
-    for rec in lost:  # outside the state lock
+    for group in fixable:  # outside the state lock, before the digest: one that cannot go back is listed in it
+        try:
+            _revise_first(root, group, now=now)
+        except Exception as exc:
+            log.warning("could not send %s back: %s", group.leader["_key"], exc)
+    with store.locked_state(root) as state:
+        digest = _due_digest(root, state, now, skip={r["_key"] for r, _ in retire + revise})
+    for rec in lost:
         _report_cut_off(root, rec)
     for text in unpublished:
         _tell_owner(root, text)
@@ -1019,8 +1040,6 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
             _request_revision(root, rec, why, stale=True)
         except Exception as exc:
             log.warning("revision card for stale %s failed: %s", rec["_key"], exc)
-    for group in fixable:  # one that cannot go back stays in the owner's queue, with the reason
-        _revise_first(root, group, now=now)
     if digest:
         _send_digest(root, digest)
 
@@ -1317,7 +1336,7 @@ def _group_suffix(group: consolidate.Group) -> str:
 def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
     on = not once_a_day and _inbox_on(root)
     profile, everyone = _caller_profile(), bool(_setting("all_profiles"))
-    asks, reads, clears, here = [], [], [], str(asker._home(root))
+    asks, reads, clears, fixable, here = [], [], [], [], str(asker._home(root))
     with store.locked_state(root, wait=False) as state:
         entries, recs = state["proposals"], _proposals(root)
         for rec in recs:
@@ -1348,10 +1367,14 @@ def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
             if ent.get("inbox_key"):
                 if not ent.get("inbox_done"):
                     reads.append(("skill", group, ent["inbox_key"]))
-            elif on and not held and not (_corrections(root, group)
-                                          and not _auto_revision_blocked(state, group, now)):
+            elif on and not held:
+                fixes = _corrections(root, group)
+                why = _auto_revision_blocked(state, group, now) if fixes else ""
+                if fixes and not why:
+                    fixable.append(group)
+                    continue
                 ent.update(inbox_key=want, inbox_home=here)
-                asks.append(("skill", group, want))
+                asks.append(("skill", group, want, why))
         mem, live = state.setdefault("memory", {}), set()
         pending = memory.pending(root, profile=profile, all_profiles=everyone)
         for group in consolidate.groups(consolidate.MEMORY, pending, _publish_repo()):
@@ -1378,7 +1401,7 @@ def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
             elif ent is None and on:
                 mem[rec["_key"]] = {"inbox_key": want, "asked": int(now), "home": rec["_home"],
                                     "inbox_home": here, "first": first, "exact": exact}
-                asks.append(("memory", group, want))
+                asks.append(("memory", group, want, ""))
         for key in [k for k in mem if k not in live]:  # decided elsewhere (/memory) or applied
             if not everyone and key.split(":", 1)[0] != profile:
                 continue  # not read here, so not known to be gone
@@ -1387,8 +1410,11 @@ def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
             del mem[key]
     for key, home in clears:  # withdraw first: a replaced question must not linger beside the new one
         _clear(root, key, home)
-    for kind, group, key in asks:
-        rec, applies = group.leader, _applies(root, group.members)
+    for group in fixable:  # one that cannot go back is asked on the next pass, with the reason
+        _revise_first(root, group, now=now)
+    for kind, group, key, why in asks:
+        # The reason comes before the proposal, whose text can be cut.
+        rec, applies = group.leader, _applies(root, group.members) + _not_sent(why).replace("\n\n", "\n")
         room = CLARIFY_TEXT - len(applies) - 1
         if kind == "skill":
             title = f"Skill: {group.label} ({rec['_profile']})"
@@ -1834,6 +1860,8 @@ def _request_revision(root: Path, rec: dict, option: str, stale: bool = False, c
                                "stale": stale, "at": now, "members": [r["id"] for r in members],
                                **({"auto": True} if auto else {}),
                                **({"removals": [r["id"] for r in removals]} if removals else {})}
+            if auto and ent.get("auto_revision"):  # the hold above takes over
+                ent["auto_revision"].pop("sending", None)
             if failed:  # the approval that failed is withdrawn
                 _settle_failure(ent, member["_key"])
                 for name in ("apply_failure", "decision", "retrying"):

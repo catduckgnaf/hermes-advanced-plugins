@@ -3,7 +3,7 @@
 ## 1.7.19
 
 - **A draft that only needs corrections goes back to its author before you are asked.** In Review all, the agent passes its concrete `corrections`; with `review_first`, the reviewer records them. The author gets one revision request with them, the original leaves your queue, and the replacement is reviewed again before you decide it. Nothing is applied or approved on the way. A review without corrections, or one written for different content, never sends anything back by itself.
-- **It is limited.** A proposal goes back this way once, and a skill at most `max_revision_rounds` times in 7 days, also when its replacement has another name. After that, or when the request fails, you are asked and the question says why.
+- **It is limited.** A proposal goes back this way once, and a skill at most `max_revision_rounds` times in 7 days, also when its replacement has another name. After that, or when the request fails, you are asked, the question says why, and the proposal stays with you.
 - **New choice: Revise and prepare a new proposal.** It replaces "Send back to improve" everywhere a skill is decided, and passes on the reviewer's points and the agent's reason. Grouped changes make one request. An answer to a question asked before the update still counts.
 - **The recommended choice in Review all says "(Recommended)"**, and stays first. In Desktop, picking it counts as that choice, not as a typed comment.
 
