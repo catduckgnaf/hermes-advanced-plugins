@@ -115,6 +115,7 @@ def _triage_board(tmp_path, monkeypatch):
     board.conn.execute("INSERT INTO task_events VALUES (1, 't_a', 'block_loop_detected', ?)", (json.dumps(
         {"kind": "needs_input", "reason": "gh pr merge refused on https://github.com/owner/repo/pull/25"}),))
     board.conn.execute("INSERT INTO task_events VALUES (2, 't_c', 'block_loop_detected', '{}')")
+    board.conn.commit()
     monkeypatch.setattr(ak, "_waits_path", lambda: tmp_path / "plugin-data" / "advanced-kanban" / "waits.json")
     return board
 
@@ -201,7 +202,7 @@ def test_board_pass_does_not_commit_a_callers_transaction(monkeypatch, tmp_path,
 
     assert board.conn.in_transaction
     board.conn.rollback()
-    assert board.conn.execute("SELECT status FROM tasks WHERE id='t_b'").fetchone()[0] == "blocked"
+    assert board.conn.execute("SELECT status FROM tasks WHERE id='t_b'").fetchone()[0] == "triage"
 
 
 def test_board_pass_holds_board_write_lock_until_notice_clear_finishes(monkeypatch, tmp_path, inbox):
