@@ -43,6 +43,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("ADVANCED_CLARIFY_DIR", str(tmp_path / "clarify"))
     monkeypatch.setattr(core, "plugin_settings", lambda: settings)
     monkeypatch.setattr(core, "active_profile", lambda: "default")
+    monkeypatch.setattr(hub_mod, "enabled_plugins", lambda: ["advanced-kanban"])
     monkeypatch.setattr(hub_mod, "find_clarify", lambda: None)
     monkeypatch.setattr(hub_mod, "find_fixer", lambda name: None)
     monkeypatch.setattr(hub_mod, "_broadcast", lambda: None)
