@@ -192,6 +192,18 @@ def test_board_pass_clears_settled_notices_but_keeps_open_and_verify(monkeypatch
     assert rows["other:wait:t_b"]["cleared_at"] is None
 
 
+def test_board_pass_does_not_commit_a_callers_transaction(monkeypatch, tmp_path, inbox):
+    board = _triage_board(tmp_path, monkeypatch)
+    board.conn.execute("UPDATE tasks SET status='done' WHERE id='t_b'")
+    assert board.conn.in_transaction
+
+    ak._clear_settled_inbox_notices(board.conn, "default")
+
+    assert board.conn.in_transaction
+    board.conn.rollback()
+    assert board.conn.execute("SELECT status FROM tasks WHERE id='t_b'").fetchone()[0] == "blocked"
+
+
 def test_board_pass_holds_board_write_lock_until_notice_clear_finishes(monkeypatch, tmp_path, inbox):
     board_path = tmp_path / "board.db"
     board = sqlite3.connect(str(board_path), timeout=0)
