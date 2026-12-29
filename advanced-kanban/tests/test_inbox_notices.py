@@ -115,6 +115,7 @@ def _triage_board(tmp_path, monkeypatch):
     board.conn.execute("INSERT INTO task_events VALUES (1, 't_a', 'block_loop_detected', ?)", (json.dumps(
         {"kind": "needs_input", "reason": "gh pr merge refused on https://github.com/owner/repo/pull/25"}),))
     board.conn.execute("INSERT INTO task_events VALUES (2, 't_c', 'block_loop_detected', '{}')")
+    board.conn.commit()
     monkeypatch.setattr(ak, "_waits_path", lambda: tmp_path / "plugin-data" / "advanced-kanban" / "waits.json")
     return board
 
@@ -159,6 +160,113 @@ def _fake_kanban_tools(monkeypatch, subscribe):
     tools.kanban_tools = kanban_tools
     monkeypatch.setitem(sys.modules, "tools", tools)
     monkeypatch.setitem(sys.modules, "tools.kanban_tools", kanban_tools)
+
+
+def test_board_pass_clears_settled_notices_but_keeps_open_and_verify(monkeypatch, tmp_path, inbox):
+    board = _triage_board(tmp_path, monkeypatch)
+    helper_results = []
+    run_helper = ak.subprocess.run
+
+    def capture_helper(*args, **kwargs):
+        result = run_helper(*args, **kwargs)
+        if len(args[0]) > 3 and args[0][3] == "clear":
+            helper_results.append((result.returncode, result.stderr))
+        return result
+
+    monkeypatch.setattr(ak.subprocess, "run", capture_helper)
+    board.conn.execute("UPDATE tasks SET status='ready' WHERE id='t_a'")
+    board.conn.execute("UPDATE tasks SET status='done' WHERE id='t_b'")
+    board.conn.execute("INSERT INTO tasks VALUES ('t_d', 'Archived', 'coding', 'archived')")
+    for key, task in (("kanban:triage:t_a", "t_a"), ("kanban:wait:t_b", "t_b"),
+                      ("kanban:loop:t_d", "t_d"), ("kanban:wait:t_c", "t_c"),
+                      ("kanban:verify:session", ""), ("other:wait:t_b", "t_b")):
+        ak._inbox_notice(SimpleNamespace(id=task, title=task or "verify"), "default", "Notice", "body", "warning", key=key)
+
+    ak._clear_settled_inbox_notices(board.conn, "default")
+    assert helper_results == [(0, "")]
+    rows = {row["key"]: row for row in inbox.notices()}
+    assert rows["kanban:triage:t_a"]["cleared_at"] is not None
+    assert rows["kanban:wait:t_b"]["cleared_at"] is not None
+    assert rows["kanban:loop:t_d"]["cleared_at"] is not None
+    assert rows["kanban:wait:t_c"]["cleared_at"] is None
+    assert rows["kanban:verify:session"]["cleared_at"] is None
+    assert rows["other:wait:t_b"]["cleared_at"] is None
+
+
+def test_board_pass_does_not_commit_a_callers_transaction(monkeypatch, tmp_path, inbox):
+    board = _triage_board(tmp_path, monkeypatch)
+    board.conn.execute("UPDATE tasks SET status='done' WHERE id='t_b'")
+    assert board.conn.in_transaction
+
+    ak._clear_settled_inbox_notices(board.conn, "default")
+
+    assert board.conn.in_transaction
+    board.conn.rollback()
+    assert board.conn.execute("SELECT status FROM tasks WHERE id='t_b'").fetchone()[0] == "triage"
+
+
+def test_board_pass_holds_board_write_lock_until_notice_clear_finishes(monkeypatch, tmp_path, inbox):
+    board_path = tmp_path / "board.db"
+    board = sqlite3.connect(str(board_path), timeout=0)
+    board.row_factory = sqlite3.Row
+    board.execute("CREATE TABLE tasks (id TEXT, status TEXT)")
+    board.execute("INSERT INTO tasks VALUES ('t_done', 'done')")
+    board.commit()
+    inbox_db = tmp_path / "inbox" / "inbox.db"
+    inbox_db.parent.mkdir(parents=True, exist_ok=True)
+    spool = __import__("runpy").run_path(str(SPOOL))
+    spool["main"](["notify", "--route", "inbox", "--section", "kanban", "--level", "warning",
+                   "--key", "kanban:wait:t_done", "--title", "Notice", "--card", "t_done",
+                   "--board", "default", "--", "settled"])
+    observed = []
+    real_run = ak.subprocess.run
+
+    def check_lock_then_clear(args, **kwargs):
+        competing = sqlite3.connect(str(board_path), timeout=0)
+        try:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                competing.execute("UPDATE tasks SET status='ready' WHERE id='t_done'")
+            observed.append(True)
+        finally:
+            competing.close()
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(ak.subprocess, "run", check_lock_then_clear)
+    ak._clear_settled_inbox_notices(board, "default")
+    assert observed == [True]
+    board.execute("UPDATE tasks SET status='ready' WHERE id='t_done'")
+    board.commit()
+    board.close()
+
+
+def test_board_pass_keeps_repeat_posted_after_its_scan(monkeypatch, tmp_path, inbox):
+    board = _triage_board(tmp_path, monkeypatch)
+    board.conn.execute("UPDATE tasks SET status='done' WHERE id='t_b'")
+    ak._inbox_notice(SimpleNamespace(id="t_b", title="t_b"), "default", "Notice", "original", "warning",
+                     key="kanban:wait:t_b")
+    run_helper = ak.subprocess.run
+    posted = []
+
+    def post_repeat_before_clear(args, **kwargs):
+        if args[3] == "clear" and not posted:
+            notify_args = [sys.executable, "-I", str(SPOOL), "notify", "--route", "inbox", "--section", "kanban",
+                           "--level", "warning", "--key", "kanban:wait:t_b", "--title", "Notice: t_b", "--card", "t_b",
+                           "--board", "default", "--", "newer"]
+            run_helper(notify_args, capture_output=True, text=True, env=kwargs["env"])
+            posted.append(True)
+        return run_helper(args, **kwargs)
+
+    monkeypatch.setattr(ak.subprocess, "run", post_repeat_before_clear)
+    ak._clear_settled_inbox_notices(board.conn, "default")
+    rows = {row["key"]: row for row in inbox.notices()}
+    assert rows["kanban:wait:t_b"]["text"] == "newer"
+
+
+def test_board_pass_does_not_spawn_when_inbox_absent(monkeypatch, tmp_path):
+    board = _triage_board(tmp_path, monkeypatch)
+    monkeypatch.setattr(ak, "_inbox_spool", lambda: None)
+    monkeypatch.setattr(ak.subprocess, "run", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("spawned")))
+    ak._clear_settled_inbox_notices(board.conn, "default")
 
 
 def test_chat_caller_is_subscribed_to_its_continuation_card(monkeypatch, tmp_path):

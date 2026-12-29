@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Post to the Advanced Inbox without starting Hermes: ``notify``, ``read`` and ``inbox-active``.
+"""Post to and settle Advanced Inbox notices without starting Hermes: ``notify``, ``read``, ``clear`` and ``inbox-active``.
 
 Stdlib only, no Hermes imports. It loads this plugin's ``core.py`` from its own directory, so host scripts
 and the other advanced plugins post exactly what ``hermes advanced-inbox notify`` posts:
@@ -63,8 +63,28 @@ def parser() -> argparse.ArgumentParser:
     add_notify_arguments(sub.add_parser("notify", help="Post a notice; prints what is left to send"))
     sub.add_parser("read", help="Mark notices read, once what they were about is settled") \
         .add_argument("--key", action="append", required=True)
+    clear = sub.add_parser("clear", help="Clear a notice only if it is still the exact post observed")
+    clear.add_argument("--observed", nargs=3, action="append", required=True,
+                       metavar=("KEY", "COUNT", "LAST_SEEN"),
+                       help="Clear only this exact observed notice version")
     sub.add_parser("inbox-active", help="Exit 0 when a Desktop window opened the Inbox lately, else 1")
     return p
+
+
+def clear_observed(observed: list[list[str]]) -> int:
+    """Clear only the exact notice versions supplied by the caller's earlier scan."""
+    core = _core()
+    cleared = 0
+    with core.Store() as st:
+        for key, count, last_seen in observed:
+            try:
+                count_value = int(count)
+                seen_value = float(last_seen)
+            except (TypeError, ValueError):
+                continue
+            if st.settle(key, count_value, seen_value, clear=True):
+                cleared += 1
+    return cleared
 
 
 def main(argv: Optional[list] = None) -> int:
@@ -77,6 +97,14 @@ def main(argv: Optional[list] = None) -> int:
             if (core.data_dir() / "inbox.db").exists():
                 with core.Store() as st:
                     st.mark_read(args.key)
+        except (OSError, core.sqlite3.Error) as exc:
+            print(f"inbox_spool: {exc}", file=sys.stderr)
+            return 1
+        return 0
+    if args.inbox_cmd == "clear":
+        try:
+            if (core.data_dir() / "inbox.db").exists():
+                clear_observed(args.observed)
         except (OSError, core.sqlite3.Error) as exc:
             print(f"inbox_spool: {exc}", file=sys.stderr)
             return 1

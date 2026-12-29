@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.10
+
+- `inbox_spool.py clear --observed KEY COUNT LAST_SEEN` clears only the notice version the caller previously read. A newer repeat stays active; a later post after clear brings the key back into Waiting.
+
 ## 0.4.9
 
 - **Run in background** gives the notice to a Kanban card instead of starting a hidden session from the Desktop page. The plugin's backend makes the card, so it no longer matters whether the app stays open. **Work on it** in a Review all chat does the same the moment you answer. It needs Advanced Kanban installed and enabled in the active profile. Without it nothing is started and the notice does not change; there is no fallback to a hidden session.

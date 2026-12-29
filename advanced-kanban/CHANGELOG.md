@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.10
+
+- The existing board pass clears Advanced Kanban's triage notice when its card leaves triage, and its wait, loop and escalation notices when the card is done or archived. It skips missing cards, other boards, verify notices, other sources and open cards. With no compatible Advanced Inbox or no matching notices it starts no helper process.
+
 ## 1.2.9
 
 - **Core's exit check stays on.** A worker's wait no longer sets `HERMES_KANBAN_STOP_NUDGE`. The tool's answer tells the worker what to say if Hermes asks it to finish the card.
