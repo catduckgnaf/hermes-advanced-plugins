@@ -1188,6 +1188,8 @@ def _clear_settled_inbox_notices(conn, board: Optional[str]) -> None:
     if not db_path.is_file():
         return
     try:
+        # Serialize the status decision with concurrent board updates through the Inbox clear.
+        conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute("SELECT id, status FROM tasks").fetchall()
         inbox = sqlite3.connect(str(db_path))
         inbox.row_factory = sqlite3.Row
@@ -1195,31 +1197,32 @@ def _clear_settled_inbox_notices(conn, board: Optional[str]) -> None:
             notices = inbox.execute("SELECT key, board, count, last_seen FROM notice WHERE cleared_at IS NULL AND section='kanban'").fetchall()
         finally:
             inbox.close()
+        status = {str(row["id"]): str(row["status"]).lower() for row in rows}
+        keys = []
+        for notice in notices:
+            key = str(notice["key"] or "")
+            if notice["board"] not in (board, None if board is None else ""):
+                continue
+            parts = key.split(":", 2)
+            if len(parts) != 3 or parts[0] != "kanban" or parts[2] not in status:
+                continue
+            prefix, task_id = parts[1], parts[2]
+            if prefix == "triage" and status[task_id] != "triage":
+                keys.append((key, notice["count"], notice["last_seen"]))
+            elif prefix in {"wait", "loop", "escalation"} and status[task_id] in {"done", "completed", "archived"}:
+                keys.append((key, notice["count"], notice["last_seen"]))
+        if keys:
+            args = [sys.executable, "-I", str(spool), "clear"]
+            for key, count, last_seen in keys:
+                args.extend(("--observed", key, str(count), str(last_seen)))
+            try:
+                subprocess.run(args, capture_output=True, text=True, timeout=30, env=_inbox_env(), check=False)
+            except Exception as exc:
+                log.debug("could not clear settled Kanban Inbox notices: %s", exc)
+        conn.commit()
     except Exception:
-        return
-    status = {str(row["id"]): str(row["status"]).lower() for row in rows}
-    keys = []
-    for notice in notices:
-        key = str(notice["key"] or "")
-        if notice["board"] not in (board, None if board is None else ""):
-            continue
-        parts = key.split(":", 2)
-        if len(parts) != 3 or parts[0] != "kanban" or parts[2] not in status:
-            continue
-        prefix, task_id = parts[1], parts[2]
-        if prefix == "triage" and status[task_id] != "triage":
-            keys.append((key, notice["count"], notice["last_seen"]))
-        elif prefix in {"wait", "loop", "escalation"} and status[task_id] in {"done", "completed", "archived"}:
-            keys.append((key, notice["count"], notice["last_seen"]))
-    if not keys:
-        return
-    args = [sys.executable, "-I", str(spool), "clear"]
-    for key, count, last_seen in keys:
-        args.extend(("--observed", key, str(count), str(last_seen)))
-    try:
-        subprocess.run(args, capture_output=True, text=True, timeout=30, env=_inbox_env(), check=False)
-    except Exception as exc:
-        log.debug("could not clear settled Kanban Inbox notices: %s", exc)
+        if conn.in_transaction:
+            conn.rollback()
 
 
 def _process_board(board: Optional[str]) -> None:
