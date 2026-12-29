@@ -59,7 +59,7 @@ def test_compatible_edits_are_one_decision_and_both_apply(plugin, hermes, monkey
     patch(monkeypatch, prof, "Bravo step.", "Bravo step, logged.")
     run(plugin, root)
     [(key, kw)] = inbox["asks"]
-    assert kw["options"] == ["Approve", "Reject", "Revise and prepare a new proposal", "Send back to improve"] and "2 pending changes" in kw["text"]
+    assert kw["options"] == ["Approve", "Reject", "Revise and prepare a new proposal"] and "2 pending changes" in kw["text"]
     assert skill.read_text() == SKILL  # nothing is written before the owner answers
     inbox["answers"][key] = "Approve"
     plugin.inbox_pass(root)
@@ -130,7 +130,7 @@ def test_conflicting_edits_need_resolution_and_keep_one(plugin, hermes, monkeypa
     run(plugin, root)
     [(key, kw)] = inbox["asks"]
     assert kw["title"].startswith("Needs resolution:")
-    assert kw["options"] == ["Use #1", "Use #2", "Reject all", "Revise and prepare a new proposal", "Send back to improve"]
+    assert kw["options"] == ["Use #1", "Use #2", "Reject all", "Revise and prepare a new proposal"]
     out = plugin.ctx.commands["skill-review"]("approve all --yes")
     assert "Skipped: 2" in out and skill.read_text() == SKILL and len(pending(prof)) == 2
     inbox["answers"][key] = "Use #2"

@@ -15,7 +15,7 @@ from test_daily_inbox import daily, items, run_review, tick, tool_decide  # noqa
 from test_inbox import SKILL, inbox, keys, stage_skill  # noqa: E402,F401  (fixture)
 
 NEW, OLD = "tea-brewing", "tea-timer"
-CHOICES = ["replace", "keep_old", "reject", "revise_prepare", "send_back", "skip"]
+CHOICES = ["replace", "keep_old", "reject", "revise_prepare", "skip"]
 
 
 def live(home, name):
@@ -102,8 +102,7 @@ def test_both_staging_orders_are_one_question(plugin, hermes, monkeypatch, inbox
     new, gone = stage_pair(plugin, monkeypatch, prof, delete_first=delete_first)
     key, kw = ask(plugin, root, inbox)
     assert len(inbox["asks"]) == 1 and key.startswith(f"skill-review:coding:{new}:g")
-    assert kw["options"] == ["Replace", "Add new and keep old", "Reject both", "Revise and prepare a new proposal",
-                            "Send back to improve"]
+    assert kw["options"] == ["Replace", "Add new and keep old", "Reject both", "Revise and prepare a new proposal"]
     assert kw["title"] == f"Skill: {NEW} replaces {OLD} (coding)"
     assert f"Adds: {NEW}" in kw["text"] and f"Removes: {OLD}" in kw["text"]
     assert new in kw["text"] and gone in kw["text"]
@@ -154,7 +153,7 @@ def test_skill_review_asks_once_and_skip_leaves_both(plugin, hermes, monkeypatch
     out, asked = chat_review(plugin, monkeypatch, ["skip"])
     assert len(asked) == 1 and "skipped" in out and pending(prof) == both
     assert [label.split(" \u2014 ")[0] for label in asked[0][1]] == [
-        "Replace", "Add new and keep old", "Reject both", "Revise and prepare a new proposal", "Send back to improve", "Skip for now"]
+        "Replace", "Add new and keep old", "Reject both", "Revise and prepare a new proposal", "Skip for now"]
     out, _ = chat_review(plugin, monkeypatch, ["replace"])
     assert f"adding {NEW}, then removing {OLD}" in out and pending(prof) == []
 
@@ -321,14 +320,14 @@ def test_the_daily_tool_skip_leaves_both(plugin, hermes, monkeypatch, daily):
     assert decide(plugin, listed(plugin, root), "skip", "Skip")["ok"] and pending(root) == both
 
 
-def test_send_back_revises_the_new_skill_and_holds_the_removal(plugin, hermes, monkeypatch, daily):
+def test_revise_choice_revises_the_new_skill_and_holds_the_removal(plugin, hermes, monkeypatch, daily):
     root, _ = hermes
     new, gone = stage_pair(plugin, monkeypatch, root)
     cards = []
     monkeypatch.setattr(plugin.actions, "revision_card",
                         lambda key, profile, title, body, **kw: cards.append((key, body)) or "t_1")
     tick(plugin, root, 9, 8)
-    _, asked = run_review(plugin, monkeypatch, ["send back"])
+    _, asked = run_review(plugin, monkeypatch, ["revise and prepare"])
     assert len(asked) == 1
     [(key, body)] = cards
     assert key == f"default:{new}" and gone in body and OLD in body
@@ -409,7 +408,7 @@ def test_a_link_without_a_pending_removal_is_a_note(plugin, hermes, monkeypatch,
     new = stage_skill(monkeypatch, prof, NEW)
     assert explain(plugin, new, replaces=[OLD])["ok"]
     key, kw = ask(plugin, root, inbox)
-    assert kw["options"] == ["Approve", "Reject", "Revise and prepare a new proposal", "Send back to improve"]
+    assert kw["options"] == ["Approve", "Reject", "Revise and prepare a new proposal"]
     assert f"Said to replace {OLD}" in kw["text"]
     inbox["answers"][key] = "Approve"
     plugin.inbox_pass(root)

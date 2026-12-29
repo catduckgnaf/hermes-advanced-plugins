@@ -44,15 +44,6 @@ def saved(root):
     return json.loads((root / "plugin-data/advanced-skill-review/state.json").read_text())
 
 
-def card(card_id):
-    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
-    conn = kbc.connect(board="default")
-    try:
-        return kb.get_task(conn, card_id)
-    finally:
-        conn.close()
-
-
 def fail_approval(plugin, monkeypatch, root, home, name):
     pid = stage_skill(monkeypatch, home, name)
     with monkeypatch.context() as m:
@@ -266,7 +257,7 @@ def test_review_walks_skills_memory_then_failures_and_resolves(plugin, hermes, m
     tick(plugin, root, 9, 8)
     out, asked = run_review(plugin, monkeypatch, ["Approve", "Approve", "Retry"], "daily")
     assert [labels for _, labels in asked] == [
-        ["Approve", "Reject", "Revise and prepare a new proposal", "Send back to improve", "Skip for now"],
+        ["Approve", "Reject", "Revise and prepare a new proposal", "Skip for now"],
         ["Approve", "Reject", "Skip for now"],
         ["Retry", "Reject", "Skip for now"]]
     assert "tea-timer" in asked[0][0] and "Likes ferns." in asked[1][0] and "the folder is locked" in asked[2][0]
@@ -501,7 +492,7 @@ def test_conflicts_offer_use_n(plugin, hermes, monkeypatch, daily):
     tick(plugin, root, 9, 8)
     assert "conflict" in items(daily)[0][1]
     _, asked = run_review(plugin, monkeypatch, ["Use #2"], "daily")
-    assert asked[0][1] == ["Use #1", "Use #2", "Reject all", "Revise and prepare a new proposal", "Send back to improve", "Skip for now"]
+    assert asked[0][1] == ["Use #1", "Use #2", "Reject all", "Revise and prepare a new proposal", "Skip for now"]
     assert "Alpha step two." in skill.read_text() and pending(root) == []
 
 
@@ -793,37 +784,13 @@ def test_daily_revision_choice_prepares_one_proposal_without_applying(plugin, he
     apply_calls = []
     monkeypatch.setattr(plugin.actions, "apply_decision", lambda *a, **k: apply_calls.append(a))
     out, asked = run_review(plugin, monkeypatch, ["Revise and prepare a new proposal"], "daily")
-    assert asked[0][1] == ["Approve", "Reject", "Revise and prepare a new proposal", "Send back to improve", "Skip for now"]
+    assert asked[0][1] == ["Approve", "Reject", "Revise and prepare a new proposal", "Skip for now"]
     entry = saved(root)["proposals"][f"coding:{pid}"]
     assert "sent back for revision" in out and entry["revision"]["members"] == [pid]
     assert len(revision_requests) == 1 and entry["revision"]["card"] == "t_manual_revision"
     assert revision_requests[0][0][1] == "coding"
     assert not apply_calls and pending(author) == [pid]
     closed(daily, "Skill review: 1 sent back", "1 sent back for revision")
-
-
-def test_review_with_actionable_fixes_is_sent_back_before_owner_prompt(plugin, hermes, monkeypatch, daily):
-    root, author = hermes
-    pid = stage_skill(monkeypatch, author, "review-first-fixable")
-    reviewer = plugin.store.find(root, f"coding:{pid}", all_profiles=True)
-    plugin.store.save_explanation(root, reviewer["_key"], {
-        "reviewed_by": "default", "recommendation": "Add a boundary check",
-        "what_to_check": "Cover disconnected ports", "options": ["Add a regression test"],
-    }, review=True)
-    tick(plugin, root, 9, 8)
-    revision_requests = []
-    monkeypatch.setattr(plugin.actions, "revision_card", lambda *args, **kwargs: revision_requests.append((args, kwargs)) or "t_revision")
-    apply_calls = []
-    monkeypatch.setattr(plugin.actions, "apply_decision", lambda *a, **k: apply_calls.append(a))
-    out, asked = run_review(plugin, monkeypatch, ["approve"], "daily")
-    entry = saved(root)["proposals"][f"coding:{pid}"]
-    assert asked == []
-    assert entry["revision"]["members"] == [pid]
-    assert not apply_calls and pending(author) == [pid]
-    assert len(revision_requests) == 1 and revision_requests[0][0][1] == "coding"
-    assert "Add a boundary check" in revision_requests[0][0][3]
-    assert "Cover disconnected ports" in revision_requests[0][0][3]
-    assert "Add a regression test" in revision_requests[0][0][3]
 
 
 def test_grouped_daily_revision_choice_requests_one_revision_for_whole_group(plugin, hermes, monkeypatch, daily):
@@ -847,11 +814,11 @@ def test_grouped_daily_revision_choice_requests_one_revision_for_whole_group(plu
     assert out.count("sent back for revision (t_") == 1
 
 
-def test_send_back_opens_a_revision(plugin, hermes, monkeypatch, daily):
+def test_revise_choice_opens_a_revision(plugin, hermes, monkeypatch, daily):
     root, _ = hermes
     pid = stage_skill(monkeypatch, root, "tea-timer")
     tick(plugin, root, 9, 8)
-    out, _ = run_review(plugin, monkeypatch, ["Send back"], "daily")
+    out, _ = run_review(plugin, monkeypatch, ["Revise and prepare"], "daily")
     assert "sent back for revision" in out and saved(root)["proposals"][f"default:{pid}"]["revision"]["card"]
     closed(daily, "Skill review: 1 sent back", "1 sent back for revision")
     assert "Every decision" not in out

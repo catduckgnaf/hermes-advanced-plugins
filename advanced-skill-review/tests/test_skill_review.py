@@ -138,7 +138,7 @@ def test_review_approve_and_reject_through_core(plugin, hermes, monkeypatch, sen
     plugin.scan(root)
     out, asked = run_review(plugin, monkeypatch, ["approve", "reject"])
     assert f"{a}: approved." in out and f"{b}: rejected." in out
-    assert asked[0][1] == ["Approve", "Reject", "Revise and prepare a new proposal", "Send back to improve", "Skip for now"]  # no recommendation, no model options
+    assert asked[0][1] == ["Approve", "Reject", "Revise and prepare a new proposal", "Skip for now"]  # no recommendation, no model options
     assert "recommend" not in asked[0][0].lower()
     assert any(p.parent.name == "demo-f" for p in (prof / "skills").rglob("SKILL.md"))
     assert not list((prof / "pending" / "skills").glob("*.json")) and not list((root / "pending" / "skills").glob("*.json"))
