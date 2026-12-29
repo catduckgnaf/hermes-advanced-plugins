@@ -1187,10 +1187,12 @@ def _clear_settled_inbox_notices(conn, board: Optional[str]) -> None:
     db_path = inbox_dir / "inbox.db"
     if not db_path.is_file():
         return
+    owns_transaction = False
     try:
         # Serialize the status decision with concurrent board updates through the Inbox clear.
         # A caller may already have an open write transaction; it already holds the lock.
-        if not conn.in_transaction:
+        owns_transaction = not conn.in_transaction
+        if owns_transaction:
             conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute("SELECT id, status FROM tasks").fetchall()
         inbox = sqlite3.connect(str(db_path))
@@ -1221,9 +1223,10 @@ def _clear_settled_inbox_notices(conn, board: Optional[str]) -> None:
                 subprocess.run(args, capture_output=True, text=True, timeout=30, env=_inbox_env(), check=False)
             except Exception as exc:
                 log.debug("could not clear settled Kanban Inbox notices: %s", exc)
-        conn.commit()
+        if owns_transaction:
+            conn.commit()
     except Exception:
-        if conn.in_transaction:
+        if owns_transaction and conn.in_transaction:
             conn.rollback()
 
 
