@@ -733,7 +733,7 @@ def _review_tool(args: dict, typed: list[str]) -> str:
                 return encoded({"ok": False, "message": "That choice is not available. List again."})
             choices = _recommended_choices(available, choice)
             if kind == "skill":
-                sent, why = _sr()._revise_first(root, group, corrections)
+                sent, why = _sr()._revise_first(root, group, corrections, asking=True)
                 if sent:
                     return encoded({"ok": True, "message": why})
                 question, _ = _sr()._question(root, group, fresh)
@@ -812,7 +812,7 @@ def _ask_group(root: Path, g: consolidate.Group, fresh: dict, head: str) -> tupl
     sr, ids = _sr(), ", ".join(g.ids)
     skill = g.kind == consolidate.SKILL
     if skill:
-        sent, said = sr._revise_first(root, g)
+        sent, said = sr._revise_first(root, g, asking=True)
         if sent:
             return "revise_prepare", said
         question, choices = sr._question(root, g, fresh)

@@ -271,7 +271,7 @@ def _explain(args: Any, **_: Any) -> str:
             nxt = (f"Recorded for owner review in the daily digest. {reviewer} adds a separate recommendation and "
                    f"revision guidance in its daily batch first.")
         elif review and exp["corrections"]:
-            nxt = ("Recorded. It goes back to its author with your corrections before the owner is asked; the "
+            nxt = ("Recorded. It goes back to its author with your corrections, unless the owner already has it; the "
                    "replacement is reviewed again. Complete your batch card once every proposal on it is explained.")
         elif review:
             nxt = ("Recorded. The owner decides from the daily digest; never approve or reject it yourself. "
@@ -451,14 +451,27 @@ def _mark_auto_revision(state: dict, group: consolidate.Group, now: float, **mar
         ent["auto_revision"] = {"at": int(now), **mark}
 
 
-def _auto_revision_blocked(state: dict, group: consolidate.Group, now: float) -> str:
+def _owner_has(state: dict, key: str, listed: bool) -> bool:
+    """The owner was asked about this proposal, or (*listed*) a digest or daily item told him it waits for him."""
+    ent = state["proposals"].get(key) or {}
+    return bool(ent.get("owner_asked") or ent.get("inbox_key")
+                or listed and (key in ((state.get("digest") or {}).get("keys") or [])
+                               or key in ((state.get("daily") or {}).get("skills") or [])))
+
+
+def _auto_revision_blocked(state: dict, group: consolidate.Group, now: float, listed: bool = True) -> str:
     """Why *group* must not go back without asking the owner ("" when it may). Call under the state lock, when he is
-    asked otherwise: at the limit that is recorded, so the draft stays with him when older rounds run out."""
+    asked otherwise: at the limit that is recorded, so the draft stays with him when older rounds run out.
+    ``listed=False``: Review all, where the agent reviews what is already on his list before it asks him."""
     for rec in _own_members(group):
         done = (state["proposals"].get(rec["_key"]) or {}).get("auto_revision")
         if done:
             return done.get("error") or ("the request was interrupted before it finished" if done.get("sending")
                                          else "it already went back to its author once")
+    if any(_with_author(state, rec["_key"], now) for rec in _own_members(group)):
+        return "it was decided or sent back in the meantime"
+    if any(_owner_has(state, rec["_key"], listed) for rec in _own_members(group)):
+        return "it was already waiting for your decision when the corrections came"
     if not _may_auto_revise(state, group.leader, now):
         why = (f"the limit of {max(0, _int('max_revision_rounds'))} automatic revisions of this skill in "
                f"{ROUND_WINDOW_DAYS} days is reached")
@@ -468,21 +481,29 @@ def _auto_revision_blocked(state: dict, group: consolidate.Group, now: float) ->
 
 
 def _revise_first(root: Path, group: consolidate.Group, corrections: str = "",
-                  now: Optional[float] = None) -> tuple[bool, str]:
+                  now: Optional[float] = None, asking: bool = False) -> tuple[bool, str]:
     """Send a draft with concrete corrections (*corrections*, else the recorded ones) back to its author without
     asking the owner. ``(True, report)``, or ``(False, why the owner is asked after all)``; "" = no corrections.
-    The proposal is marked first, so two processes never send it twice and a request that fails is not repeated."""
+    The proposal is marked first, so two processes never send it twice and a request that fails is not repeated.
+    ``asking``: the caller asks the owner right after a False, so from then on the proposal is his."""
+    listed, now = not corrections, now or time.time()
     corrections = corrections or _corrections(root, group)
-    if not corrections:
+    if not corrections and not asking:
         return False, ""
-    why, now = _changed(root, group), now or time.time()
-    if why:
-        return False, why
+    why = _changed(root, group) if corrections else ""
+
+    def ask(state: dict) -> None:
+        for rec in _own_members(group) if asking else []:
+            state["proposals"].setdefault(rec["_key"], {"first_seen": int(now), "home": rec["_home"]})[
+                "owner_asked"] = int(now)
+
     with store.locked_state(root) as state:
         if any(_sending(state["proposals"].get(r["_key"]) or {}, now) for r in _own_members(group)):
             return True, f"{', '.join(group.ids)}: already being sent back for revision."
-        why = _auto_revision_blocked(state, group, now)
-        if why:
+        if corrections and not why:
+            why = _auto_revision_blocked(state, group, now, listed)
+        if why or not corrections:
+            ask(state)
             return False, why
         _mark_auto_revision(state, group, now, sending=True)  # held until the request is recorded
     try:
@@ -492,6 +513,7 @@ def _revise_first(root: Path, group: consolidate.Group, corrections: str = "",
         why = f"the request failed ({type(exc).__name__}: {str(exc)[:200]})"
         with store.locked_state(root) as state:
             _mark_auto_revision(state, group, now, error=why)
+            ask(state)
         return False, why
 
 
@@ -954,13 +976,15 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
                         continue
                     continue  # nothing to review: the digest shows it to the owner as stale
             survivors.append(rec)
-        for group in _groups([r for r in survivors if not _with_author(state, r["_key"], now)]) if reviewer else []:
+        for group in _groups([r for r in survivors if not _with_author(state, r["_key"], now)]):
             rec, key = group.leader, group.leader["_key"]
             ent = entries[key]
             if any(_sending(entries.get(r["_key"]) or {}, now) for r in group.members):
                 continue
             if _corrections(root, group) and not _auto_revision_blocked(state, group, now):
                 fixable.append(group)
+                continue
+            if not reviewer:
                 continue
             if not group.combined:
                 ent.pop("review_group", None)
@@ -1411,7 +1435,10 @@ def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
     for key, home in clears:  # withdraw first: a replaced question must not linger beside the new one
         _clear(root, key, home)
     for group in fixable:  # one that cannot go back is asked on the next pass, with the reason
-        _revise_first(root, group, now=now)
+        try:
+            _revise_first(root, group, now=now)
+        except Exception as exc:
+            log.warning("could not send %s back: %s", group.leader["_key"], exc)
     for kind, group, key, why in asks:
         # The reason comes before the proposal, whose text can be cut.
         rec, applies = group.leader, _applies(root, group.members) + _not_sent(why).replace("\n\n", "\n")
@@ -1828,7 +1855,7 @@ def _request_revision(root: Path, rec: dict, option: str, stale: bool = False, c
             review_brief.append(f"Owner override (revise:): {owner_override}")
         if not auto:
             review_brief.append(f"Owner's pick: {owner_pick}")
-        head = (f"Skill proposal {pid} needs corrections before its owner is asked. He has not seen or decided it; "
+        head = (f"Skill proposal {pid} needs corrections before its owner decides. He has not decided it; "
                 f"your replacement is reviewed again and he then decides that one." if auto
                 else f"The owner reviewed skill proposal {pid}.")
         body = (f"{head}\n\n" + "\n".join(review_brief) +
@@ -2123,7 +2150,7 @@ def _command(raw_args: str = "", source: Any = None, session_key: str = "", **_:
         return "\n\n".join(blocks) + "\n\nDecide with /skill-review (one question per proposal)."
     report = []
     for n, group in enumerate(ready, 1):
-        sent, said = _revise_first(root, group)
+        sent, said = _revise_first(root, group, asking=True)
         if sent:
             report.append(said)
             continue
