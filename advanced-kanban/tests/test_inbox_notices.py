@@ -168,7 +168,8 @@ def test_board_pass_clears_settled_notices_but_keeps_open_and_verify(monkeypatch
 
     def capture_helper(*args, **kwargs):
         result = run_helper(*args, **kwargs)
-        helper_results.append((result.returncode, result.stderr))
+        if len(args[0]) > 3 and args[0][3] == "clear":
+            helper_results.append((result.returncode, result.stderr))
         return result
 
     monkeypatch.setattr(ak.subprocess, "run", capture_helper)
