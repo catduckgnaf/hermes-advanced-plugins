@@ -20,6 +20,7 @@ TEXT = "2 of 5 sources failed: weather-feed (timeout), recipe-feed (HTTP 500)."
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("ADVANCED_INBOX_DIR", str(tmp_path / "inbox"))
     monkeypatch.setattr(core, "plugin_settings", lambda: {})
+    monkeypatch.setattr(hub_mod, "enabled_plugins", lambda: ["advanced-kanban"])
     monkeypatch.setattr(core, "active_profile", lambda: "default")
     return tmp_path / "inbox"
 
