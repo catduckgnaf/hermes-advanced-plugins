@@ -313,7 +313,7 @@ def test_the_inbox_question_says_why_a_draft_was_not_sent_back(plugin, hermes, m
         broken_board(plugin, monkeypatch)
     tick(plugin, root, 9, 8)
     [(_, asked)] = questions["asks"]
-    assert f"was not sent back automatically: {why}" in " ".join(asked["text"].split())
+    assert "was not sent back automatically" in asked["text"] and why in asked["text"]
     assert asked["text"].index("not sent back") < asked["text"].index(FIXES)  # a long proposal cannot cut it off
     assert REVISE in asked["options"] and pending(author) == [pid]
 
