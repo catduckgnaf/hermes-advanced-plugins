@@ -184,12 +184,12 @@ def test_board_pass_clears_settled_notices_but_keeps_open_and_verify(monkeypatch
     ak._clear_settled_inbox_notices(board.conn, "default")
     assert helper_results == [(0, "")]
     rows = {row["key"]: row for row in inbox.notices()}
-    assert "kanban:triage:t_a" not in rows
-    assert "kanban:wait:t_b" not in rows
-    assert "kanban:loop:t_d" not in rows
-    assert rows["kanban:wait:t_c"]["text"] == "body"
-    assert rows["kanban:verify:session"]["text"] == "body"
-    assert rows["other:wait:t_b"]["text"] == "body"
+    assert rows["kanban:triage:t_a"]["cleared_at"] is not None
+    assert rows["kanban:wait:t_b"]["cleared_at"] is not None
+    assert rows["kanban:loop:t_d"]["cleared_at"] is not None
+    assert rows["kanban:wait:t_c"]["cleared_at"] is None
+    assert rows["kanban:verify:session"]["cleared_at"] is None
+    assert rows["other:wait:t_b"]["cleared_at"] is None
 
 
 def test_board_pass_keeps_repeat_posted_after_its_scan(monkeypatch, tmp_path, inbox):
