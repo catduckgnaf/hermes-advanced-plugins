@@ -86,7 +86,7 @@ Enable it in every profile whose agents or Kanban workers stage skills and in th
 
 ## Use
 
-- `/skill-review`: walk all waiting proposals, one question each (Approve, Reject, Skip for now). In a Desktop chat with a daily review waiting it starts the **Review all** agent turn in that chat instead, so every question carries a recommendation. That needs `plugins.entries.advanced-skill-review.allow_gateway_injection: true` in the profile's `config.yaml`; without it the command asks by itself, and Desktop ends any slash command after 30 seconds.
+- `/skill-review`: walk all waiting proposals, one question each (Approve, Reject, Revise and prepare a new proposal, Skip for now). In a Desktop chat with a daily review waiting it starts the **Review all** agent turn in that chat instead, so every question carries a recommendation. That needs `plugins.entries.advanced-skill-review.allow_gateway_injection: true` in the profile's `config.yaml`; without it the command asks by itself, and Desktop ends any slash command after 30 seconds.
 - `/skill-review daily`: with `inbox_mode: daily`, what is left of the current Inbox item, memory decisions and failed approvals included. In a local Desktop, CLI or TUI session it only lists them; decide with **Review all**. In a messaging chat it asks one question each, with choice buttons. Run it in the `digest_profile`.
 - `/skill-review <id>`: just that one (`<id>` or `<profile>:<id>`).
 - `/skill-review list`: read-only list with the author proposal and, when available, a separate reviewer recommendation, checks and options.

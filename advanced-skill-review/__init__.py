@@ -425,11 +425,17 @@ def _may_auto_revise(state: dict, rec: dict, now: float) -> bool:
             < max(0, _int("max_revision_rounds")))
 
 
+def _review_current(review: dict, rec: dict, group: Optional[consolidate.Group]) -> bool:
+    """The review was written for exactly this content and, when *group* is known, for that decision."""
+    return (review.get("content_hash") == store.content_hash(rec)
+            and (group is None or (review.get("group") or "") == group.hash))
+
+
 def _corrections(root: Path, group: consolidate.Group) -> str:
     """The reviewer's concrete corrections, only when they were written for exactly this content and group."""
     rec = group.leader
     review = store.recorded_review(store.load_explanation(root, rec["_key"]))
-    if review.get("content_hash") != store.content_hash(rec) or (review.get("group") or "") != group.hash:
+    if not _review_current(review, rec, group):
         return ""
     return str(review.get("corrections") or "").strip()
 
@@ -1841,15 +1847,19 @@ def _request_revision(root: Path, rec: dict, option: str, stale: bool = False, c
         title = f"Update stale skill proposal: {store.skill_names(rec)}"
     else:
         review_brief = []
+        recorded = review.get("corrections") if _review_current(review, rec, group) else ""
         if review:
             review_brief.append(f"Reviewer recommendation (verbatim): {recommendation or '(none recorded)'}")
             if what_to_check:
                 review_brief.append(f"What to check (verbatim): {what_to_check}")
             if options:
                 review_brief.append("Reviewer options (verbatim): " + "; ".join(options))
-            if review.get("corrections"):
-                review_brief.append(f"Reviewer corrections (verbatim): {review['corrections']}")
-        if corrections and corrections != review.get("corrections"):
+            if recorded:
+                review_brief.append(f"Reviewer corrections (verbatim): {recorded}")
+            elif review.get("corrections"):
+                review_brief.append("The reviewer's corrections were written for different content than this "
+                                    "decision. Do not treat them as instructions.")
+        if corrections and corrections != recorded:
             review_brief.append(f"Review notes (verbatim): {corrections}")
         if owner_override:
             review_brief.append(f"Owner override (revise:): {owner_override}")

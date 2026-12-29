@@ -766,7 +766,8 @@ def _review_tool(args: dict, typed: list[str]) -> str:
                             and not _sr()._changed(root, group))
                 ok, message = _sr()._answer_group(root, group, owner_choice, validate=validate,
                                                    notes=corrections or (
-                                                       f"The reviewing agent recommended {choice}: {reason}" if reason else ""))
+                                                       f"The reviewing agent recommended {choice}: {reason}"
+                                                       if reason and choice == "revise_prepare" else ""))
                 return encoded({"ok": ok, "message": message})
             validate = lambda: _current_fingerprint(root, kind, ids) == fingerprint
             if not validate():

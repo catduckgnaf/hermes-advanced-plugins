@@ -296,7 +296,7 @@ def describe(rec: dict, exp: Optional[dict], reviewer: str = "", fresh: Optional
             lines.append(f"What to check: {what_to_check}")
         if options:
             lines.append("Options: " + "; ".join(options))
-        if review.get("corrections"):
+        if review.get("corrections") and review.get("content_hash") == content_hash(rec):
             lines.append(f"Corrections: {review['corrections']}")
     elif reviewer:
         lines.append(f"Not explained by {reviewer} yet.")
@@ -330,7 +330,7 @@ def card(rec: dict, exp: Optional[dict], reviewer: str = "", fresh: Optional[dic
             lines.append("What to check: " + _brief(what_to_check, 120))
         if options:
             lines.append("Options: " + "; ".join(_brief(option, 80) for option in options))
-        if review.get("corrections"):
+        if review.get("corrections") and review.get("content_hash") == content_hash(rec):
             lines.append("Corrections: " + _brief(review["corrections"], 180))
     if _notes(author):
         lines.append("Notes: " + _brief(_notes(author), 120))
