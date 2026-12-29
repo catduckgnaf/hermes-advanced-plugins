@@ -163,6 +163,15 @@ def _fake_kanban_tools(monkeypatch, subscribe):
 
 def test_board_pass_clears_settled_notices_but_keeps_open_and_verify(monkeypatch, tmp_path, inbox):
     board = _triage_board(tmp_path, monkeypatch)
+    helper_results = []
+    run_helper = ak.subprocess.run
+
+    def capture_helper(*args, **kwargs):
+        result = run_helper(*args, **kwargs)
+        helper_results.append((result.returncode, result.stderr))
+        return result
+
+    monkeypatch.setattr(ak.subprocess, "run", capture_helper)
     board.conn.execute("UPDATE tasks SET status='ready' WHERE id='t_a'")
     board.conn.execute("UPDATE tasks SET status='done' WHERE id='t_b'")
     board.conn.execute("INSERT INTO tasks VALUES ('t_d', 'Archived', 'coding', 'archived')")
@@ -172,6 +181,7 @@ def test_board_pass_clears_settled_notices_but_keeps_open_and_verify(monkeypatch
         ak._inbox_notice(SimpleNamespace(id=task, title=task or "verify"), "default", "Notice", "body", "warning", key=key)
 
     ak._clear_settled_inbox_notices(board.conn, "default")
+    assert helper_results == [(0, "")]
     rows = {row["key"]: row for row in inbox.notices()}
     assert "kanban:triage:t_a" not in rows
     assert "kanban:wait:t_b" not in rows
@@ -179,6 +189,29 @@ def test_board_pass_clears_settled_notices_but_keeps_open_and_verify(monkeypatch
     assert rows["kanban:wait:t_c"]["text"] == "body"
     assert rows["kanban:verify:session"]["text"] == "body"
     assert rows["other:wait:t_b"]["text"] == "body"
+
+
+def test_board_pass_keeps_repeat_posted_after_its_scan(monkeypatch, tmp_path, inbox):
+    board = _triage_board(tmp_path, monkeypatch)
+    board.conn.execute("UPDATE tasks SET status='done' WHERE id='t_b'")
+    ak._inbox_notice(SimpleNamespace(id="t_b", title="t_b"), "default", "Notice", "original", "warning",
+                     key="kanban:wait:t_b")
+    run_helper = ak.subprocess.run
+    posted = []
+
+    def post_repeat_before_clear(args, **kwargs):
+        if args[3] == "clear" and not posted:
+            notify_args = [sys.executable, "-I", str(SPOOL), "notify", "--route", "inbox", "--section", "kanban",
+                           "--level", "warning", "--key", "kanban:wait:t_b", "--title", "Notice: t_b", "--card", "t_b",
+                           "--board", "default", "--", "newer"]
+            run_helper(notify_args, capture_output=True, text=True, env=kwargs["env"])
+            posted.append(True)
+        return run_helper(args, **kwargs)
+
+    monkeypatch.setattr(ak.subprocess, "run", post_repeat_before_clear)
+    ak._clear_settled_inbox_notices(board.conn, "default")
+    rows = {row["key"]: row for row in inbox.notices()}
+    assert rows["kanban:wait:t_b"]["text"] == "newer"
 
 
 def test_board_pass_does_not_spawn_when_inbox_absent(monkeypatch, tmp_path):

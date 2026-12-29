@@ -1208,14 +1208,14 @@ def _clear_settled_inbox_notices(conn, board: Optional[str]) -> None:
             continue
         prefix, task_id = parts[1], parts[2]
         if prefix == "triage" and status[task_id] != "triage":
-            keys.append(key)
+            keys.append((key, notice["count"], notice["last_seen"]))
         elif prefix in {"wait", "loop", "escalation"} and status[task_id] in {"done", "completed", "archived"}:
-            keys.append(key)
+            keys.append((key, notice["count"], notice["last_seen"]))
     if not keys:
         return
     args = [sys.executable, "-I", str(spool), "clear"]
-    for key in keys:
-        args.extend(("--key", key))
+    for key, count, last_seen in keys:
+        args.extend(("--observed", key, str(count), str(last_seen)))
     try:
         subprocess.run(args, capture_output=True, text=True, timeout=30, env=_inbox_env(), check=False)
     except Exception as exc:

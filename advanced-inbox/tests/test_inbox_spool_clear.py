@@ -29,7 +29,8 @@ def _active(key: str) -> list[dict]:
 def test_clear_moves_exact_notice_to_history_and_same_key_reopens(monkeypatch, tmp_path):
     monkeypatch.setenv("ADVANCED_INBOX_DIR", str(tmp_path))
     _post("kanban:wait:card-1")
-    assert spool.main(["clear", "--key", "kanban:wait:card-1"]) == 0
+    assert spool.main(["clear", "--observed", "kanban:wait:card-1", str(_active("kanban:wait:card-1")[0]["count"]),
+                       str(_active("kanban:wait:card-1")[0]["last_seen"])]) == 0
     assert _active("kanban:wait:card-1") == []
 
     _post("kanban:wait:card-1", "repeat")
@@ -42,6 +43,7 @@ def test_clear_does_not_clear_a_newer_repeat(monkeypatch, tmp_path):
     _post("kanban:wait:card-1", "original")
     original = _active("kanban:wait:card-1")[0]
     _post("kanban:wait:card-1", "newer")
-    assert spool._clear_exact(original) is False
+    assert spool.main(["clear", "--observed", original["key"], str(original["count"]),
+                       str(original["last_seen"])]) == 0
     rows = _active("kanban:wait:card-1")
     assert len(rows) == 1 and rows[0]["text"] == "newer"

@@ -2,7 +2,7 @@
 
 ## 0.4.10
 
-- `inbox_spool.py clear --key KEY` clears only the exact active post it observes. A newer repeat stays active; a later post after clear brings the key back into Waiting.
+- `inbox_spool.py clear --observed KEY COUNT LAST_SEEN` clears only the notice version the caller previously read. A newer repeat stays active; a later post after clear brings the key back into Waiting.
 
 ## 0.4.9
 
