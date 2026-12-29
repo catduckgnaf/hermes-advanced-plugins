@@ -1177,8 +1177,14 @@ def _clear_settled_inbox_notices(conn, board: Optional[str]) -> None:
     spool = _inbox_spool()
     if spool is None:
         return
-    db_path = Path(os.environ.get("ADVANCED_INBOX_DIR") or
-                   (_profile_home() / "plugin-data" / "advanced-inbox")) / "inbox.db"
+    inbox_dir = Path(os.environ["ADVANCED_INBOX_DIR"]) if os.environ.get("ADVANCED_INBOX_DIR") else None
+    if inbox_dir is None:
+        config = _profile_config(os.environ.get("HERMES_PROFILE"))
+        entry = (((config.get("plugins") or {}).get("entries") or {}).get("advanced-inbox") or {})
+        settings = entry.get("settings") if isinstance(entry, dict) else {}
+        home = _root_home() if isinstance(settings, dict) and settings.get("shared_inbox") is True else _profile_home()
+        inbox_dir = home / "plugin-data" / "advanced-inbox"
+    db_path = inbox_dir / "inbox.db"
     if not db_path.is_file():
         return
     try:
