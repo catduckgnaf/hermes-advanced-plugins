@@ -15,7 +15,7 @@ from test_daily_inbox import daily, items, run_review, tick, tool_decide  # noqa
 from test_inbox import SKILL, inbox, keys, stage_skill  # noqa: E402,F401  (fixture)
 
 NEW, OLD = "tea-brewing", "tea-timer"
-CHOICES = ["replace", "keep_old", "reject", "skip"]
+CHOICES = ["replace", "keep_old", "reject", "revise_prepare", "send_back", "skip"]
 
 
 def live(home, name):
@@ -154,7 +154,7 @@ def test_skill_review_asks_once_and_skip_leaves_both(plugin, hermes, monkeypatch
     out, asked = chat_review(plugin, monkeypatch, ["skip"])
     assert len(asked) == 1 and "skipped" in out and pending(prof) == both
     assert [label.split(" \u2014 ")[0] for label in asked[0][1]] == [
-        "Replace", "Add new and keep old", "Reject both", "Skip for now"]
+        "Replace", "Add new and keep old", "Reject both", "Revise and prepare a new proposal", "Send back to improve", "Skip for now"]
     out, _ = chat_review(plugin, monkeypatch, ["replace"])
     assert f"adding {NEW}, then removing {OLD}" in out and pending(prof) == []
 

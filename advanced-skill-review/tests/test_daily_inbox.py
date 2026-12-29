@@ -44,6 +44,15 @@ def saved(root):
     return json.loads((root / "plugin-data/advanced-skill-review/state.json").read_text())
 
 
+def card(card_id):
+    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
+    conn = kbc.connect(board="default")
+    try:
+        return kb.get_task(conn, card_id)
+    finally:
+        conn.close()
+
+
 def fail_approval(plugin, monkeypatch, root, home, name):
     pid = stage_skill(monkeypatch, home, name)
     with monkeypatch.context() as m:
@@ -258,7 +267,7 @@ def test_review_walks_skills_memory_then_failures_and_resolves(plugin, hermes, m
     out, asked = run_review(plugin, monkeypatch, ["Approve", "Approve", "Retry"], "daily")
     assert [labels for _, labels in asked] == [
         ["Approve", "Reject", "Revise and prepare a new proposal", "Send back to improve", "Skip for now"],
-        ["Approve", "Reject", "Revise and prepare a new proposal", "Send back to improve", "Skip for now"],
+        ["Approve", "Reject", "Skip for now"],
         ["Retry", "Reject", "Skip for now"]]
     assert "tea-timer" in asked[0][0] and "Likes ferns." in asked[1][0] and "the folder is locked" in asked[2][0]
     assert not any("recommend" in q.lower() for q, _ in asked)
@@ -805,8 +814,9 @@ def test_daily_revision_choice_prepares_one_proposal_without_applying(plugin, he
 
 def test_grouped_daily_revision_choice_requests_one_revision_for_whole_group(plugin, hermes, monkeypatch, daily):
     root, author = hermes
-    first = stage_skill(monkeypatch, author, "tea-timer")
-    second = stage_skill(monkeypatch, author, "tea-timer")
+    live_skill(author)
+    first = patch(monkeypatch, author, "Alpha step.", "Alpha step one.")
+    second = patch(monkeypatch, author, "Alpha step.", "Alpha step two.")
     tick(plugin, root, 9, 8)
     apply_calls = []
     monkeypatch.setattr(plugin.actions, "apply_decision", lambda *a, **k: apply_calls.append(a))

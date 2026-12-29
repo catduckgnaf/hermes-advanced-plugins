@@ -789,6 +789,11 @@ def _ask_group(root: Path, g: consolidate.Group, fresh: dict, head: str) -> tupl
         return None, ""
     if pick == "skip":
         return pick, f"{ids}: skipped."
+    if pick == sr.REVISE_PREPARE:
+        why = sr._changed(root, g)
+        if why:
+            return pick, f"{ids}: not sent back, {why}."
+        return pick, sr._request_revision(root, g.leader, sr.SEND_BACK)
     if pick == "send_back":
         why = sr._changed(root, g)
         if why:

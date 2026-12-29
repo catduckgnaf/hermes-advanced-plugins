@@ -1793,8 +1793,8 @@ def _choices(exp: Optional[dict] = None) -> list[dict]:
 
 
 def _group_choices(group: consolidate.Group) -> list[dict]:
-    revision = [{"value": "revise_prepare", "label": REVISE_PREPARE},
-                {"value": "send_back", "label": SEND_BACK}]
+    revision = ([{"value": "revise_prepare", "label": REVISE_PREPARE},
+                {"value": "send_back", "label": SEND_BACK}] if group.kind == consolidate.SKILL else [])
     if group.replacement:
         return [{"value": "replace", "label": REPLACE}, {"value": "keep_old", "label": KEEP_OLD},
                 {"value": "reject", "label": _reject_label(group)}, *revision,
