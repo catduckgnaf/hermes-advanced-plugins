@@ -200,6 +200,79 @@ def test_status_and_result_are_read_from_the_board_after_a_reload(env):
     assert row()["cleared_at"] is None
 
 
+def test_archiving_a_finished_card_keeps_its_result_on_the_notice(env):
+    post()
+    card = start()["card"]["id"]
+    assert on_board(lambda c: kb.complete_task(c, card, summary="Raised the timeout. token=xyz789"))
+    done = item()["card"]["result"]
+    assert on_board(lambda c: kb.archive_task(c, card))
+    got = item()["card"]
+    assert (got["status"], got["open"], got["result"]) == ("archived", False, done)
+    assert done.startswith("Raised the timeout.") and "xyz789" not in done
+
+
+def test_a_card_archived_before_it_was_done_has_no_result(env):
+    post()
+    card = start()["card"]["id"]
+    assert on_board(lambda c: kb.claim_task(c, card))
+    assert on_board(lambda c: kb.archive_task(c, card))
+    assert on_board(lambda c: kb.latest_summary(c, card))  # Hermes' own words about the run it ended
+    assert item()["card"]["status"] == "archived" and item()["card"]["result"] == ""
+
+
+# ------------------------------------------------------------------ how long a link is kept
+
+def age_links():
+    runbook.Runs()._write(lambda db: db.execute("UPDATE card SET created_at=created_at-?", (runbook.KEEP + core.DAY,)))
+
+
+def start_another():
+    """Another notice gets its card: that is when old links are dropped."""
+    post(key="cron:other")
+    assert hub().run_start("cron:other", 1, "garden")["created"]
+
+
+@pytest.mark.parametrize("status", ["blocked", "running"])
+def test_an_old_link_is_kept_while_its_card_is_open(env, status):
+    post()
+    card = start()["card"]["id"]
+    set_status(card, status)
+    age_links()
+    start_another()
+    post()
+    again = start(2)
+    assert again["ok"] and not again["created"] and again["card"]["id"] == card and len(tasks()) == 2
+
+
+def test_an_old_link_is_kept_while_its_card_cannot_be_read(env, monkeypatch):
+    post()
+    card = start()["card"]["id"]
+    age_links()
+    real = kb.get_task
+
+    def broken(conn, task_id, *a, **kw):
+        if task_id == card:
+            raise sqlite3.OperationalError("locked")
+        return real(conn, task_id, *a, **kw)
+    with monkeypatch.context() as m:
+        m.setattr(kb, "get_task", broken)
+        start_another()
+    assert card in [k["task"] for k in runbook.Runs().links()]
+
+
+@pytest.mark.parametrize("status", ["done", "archived"])
+def test_an_old_link_goes_once_its_card_is_closed(env, status):
+    post()
+    card = start()["card"]["id"]
+    set_status(card, status)
+    start_another()
+    assert card in [k["task"] for k in runbook.Runs().links()]  # not old yet
+    age_links()
+    post(key="cron:third")
+    assert hub().run_start("cron:third", 1, "garden")["created"]
+    assert card not in [k["task"] for k in runbook.Runs().links()]
+
+
 # ------------------------------------------------------------------ refusals leave everything as it was
 
 def refused(before, tables=0):
@@ -436,6 +509,49 @@ def test_an_older_request_the_gateway_may_hold_is_not_done_twice(env):
     legacy("failed", sending=1, settled_by="here")
     out = start(words="again")
     assert not out["ok"] and "may still hold it" in out["message"] and tasks() == []
+    assert out["unsure"] is True  # so the page does not offer to do the same work in a chat
+
+
+HELD = {"state": "failed", "sending": 1, "settled_by": "here"}
+WORKING = {"state": "running", "sending": 1, "admission_id": "a", "session_id": "x"}
+
+
+@pytest.mark.parametrize("over", [HELD, WORKING])
+@pytest.mark.parametrize("why", ["plugin off", "posted again"])
+def test_any_refusal_says_when_an_older_run_may_still_work(env, monkeypatch, over, why):
+    post()
+    legacy(**over)
+    post()  # the run is on the earlier count
+    if why == "plugin off":
+        monkeypatch.setattr(hub_mod, "enabled_plugins", lambda: [])
+    out = start(2 if why == "plugin off" else 1)
+    assert not out["ok"] and out["unsure"] is True and tasks() == []
+
+
+@pytest.mark.parametrize("over", [{"state": "queued"}, {**WORKING, "state": "failed", "settled_by": "gateway"}])
+def test_a_refusal_with_no_older_run_left_is_not_unsure(env, monkeypatch, over):
+    post()
+    legacy(**over)
+    post()
+    monkeypatch.setattr(hub_mod, "enabled_plugins", lambda: [])
+    out = start(2)
+    assert not out["ok"] and not out.get("unsure")
+
+
+def test_a_refusal_beside_a_card_that_may_be_worked_on_is_unsure(env, monkeypatch):
+    post()
+    card = start()["card"]["id"]
+    with monkeypatch.context() as m:
+        m.setattr(hub_mod, "enabled_plugins", lambda: [])
+        assert start(words="something new")["unsure"] is True  # its card is open
+
+    def broken(*_, **__):
+        raise sqlite3.OperationalError("locked")
+    with monkeypatch.context() as m:
+        m.setattr(kb, "get_task", broken)
+        assert start()["unsure"] is True  # nobody can say
+    set_status(card, "archived")
+    assert not start()["ok"] and not start().get("unsure")
 
 
 def test_an_older_result_stays_and_only_new_words_open_a_card(env):
