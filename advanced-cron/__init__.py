@@ -477,12 +477,17 @@ def dispatch_action(root: Path, profile: str, incident_id: str, action: str, *, 
         if origin == "fix" and not _can_auto_rerun_after_fix(profile, inc["job_id"]):
             return False, f"Automatic post-Fix rerun blocked for {profile}:{inc['job_id']} (not in read_only_jobs)."
 
+        # The job's newest failure across its open incidents, not the chosen incident's own time: a sibling
+        # incident with a different timestamp is not evidence that the queued run has finished.
+        job_last_seen = max([str(i["last_seen_at"]) for i in incidents
+                             if i["job_id"] == inc["job_id"] and i["state"] in core.OPEN]
+                            + [str(inc["last_seen_at"])])
         active = _active_job_dispatch(st, profile, inc["job_id"])
         if active is not None:
             if active.get("status") == "unknown":
                 return False, (f"Rerun outcome for {profile}:{inc['job_id']} is unknown; inspect the job and run "
                                f"resolve-unknown {profile}:{active.get('incident_id') or incident_id} first.")
-            if active.get("status") == "queued" and active.get("last_seen") == inc["last_seen_at"]:
+            if active.get("status") == "queued" and str(active.get("last_seen")) == job_last_seen:
                 msg = (f"Rerun already queued for job {inc['job_id']} (deduplicated; not dispatched again). "
                        f"To run again on the same failure, close it first with: "
                        f"/cron-review resolve-unknown {profile}:{incident_id}")
@@ -504,9 +509,9 @@ def dispatch_action(root: Path, profile: str, incident_id: str, action: str, *, 
                 for d in copies:
                     if isinstance(d, dict) and d.get("status") == "queued":
                         d.update(status="superseded", superseded_at=time.time(),
-                                 superseded_by_last_seen=inc["last_seen_at"])
+                                 superseded_by_last_seen=job_last_seen)
                 _append_history(job_rec, {"ts": time.time(), "event": "queued_superseded",
-                                          "incident_id": incident_id, "last_seen": inc["last_seen_at"]})
+                                          "incident_id": incident_id, "last_seen": job_last_seen})
                 core.save_state(root, st)
 
         dispatch = {
@@ -517,7 +522,7 @@ def dispatch_action(root: Path, profile: str, incident_id: str, action: str, *, 
             "profile": profile,
             "job_id": inc["job_id"],
             "incident_id": incident_id,
-            "last_seen": inc["last_seen_at"],
+            "last_seen": job_last_seen,
             "answer_sig": answer_sig,
             "started_at": now,
             "updated_at": now,

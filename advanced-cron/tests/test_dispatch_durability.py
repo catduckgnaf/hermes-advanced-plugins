@@ -683,3 +683,16 @@ def test_a_newer_failure_closes_the_queued_record_before_another_rerun(plugin, h
                 state["jobs"][f"shop:{BASE_JOB['id']}"]["dispatch"]["status"]]
     assert statuses == ["queued", "queued"]  # only the new run is queued; the earlier one was closed first
 
+
+def test_rerunning_a_sibling_incident_does_not_dispatch_the_job_again(plugin, hermes):
+    root, prof, inc_id = setup_incident(hermes)
+    upsert_inc(prof, "inc_older", BASE_JOB["id"], last_seen=iso_offset(-600))  # same job, different timestamp
+    plugin.scan(root)
+    assert "Rerun queued" in plugin.review(f"rerun shop:{inc_id}", source=LOCAL)
+    assert "already queued" in plugin.review("rerun shop:inc_older", source=LOCAL)
+    assert "already queued" in plugin.review(f"rerun shop:{inc_id}", source=LOCAL)
+    assert len(plugin.runner.named("cron", "run")) == 1
+    upsert_inc(prof, "inc_older", BASE_JOB["id"], last_seen=iso_offset(120))  # the job really failed again
+    assert "Rerun queued" in plugin.review("rerun shop:inc_older", source=LOCAL)
+    assert len(plugin.runner.named("cron", "run")) == 2
+
