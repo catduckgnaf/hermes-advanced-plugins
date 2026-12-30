@@ -51,12 +51,15 @@ const CSS = `
 .acl-inbox-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .acl-inbox-bar-fill{flex:1}
 .acl-inbox-bulk{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.acl-inbox-selection{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;border:1px solid var(--ui-stroke-secondary);border-radius:8px;background:var(--ui-bg-secondary);font-size:12px;color:var(--ui-text-secondary)}
+.acl-inbox-selection-note{flex-basis:100%}
 .acl-inbox-list{display:flex;flex-direction:column}
 .acl-item{position:relative;padding:12px 0 12px 22px;border-top:1px solid var(--ui-stroke-secondary);display:flex;flex-direction:column;gap:5px}
 .acl-item-select{position:absolute;left:0;top:14px;width:16px;height:16px;accent-color:var(--ui-accent)}
 .acl-item:first-child{border-top:none;padding-top:4px}
 .acl-item-dot{position:absolute;left:2px;top:19px;width:6px;height:6px;border-radius:50%;background:var(--ui-accent)}
 .acl-item:first-child .acl-item-dot{top:11px}
+.acl-item:first-child .acl-item-select{top:6px}
 .acl-item[data-read=true] .acl-item-title{font-weight:500;color:var(--ui-text-secondary)}
 .acl-item[data-state=acked],.acl-item[data-state=answered],.acl-item[data-state=resolved],.acl-item[data-cleared=true]{opacity:.7}
 .acl-item-main{cursor:pointer;display:flex;flex-direction:column;gap:5px;min-width:0}
@@ -509,10 +512,18 @@ function selectedNotices(items, selected, selectionOrder) {
   }).filter(Boolean)
 }
 
-// Notices from one profile open where a single one would (sourceProfile); a mix opens in the active profile.
+// Where several notices open unless you pick a profile. From one profile: where a single one would (sourceProfile). A mix:
+// the profile most of them belong to, else `default`. Without a `default` here, the best represented one the app can reach.
+// Never the active profile only because it is active. A notice that names no profile counts as `default`.
 function selectedProfileName(items, known, active) {
-  const same = items.length > 0 && items.every(item => (item.profile || '') === (items[0].profile || ''))
-  return same ? sourceProfile(items[0], known, active) : (active || 'default')
+  const counts = new Map()
+  for (const item of items) counts.set(item.profile || 'default', (counts.get(item.profile || 'default') || 0) + 1)
+  if (counts.size < 2) return sourceProfile(items[0] || {}, known, active)
+  const ranked = [...counts].sort((a, b) => b[1] - a[1])  // stable: a tie keeps the order of selection
+  const [[most, n], [, next]] = ranked
+  if (n > next && known.includes(most)) return most
+  if (known.includes('default')) return 'default'
+  return ranked.map(([name]) => name).find(name => known.includes(name)) || 'default'
 }
 
 function openManyWork(ctx, selected, profile) {
@@ -797,6 +808,9 @@ function InboxPage({ ctx }) {
   const [selected, setSelected] = useState({})
   const [selectionOrder, setSelectionOrder] = useState([])
   const [multiBusy, setMultiBusy] = useState(false)
+  // The profile picked for the selected notices. It lasts until nothing is selected, however the selection was emptied.
+  const [manyPicked, setManyPicked] = useState('')
+  if (manyPicked && selectionOrder.length === 0) setManyPicked('')
   const [showSettings, setShowSettings] = useState(false)
   const [section, setSection] = useState(() => ctx.storage.get('section', 'all'))
   const pick = id => {
@@ -842,7 +856,9 @@ function InboxPage({ ctx }) {
   const selectedItems = selectedNotices(items, selected, selectionOrder)
   const staleSelected = staleSelectedNotices(items, selected)
   const reach = useProfiles()
-  const manyIn = selectedProfileName(selectedItems, reach.profiles, data?.active_profile)
+  const manyIn = reach.profiles.includes(manyPicked) ? manyPicked
+    : selectedProfileName(selectedItems, reach.profiles, data?.active_profile)
+  const manyProfiles = reach.profiles.includes(manyIn) ? reach.profiles : [manyIn, ...reach.profiles]
   const toggleSelected = item => {
     if (selected[item.key]) {
       setSelected(current => { const next = { ...current }; delete next[item.key]; return next })
@@ -908,19 +924,7 @@ function InboxPage({ ctx }) {
     jsx('span', { className: 'acl-inbox-bar-fill' }),
     // Bulk actions work on the whole section; under Errors they would reach notices the filter hides.
     jsxs('div', { className: 'acl-inbox-bulk', children: [
-      (selectedItems.length > 0 || staleSelected.length > 0) && jsxs('div', { className: 'acl-inbox-bulk', role: 'group', 'aria-label': 'Selected notices', children: [
-          staleSelected.length > 0 && jsx('span', { role: 'status', children: `${staleSelected.length} selected notice${staleSelected.length === 1 ? ' is' : 's are'} changed, cleared, or no longer in this view. Unselect and choose a current notice.` }),
-          selectedItems.length > 0 && jsx('span', { role: 'status', children: `${selectedItems.length} selected${selectedItems.length > 10 ? ' · Open a chat supports up to 10 notices' : ''}` }),
-          jsx(Button, { size: 'sm', disabled: multiBusy || !reach.ready || selectedItems.length === 0 || selectedItems.length > 10, onClick: async () => {
-            setMultiBusy(true); const result = await openManyWork(ctx, selectedItems, manyIn); setMultiBusy(false)
-            if (result.ok) clearSelection(setSelected, setSelectionOrder)
-          }, children: `Open ${selectedItems.length} in one chat in ${manyIn}` }),
-          jsx(Button, { size: 'sm', variant: 'ghost', disabled: multiBusy || selectedItems.length === 0, onClick: () => void bulkSelected('read'), children: 'Mark read' }),
-          jsx(Button, { size: 'sm', variant: 'ghost', disabled: multiBusy || selectedItems.length === 0, onClick: () => void bulkSelected('snooze'), children: 'Snooze 1d' }),
-          jsx(Button, { size: 'sm', variant: 'ghost', disabled: multiBusy || selectedItems.length === 0, onClick: () => void bulkSelected('clear'), children: 'Clear' }),
-          jsx(Button, { size: 'sm', variant: 'ghost', disabled: multiBusy, onClick: () => clearSelection(setSelected, setSelectionOrder), children: 'Unselect' })
-        ] }),
-        view === 'waiting' && reviewInBar && jsx(Button, { size: 'sm', disabled: reviewing || !toReview, onClick: () => void review(),
+      view === 'waiting' && reviewInBar && jsx(Button, { size: 'sm', disabled: reviewing || !toReview, onClick: () => void review(),
         title: section === 'skill-review'
           ? 'Opens a chat that goes through the waiting skill review and asks you before each decision. Proposals asked one by one are answered below.'
           : `Opens a chat that goes through the ${toReview === 1 ? 'item' : `${toReview} items`} shown here and asks you before each change.`,
@@ -931,6 +935,25 @@ function InboxPage({ ctx }) {
         title: 'Clear the notices already read. Questions are never cleared in bulk.',
         onClick: () => bulk.mutate({ action: 'clear', section: scope }), children: 'Clear read' })
     ] })
+  ] })
+
+  // Its own row, so an action on the selected notices is never next to one on the whole section.
+  const selection = (selectedItems.length > 0 || staleSelected.length > 0) && jsxs('div', { className: 'acl-inbox-selection', role: 'group', 'aria-label': 'Selected notices', children: [
+    staleSelected.length > 0 && jsx('span', { className: 'acl-inbox-selection-note', role: 'status', children: `${staleSelected.length} selected notice${staleSelected.length === 1 ? ' is' : 's are'} changed, cleared, or no longer in this view. Unselect and choose a current notice.` }),
+    selectedItems.length > 0 && jsx('span', { role: 'status', children: `${selectedItems.length} selected${selectedItems.length > 10 ? ' · Open a chat supports up to 10 notices' : ''}` }),
+    jsx(Button, { size: 'sm', disabled: multiBusy || !reach.ready || selectedItems.length === 0 || selectedItems.length > 10, onClick: async () => {
+      setMultiBusy(true); const result = await openManyWork(ctx, selectedItems, manyIn); setMultiBusy(false)
+      if (result.ok) clearSelection(setSelected, setSelectionOrder)
+    }, children: `Open ${selectedItems.length} in one chat in ${manyIn}` }),
+    jsxs(Select, { value: manyIn, onValueChange: setManyPicked, disabled: multiBusy || !reach.ready, children: [
+      jsx(SelectTrigger, { size: 'sm', 'aria-label': 'Profile for the selected notices', children: jsx(SelectValue, {}) }),
+      jsx(SelectContent, { children: manyProfiles.map(p => jsx(SelectItem, { value: p, children: p }, p)) })
+    ] }),
+    jsx('span', { className: 'acl-actions-sep', 'aria-hidden': true }),
+    jsx(Button, { size: 'sm', variant: 'ghost', disabled: multiBusy || selectedItems.length === 0, onClick: () => void bulkSelected('read'), children: 'Mark read' }),
+    jsx(Button, { size: 'sm', variant: 'ghost', disabled: multiBusy || selectedItems.length === 0, onClick: () => void bulkSelected('snooze'), children: 'Snooze 1d' }),
+    jsx(Button, { size: 'sm', variant: 'ghost', disabled: multiBusy || selectedItems.length === 0, onClick: () => void bulkSelected('clear'), children: 'Clear' }),
+    jsx(Button, { size: 'sm', variant: 'ghost', disabled: multiBusy, onClick: () => clearSelection(setSelected, setSelectionOrder), children: 'Unselect' })
   ] })
 
   let body
@@ -968,7 +991,7 @@ function InboxPage({ ctx }) {
 
   return jsx('div', { className: 'acl-inbox', children: jsxs('div', { className: 'acl-inbox-inner',
     children: [head, showSettings && jsx('div', { className: 'acl-panel', children: jsx(SettingsPage, { ctx, inPage: true }) }),
-      bar, body, foot, reveal] }) })
+      bar, selection, body, foot, reveal] }) })
 }
 
 // Shown in the page (Settings button) and under Settings ▸ Plugins. Pop-ups live on this computer; storage is

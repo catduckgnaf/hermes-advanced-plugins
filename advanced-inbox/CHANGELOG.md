@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.11
+
+- **Open N in one chat** has a profile picker beside it, with the profiles the app can reach. The choice stays while you change the selection and is forgotten once nothing is selected.
+- **Behavior change:** notices from different profiles open in the profile most of them belong to, else in `default`, no longer in the active profile. `POST /work-many` without a `profile` follows the same rule.
+- The actions for selected notices have a row of their own, apart from **Review all**, **Mark all read** and **Clear read**, which act on the whole section.
+- The first notice's checkbox lines up with its title like the others.
+
 ## 0.4.10
 
 - `inbox_spool.py clear --observed KEY COUNT LAST_SEEN` clears only the notice version the caller previously read. A newer repeat stays active; a later post after clear brings the key back into Waiting.

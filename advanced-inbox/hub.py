@@ -17,6 +17,7 @@ import re
 import sqlite3
 import sys
 import threading
+from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -689,8 +690,8 @@ class Hub:
 
     def work_many(self, requests: list[dict], profile: Optional[str] = None) -> dict:
         """Prepare one draft from the exact stored notice versions the page selected. ``profile``: where the page opens
-        it, checked as for one notice (the page knows which profiles the app can reach). Without one: the notices' own,
-        else ``default``; notices from different profiles go to the active one."""
+        it, checked as for one notice (the page knows which profiles the app can reach). Without one: the one most of
+        the notices belong to, else ``default``; a notice without a usable profile counts as ``default``."""
         if not requests or len(requests) > 10:
             return {"ok": False, "message": "Choose between 1 and 10 notices."}
         if profile is not None and not core.PROFILE_RE.match(profile):
@@ -712,9 +713,9 @@ class Hub:
             return {"ok": False, "message": "Those notices changed or were cleared. Refresh and select them again.",
                     "skipped": skipped}
         if profile is None:
-            own = {r["profile"] or "" for r in rows}
-            name = own.pop()
-            profile = core.active_profile() if own else name if core.PROFILE_RE.match(name) else "default"
+            own = Counter(r["profile"] if core.PROFILE_RE.match(r["profile"] or "") else "default" for r in rows)
+            (most, n), *rest = own.most_common(2)
+            profile = "default" if rest and rest[0][1] == n else most
         # The page marks these read by identity; the rest of a row, with its fix action arguments, stays here.
         return {"ok": True, "profile": profile, "skipped": skipped, "prompt": work.build_many_prompt(rows),
                 "notices": [{k: r[k] for k in ("key", "count", "first_seen")} for r in rows]}
