@@ -493,13 +493,20 @@ class Store:
             "DELETE FROM notice WHERE (snooze_until IS NULL OR snooze_until<=?) AND "
             "(cleared_at<? OR (section='kanban' AND level='success' AND substr(key, 1, ?)=? AND last_seen<?))",
             (now, cutoff, len(WAIT_KEY_PREFIX), WAIT_KEY_PREFIX, cutoff)).rowcount
-        read_rows = self.db.execute(
-            "SELECT key, cleared_at, actions FROM notice WHERE cleared_at IS NULL AND read_at<? "
-            "AND (snooze_until IS NULL OR snooze_until<=?)", (cutoff, now)).fetchall()
-        drop = [r["key"] for r in read_rows if not has_unresolved_actions(dict(r))]
-        if drop:
-            marks = ",".join("?" * len(drop))
-            n += self.db.execute(f"DELETE FROM notice WHERE key IN ({marks})", drop).rowcount
+        # One write transaction for the select and the delete, so a notice reposted in between is not removed.
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            read_rows = self.db.execute(
+                "SELECT key, cleared_at, actions FROM notice WHERE cleared_at IS NULL AND read_at<? "
+                "AND (snooze_until IS NULL OR snooze_until<=?)", (cutoff, now)).fetchall()
+            drop = [r["key"] for r in read_rows if not has_unresolved_actions(dict(r))]
+            if drop:
+                marks = ",".join("?" * len(drop))
+                n += self.db.execute(f"DELETE FROM notice WHERE key IN ({marks})", drop).rowcount
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
         return n
 
     def touch(self) -> None:

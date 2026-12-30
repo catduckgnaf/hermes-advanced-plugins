@@ -59,8 +59,8 @@ def load_history(raw: Any) -> list[dict]:
 def _append_history(raw: Any, entry: dict) -> str:
     hist = load_history(raw)
     hist.append(entry)
-    if len(hist) > MAX_HISTORY:
-        hist = hist[-MAX_HISTORY:]
+    while len(hist) > MAX_HISTORY:  # text updates go before decisions
+        hist.pop(next((i for i, h in enumerate(hist) if h.get("event") == "updated"), 0))
     return json.dumps(hist, separators=(",", ":"))
 
 
@@ -448,13 +448,18 @@ class Store:
                 "ts": now, "event": action, "state": state,
                 "answer": answer if answer is not None else (row.get("answer") if row else None),
                 "answered_by": answered_by, "note": note})
+            # ``answered_by`` names who answered or acknowledged. A snooze leaves it alone; a resolution
+            # without an actor clears it, so an earlier snooze is never shown as the answer's author.
+            previous = row.get("answered_by") if row else None
+            who = {"answer": answered_by or previous, "ack": answered_by or previous,
+                   "snooze": previous, "resolve": answered_by}[action]
             self.db.execute(
                 "UPDATE q SET state=?, answer=COALESCE(?, answer), answered_at=CASE WHEN ? IN ('answered','resolved') "
-                "THEN ? ELSE answered_at END, answered_by=COALESCE(?, answered_by), snooze_until=?, "
+                "THEN ? ELSE answered_at END, answered_by=?, snooze_until=?, "
                 "note=COALESCE(?, note), nonce=NULL, dirty=1, history=?, "
                 "read_at=CASE WHEN ? IN ('answered','acked','resolved') THEN COALESCE(read_at, ?) ELSE read_at END, "
                 "kanban=CASE WHEN ?='answered' AND task IS NOT NULL THEN 'pending' ELSE kanban END WHERE key=?",
-                (state, answer, state, now, answered_by, until, note, hist, state, now, state, key))
+                (state, answer, state, now, who, until, note, hist, state, now, state, key))
         self._tx(tx)
 
     def revise(self, key: str, text: Any, note: Optional[str] = None, answered_by: Optional[str] = None) -> str:

@@ -165,3 +165,84 @@ def test_old_clarify_store_migrates_history_and_answered_by(tmp_path):
         assert st.get("old")["answered_by"] == "111"
     finally:
         st.close()
+
+
+def test_reopen_flag_reaches_the_store_through_both_command_lines(env):
+    import importlib.util
+    from pathlib import Path
+
+    key = "cron:shop:job:weekly"
+    assert _cli(["ask", "--key", key, "--option", "Rerun", "--option", "Fix", "First failure"]) == 0
+    st = acl.store()
+    try:
+        st.ingest_spool(env)
+        st.act(key, "answer", answer="Rerun", answered_by="111")
+        assert st.get(key)["state"] == "answered"
+        # Without the flag a repeat leaves the answered question answered, as in 1.2.5.
+        assert _cli(["ask", "--key", key, "--option", "Rerun", "--option", "Fix", "Second failure"]) == 0
+        st.ingest_spool(env)
+        assert st.get(key)["state"] == "answered"
+        # hermes clarify ask --reopen
+        assert _cli(["ask", "--key", key, "--reopen", "--option", "Rerun", "--option", "Fix", "Third failure"]) == 0
+        st.ingest_spool(env)
+        row = st.get(key)
+        assert row["state"] == "open" and row["answer"] is None and row["text"] == "Third failure"
+        st.act(key, "ack", answered_by="111")
+        # clarify_spool.py ask --reopen
+        spec = importlib.util.spec_from_file_location("acl_spool_reopen", Path(acl.__file__).with_name("clarify_spool.py"))
+        spool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(spool)
+        assert spool.main(["ask", "--key", key, "--reopen", "--option", "Rerun", "--option", "Fix", "Fourth failure"]) == 0
+        st.ingest_spool(env)
+        row = st.get(key)
+        assert row["state"] == "open" and row["text"] == "Fourth failure"
+        events = [h["event"] for h in core.load_history(row["history"])]
+        assert events.count("reopened") == 2 and "answer" in events and "ack" in events
+    finally:
+        st.close()
+
+
+def test_text_updates_never_push_decisions_out_of_the_history(env):
+    st = acl.store()
+    try:
+        key = "cron:shop:job:nightly"
+        st.apply_event(core.clean_event({"op": "ask", "key": key, "text": "Failure 0", "options": ["Rerun", "Fix"],
+                                         "profile": "coding", "source": "script"}))
+        st.act(key, "answer", answer="Rerun", answered_by="111")
+        st.apply_event(core.clean_event({"op": "ask", "key": key, "text": "Failure again", "options": ["Rerun", "Fix"],
+                                         "profile": "coding", "source": "script", "reopen": True}))
+        for n in range(core.MAX_HISTORY + 20):  # an open question whose text changes on every repeat
+            st.apply_event(core.clean_event({"op": "ask", "key": key, "text": f"Failure at tick {n}",
+                                             "options": ["Rerun", "Fix"], "profile": "coding", "source": "script"}))
+        hist = core.load_history(st.get(key)["history"])
+        assert len(hist) == core.MAX_HISTORY
+        events = [h["event"] for h in hist]
+        assert "answer" in events and "reopened" in events
+    finally:
+        st.close()
+
+
+def test_answered_by_names_the_answerer_not_an_earlier_snooze(env):
+    st = acl.store()
+    try:
+        key = "followup:who"
+        st.apply_event(core.clean_event({"op": "ask", "key": key, "text": "Proceed?", "options": ["Yes", "No"],
+                                         "profile": "coding", "source": "script"}))
+        st.act(key, "snooze", until=st.clock() + 60, answered_by="111")
+        assert st.get(key)["answered_by"] is None
+        st.act(key, "resolve")
+        assert st.get(key)["answered_by"] is None
+    finally:
+        st.close()
+
+
+def test_generated_key_for_a_profile_named_cron_and_the_tools_own_cron_question_still_work(env):
+    acl._S["profile"] = "cron"
+    out = json.loads(acl._tool({"question": "Which window?", "why": "test"}))
+    assert out["ok"], out
+    again = json.loads(acl._tool({"question": "Which window?", "why": "test"}))
+    assert again["ok"], again
+    # A key the model chooses under cron: is still refused.
+    spoof = json.loads(acl._tool({"question": "Spoof?", "why": "test", "key": "cron:shop:job:abc"}))
+    assert not spoof["ok"] and "reserved" in spoof["error"]
+

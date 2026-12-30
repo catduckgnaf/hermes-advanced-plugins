@@ -145,3 +145,20 @@ def test_repost_preserves_notice_history_only_on_change_and_caps_at_ten(env):
     item = make_hub().items()["items"][0]
     assert len(item["history"]) == 10
     assert item["needs_you"] is False
+
+
+def test_purge_selects_and_deletes_inside_one_write_transaction(env):
+    with core.Store() as st:
+        st.post({"key": "cron:old", "section": "cron", "level": "info", "title": "Old", "text": "old"})
+        st.mark_read(["cron:old"])
+        st.db.execute("UPDATE notice SET read_at=? WHERE key=?", (st.clock() - (core.KEEP_DAYS + 1) * core.DAY, "cron:old"))
+        seen = []
+        st.db.set_trace_callback(seen.append)
+        assert st.purge() == 1
+        st.db.set_trace_callback(None)
+    begin = next(i for i, q in enumerate(seen) if q.startswith("BEGIN IMMEDIATE"))
+    select = next(i for i, q in enumerate(seen) if q.startswith("SELECT key, cleared_at, actions"))
+    delete = next(i for i, q in enumerate(seen) if q.startswith("DELETE FROM notice WHERE key IN"))
+    commit = next(i for i, q in enumerate(seen) if q.startswith("COMMIT") and i > delete)
+    assert begin < select < delete < commit
+

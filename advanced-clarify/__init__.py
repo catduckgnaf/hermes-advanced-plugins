@@ -158,7 +158,7 @@ SCHEMA = {
 RESERVED_KEYS = ("skill-review:", "memory-review:")  # Advanced Skill Review acts on the answers to these
 
 
-def _check_key(key: str, source: str) -> None:
+def _check_key(key: str, source: str, given: bool = True) -> None:
     """Refuse a key, given or generated, when the question behind it is not the tool's own, whatever its state:
     rewriting or reopening it would leave another plugin's or script's buttons under the model's text. Looks at
     the store and at what is still spooled."""
@@ -180,8 +180,9 @@ def _check_key(key: str, source: str) -> None:
     if any(q and (q.get("source"), q.get("profile")) != (source, _S["profile"]) for q in found):
         raise ValueError(f"{key} belongs to a question from another source or profile; use another key")
     # Advanced Cron acts on answers under ``cron:``. Checked after ownership so an existing question from
-    # another source keeps its own refusal message; a fresh ``cron:`` key is refused here.
-    if key.startswith("cron:"):
+    # another source keeps its own refusal message. Only a key the model chose is refused: a generated key
+    # (a profile may be named ``cron``) and a repeat of the tool's own existing question are not.
+    if given and key.startswith("cron:") and not any(found):
         raise ValueError("keys starting with cron: are reserved; use another key")
 
 
@@ -198,9 +199,10 @@ def _tool(args: Any, **_: Any) -> str:
             pass
         digest = hashlib.sha256(question.encode()).hexdigest()[:8]
         key = (args.get("key") or "").strip()
+        given = bool(key)
         if not key:  # names the source, so the same words from a chat and a cron run are two questions
             key = f"kanban:{task}:{digest}" if task else f"{_S['profile']}:{source}:{digest}"
-        _check_key(key, source)
+        _check_key(key, source, given)
         profiles = args.get("profiles") or [_S["profile"]]
         profiles = ([profiles] if isinstance(profiles, str) else list(profiles))[:core.MAX_PROFILES]
         how = ask({"op": "ask", "key": key, "title": question[:120], "text": question, "why": args.get("why"),
