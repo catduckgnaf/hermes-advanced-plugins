@@ -43,6 +43,7 @@ SEND_PREFIXES = ("TELEGRAM_", "BWS_", "OP_")  # `hermes send`: the bot, or the s
 REVISE = "revise: "   # answer prefix for a Revise reply: `revise: <owner's text>`
 MAX_REVISE = 1000
 MAX_HISTORY = 50
+MAX_HISTORY_TEXT = 500   # a decision keeps this much of the question it answered
 DAY = 86400
 
 
@@ -446,6 +447,9 @@ class Store:
             row = self.get(key)
             hist = _append_history(row.get("history") if row else None, {
                 "ts": now, "event": action, "state": state,
+                # what was asked, kept with the decision: a later repeat overwrites the row's title and text
+                "title": row.get("title") if row else None,
+                "text": (row.get("text") or "")[:MAX_HISTORY_TEXT] if row else None,
                 "answer": answer if answer is not None else (row.get("answer") if row else None),
                 "answered_by": answered_by, "note": note})
             # ``answered_by`` names who answered or acknowledged. A snooze leaves it alone; a resolution

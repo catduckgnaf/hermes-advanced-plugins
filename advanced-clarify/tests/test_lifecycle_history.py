@@ -246,3 +246,17 @@ def test_generated_key_for_a_profile_named_cron_and_the_tools_own_cron_question_
     spoof = json.loads(acl._tool({"question": "Spoof?", "why": "test", "key": "cron:shop:job:abc"}))
     assert not spoof["ok"] and "reserved" in spoof["error"]
 
+
+def test_a_decision_keeps_the_question_it_answered(env):
+    st = acl.store()
+    try:
+        key = "cron:shop:job:hourly"
+        ask = {"op": "ask", "key": key, "options": ["Rerun", "Fix"], "profile": "coding", "source": "script"}
+        st.apply_event(core.clean_event(dict(ask, title="Hourly failed", text="Timeout at 02:00")))
+        st.act(key, "answer", answer="Rerun", answered_by="111")
+        st.apply_event(core.clean_event(dict(ask, title="Hourly failed again", text="Disk full at 03:00", reopen=True)))
+        decision = next(h for h in core.load_history(st.get(key)["history"]) if h["event"] == "answer")
+        assert decision["title"] == "Hourly failed" and decision["text"] == "Timeout at 02:00"
+    finally:
+        st.close()
+
