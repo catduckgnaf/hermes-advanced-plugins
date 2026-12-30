@@ -152,28 +152,45 @@ def _read_waits(path: Path) -> list[dict]:
         return []
 
 
+def _read_waits_locked(path: Path) -> list[dict]:
+    """Read ``waits.json`` under ``waits.lock`` so a corrupt-file rename never races with ``_update_waits``."""
+    if not path.exists():
+        return []
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_suffix(".lock").open("a+") as lockfile:
+        if fcntl:
+            fcntl.flock(lockfile.fileno(), fcntl.LOCK_EX)
+        try:
+            return _read_waits(path)
+        finally:
+            if fcntl:
+                fcntl.flock(lockfile.fileno(), fcntl.LOCK_UN)
+
+
 def _update_waits(update) -> None:
     path = _waits_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.with_suffix(".lock").open("a+") as lockfile:
         if fcntl:
             fcntl.flock(lockfile.fileno(), fcntl.LOCK_EX)
-        waits = _read_waits(path)
-        waits = update(waits)
-        fd, tmp_name = tempfile.mkstemp(prefix="waits.", suffix=".tmp", dir=path.parent)
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as tmp:
-                json.dump({"_doc": "Advanced Kanban wait records", "waits": waits}, tmp,
-                          ensure_ascii=False, indent=2)
-                tmp.write("\n")
-                tmp.flush()
-                os.fsync(tmp.fileno())
-            os.replace(tmp_name, path)
+            waits = _read_waits(path)
+            waits = update(waits)
+            fd, tmp_name = tempfile.mkstemp(prefix="waits.", suffix=".tmp", dir=path.parent)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as tmp:
+                    json.dump({"_doc": "Advanced Kanban wait records", "waits": waits}, tmp,
+                              ensure_ascii=False, indent=2)
+                    tmp.write("\n")
+                    tmp.flush()
+                    os.fsync(tmp.fileno())
+                os.replace(tmp_name, path)
+            finally:
+                if os.path.exists(tmp_name):
+                    os.unlink(tmp_name)
         finally:
-            if os.path.exists(tmp_name):
-                os.unlink(tmp_name)
-        if fcntl:
-            fcntl.flock(lockfile.fileno(), fcntl.LOCK_UN)
+            if fcntl:
+                fcntl.flock(lockfile.fileno(), fcntl.LOCK_UN)
 
 
 def _parse_when(value: str) -> int:
@@ -1046,7 +1063,7 @@ def _process_waits(board: Optional[str]) -> None:
     try:
         current_db = _database_file(conn)
         current_board = board or os.environ.get("HERMES_KANBAN_BOARD") or "default"
-        waits = _read_waits(_waits_path())
+        waits = _read_waits_locked(_waits_path())
         for record in waits:
             record_db = record.get("board_db")
             record_board = record.get("board")
@@ -1139,37 +1156,46 @@ def _notify_triage(conn, board: Optional[str]) -> None:
     scope = f"{_database_file(conn) or board or 'default'}|"
     path = _triage_seen_path()
     with _triage_lock:
-        try:
-            seen = json.loads(path.read_text(encoding="utf-8"))
-            seen = seen if isinstance(seen, dict) else {}
-        except (OSError, ValueError):
-            seen = {}
-        current = {scope + row["id"]: int(row["event_id"]) for row in rows}
-        # Forget this board's cards that left triage; other boards' entries are theirs to prune.
-        kept = {k: v for k, v in seen.items() if not k.startswith(scope) or k in current}
-        for row in rows:
-            key = scope + row["id"]
-            if kept.get(key) == current[key]:
-                continue
-            who = row["assignee"] or "The worker"
-            reason = _no_pr_urls(str(_payload(row["payload"]).get("reason") or "").strip())[:1200]
-            if _inbox_notice(SimpleNamespace(id=row["id"], title=row["title"]), board, "Card needs you",
-                             f"{who} blocked on the same thing twice, so this card is in triage. Nothing runs it "
-                             "until someone answers on the card or moves it out of triage."
-                             + (f"\n\n{reason}" if reason else ""),
-                             "warning", key=f"kanban:triage:{row['id']}"):
-                kept[key] = current[key]  # a notice the helper could not store is tried again on the next pass
-        if kept != seen:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(prefix="triage.", suffix=".tmp", dir=path.parent)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.with_suffix(".lock").open("a+") as lockfile:
+            if fcntl:
+                fcntl.flock(lockfile.fileno(), fcntl.LOCK_EX)
             try:
-                with os.fdopen(fd, "w", encoding="utf-8") as tmp:
-                    json.dump(kept, tmp, indent=2, sort_keys=True)
-                    tmp.write("\n")
-                os.replace(tmp_name, path)
+                try:
+                    seen = json.loads(path.read_text(encoding="utf-8"))
+                    seen = seen if isinstance(seen, dict) else {}
+                except (OSError, ValueError):
+                    seen = {}
+                current = {scope + row["id"]: int(row["event_id"]) for row in rows}
+                # Forget this board's cards that left triage; other boards' entries are theirs to prune.
+                kept = {k: v for k, v in seen.items() if not k.startswith(scope) or k in current}
+                for row in rows:
+                    key = scope + row["id"]
+                    if kept.get(key) == current[key]:
+                        continue
+                    who = row["assignee"] or "The worker"
+                    reason = _no_pr_urls(str(_payload(row["payload"]).get("reason") or "").strip())[:1200]
+                    if _inbox_notice(SimpleNamespace(id=row["id"], title=row["title"]), board, "Card needs you",
+                                     f"{who} blocked on the same thing twice, so this card is in triage. Nothing runs it "
+                                     "until someone answers on the card or moves it out of triage."
+                                     + (f"\n\n{reason}" if reason else ""),
+                                     "warning", key=f"kanban:triage:{row['id']}"):
+                        kept[key] = current[key]  # a notice the helper could not store is tried again on the next pass
+                if kept != seen:
+                    fd, tmp_name = tempfile.mkstemp(prefix="triage.", suffix=".tmp", dir=path.parent)
+                    try:
+                        with os.fdopen(fd, "w", encoding="utf-8") as tmp:
+                            json.dump(kept, tmp, indent=2, sort_keys=True)
+                            tmp.write("\n")
+                            tmp.flush()
+                            os.fsync(tmp.fileno())
+                        os.replace(tmp_name, path)
+                    finally:
+                        if os.path.exists(tmp_name):
+                            os.unlink(tmp_name)
             finally:
-                if os.path.exists(tmp_name):
-                    os.unlink(tmp_name)
+                if fcntl:
+                    fcntl.flock(lockfile.fileno(), fcntl.LOCK_UN)
 
 
 def _clear_settled_inbox_notices(conn, board: Optional[str]) -> None:
@@ -1195,7 +1221,7 @@ def _clear_settled_inbox_notices(conn, board: Optional[str]) -> None:
         if owns_transaction:
             conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute("SELECT id, status FROM tasks").fetchall()
-        inbox = sqlite3.connect(str(db_path))
+        inbox = sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=5)
         inbox.row_factory = sqlite3.Row
         try:
             notices = inbox.execute("SELECT key, board, count, last_seen FROM notice WHERE cleared_at IS NULL AND section='kanban'").fetchall()

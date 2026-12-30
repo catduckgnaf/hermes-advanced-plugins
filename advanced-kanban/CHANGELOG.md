@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.11
+
+- Reading the wait records in the board pass now takes the same lock as writing them, so a damaged file is not renamed while another process is saving it, and the lock is released when a save fails.
+- Triage notices are recorded under a file lock and saved with fsync, so two processes no longer post the same notice or lose each other's record.
+- Clearing settled card notices opens the Advanced Inbox store read-only.
+- Not changed: with more than one gateway on one board, a wait can still be released by each of them.
+
 ## 1.2.10
 
 - The existing board pass clears Advanced Kanban's triage notice when its card leaves triage, and its wait, loop and escalation notices when the card is done or archived. It skips missing cards, other boards, verify notices, other sources and open cards. With no compatible Advanced Inbox or no matching notices it starts no helper process.
