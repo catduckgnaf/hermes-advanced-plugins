@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.13
+
+- **A notice with a fix action counts under Needs you** until it is cleared or snoozed, is listed first, and stays in the unread view after it is read. A notice with only an Open chat action is unchanged.
+- **Such a notice is not removed by Clear read or by age** while its action is unresolved. It goes when it is cleared.
+- A notice keeps its last 10 earlier versions (level, title, start of the text) when a repeat changes it.
+
 ## 0.4.12
 
 - The link between a notice and its Kanban card is kept for as long as the card is open, also after 30 days, so a later repeat of the notice uses that card instead of getting a second one. A link older than 30 days is dropped once its card is closed.

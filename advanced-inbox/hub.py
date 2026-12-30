@@ -368,14 +368,16 @@ class Hub:
                                           if core.is_json(row["text"]) else row["text"]) or row["key"],
                 "text": row["text"] if row["text"] != row["title"] else "", "profile": row["profile"] or "",
                 "source": row["source"] or "", "task": row["task"] or "", "board": row["board"] or "",
-                "first_seen": row["first_seen"], "last_seen": row["last_seen"], "needs_you": False,
+                "first_seen": row["first_seen"], "last_seen": row["last_seen"],
+                "needs_you": core.is_actionable(row),
                 "read": row["read_at"] is not None, "cleared": row["cleared_at"] is not None,
                 "snooze_until": row.get("snooze_until") if row.get("snooze_until") and row["snooze_until"] > core.time.time() else None,
                 # The page gets an action's id, label and kind only; its arguments stay in the store.
                 "actions": [{"id": a.get("id"), "label": a.get("label"),
                              **({"kind": "chat"} if a.get("kind") == "chat" else {})} for a in core.load_actions(row.get("actions"))
                             if isinstance(a, dict)],
-                "note": row.get("note") or ""}
+                "note": row.get("note") or "",
+                "history": core.load_history(row.get("history"))}
 
     def _questions(self, everything: bool) -> dict:
         if self.clarify is None:
@@ -388,9 +390,9 @@ class Hub:
 
     @staticmethod
     def matches(item: dict, unread: bool = False, level: Optional[str] = None) -> bool:
-        """The page filter. ``unread``: unread items and open questions. ``level``: notices at that level only
-        (questions have no level). Both together must both hold."""
-        if unread and item.get("read") and item.get("state") != "open":
+        """The page filter. ``unread``: unread items, open questions and unresolved actionable notices.
+        ``level``: notices at that level only (questions have no level). Both together must both hold."""
+        if unread and item.get("read") and item.get("state") != "open" and not item.get("needs_you"):
             return False
         if level and (item.get("type") != "notice" or item.get("level") != level):
             return False
@@ -423,7 +425,9 @@ class Hub:
         waiting_q = questions if not everything else (self._questions(False).get("items") or [])
 
         def order(i: dict) -> tuple:
-            return (0 if i.get("state") == "open" else 1 if i.get("state") == "snoozed" else 2, -(i.get("last_seen") or 0))
+            return (0 if (i.get("state") == "open" or i.get("needs_you"))
+                    else 1 if i.get("state") == "snoozed"
+                    else 2, -(i.get("last_seen") or 0))
 
         items = sorted(questions + notices, key=order)
         sections = {s: {"label": label, "waiting": 0, "unread": 0, "needs_you": 0} for s, label in core.SECTIONS.items()}
@@ -955,7 +959,7 @@ class Hub:
             if action == "read":
                 n += st.mark_read([r["key"] for r in rows])
             else:
-                n += st.clear([r["key"] for r in rows if r["read_at"]])
+                n += st.clear([r["key"] for r in rows if r["read_at"] and not core.has_unresolved_actions(r)])
         if action == "read" and self.clarify is not None:
             questions = [i for i in self._questions(False).get("items") or []
                          if section is None or i["section"] == section]
