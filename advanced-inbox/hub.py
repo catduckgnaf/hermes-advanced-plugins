@@ -744,19 +744,22 @@ class Hub:
         already has, the one the notice is about, or the one of an earlier count; the owner's words are added to it as a
         comment. Otherwise a new card is made for ``profile``, once however often it is asked. After a card that is done,
         archived or gone, also this post's own, only new instructions make a follow-up. When it is refused, no card and
-        no notice changes. ``unsure``: something failed on the way, so a card may exist; the notice stays unread and
-        asking again finds it."""
+        no notice changes. ``unsure``, on a refusal: the work may be under way already, so the page offers no chat for it.
+        Something failed on the way and a card may exist (the notice stays unread and asking again finds it), the
+        notice's card is open or cannot be read, or an older background run may still be working."""
         if not core.PROFILE_RE.match(str(profile or "")):
             return {"ok": False, "message": "Choose a profile."}
         with core.Store(self.store_path) as st:
             row, why = self._workable(st, key, count)
+            stored = row or st.get(str(key or ""))
         if row is None:
-            return {"ok": False, "message": why}
+            return self._refusal({"ok": False, "message": why}, stored)
         said = str(instructions or "").strip()[:work.MAX_INSTRUCTIONS]
         self._current_runs()
         try:
             with self.runs.turn():
                 out = self._hand(row, profile, said)
+                self._drop_old_links(row)
         except Exception as exc:
             log.warning("work on %s could not be handed to Kanban: %s", row["key"], exc)
             return {"ok": False, "unsure": True, "message":
@@ -771,7 +774,27 @@ class Hub:
                 except (sqlite3.Error, OSError) as exc:  # the card stands; only the unread mark is wrong
                     log.warning("could not mark %s read: %s", row["key"], exc)
             self.broadcast()
+        return out if out["ok"] else self._refusal(out, row)
+
+    def _refusal(self, out: dict, row: Optional[dict]) -> dict:
+        """A refused start, marked ``unsure`` when the notice's card or an older run may be working on it already."""
+        card = out.get("card") or {}
+        busy = card.get("open") or card.get("status") == cards.UNKNOWN
+        if busy or (row and self.runs.may_still_work(row["key"], row["first_seen"])):
+            return {**out, "unsure": True}
         return out
+
+    def _drop_old_links(self, row: dict) -> None:
+        """Forget old links whose card is closed. One that is open, or that cannot be read now, keeps its link: without it
+        a repeat of its notice would get a second card. Never fails the start it follows."""
+        try:
+            old = self.runs.old_links(row["key"], row["first_seen"])
+            now = cards.read({(k["board"], k["task"]) for k in old if k["task"]})
+            closed = [k["key"] for k in old if not k["task"] or now[k["board"], k["task"]]["status"] in cards.CLOSED]
+            if closed:
+                self.runs.forget(closed)
+        except (sqlite3.Error, OSError) as exc:
+            log.warning("old card links could not be dropped: %s", exc)
 
     def _hand(self, row: dict, profile: str, said: str) -> dict:
         """``run_start`` under the Inbox's lock. ``handed``: this post was given to a card just now."""

@@ -68,7 +68,8 @@ def _view(kb: Any, conn: Any, board: str, task_id: str) -> dict:
     task = kb.get_task(conn, task_id)
     out = {"id": task_id, "board": board, "status": task.status if task else "missing",
            "profile": (task.assignee or "") if task else "", "result": ""}
-    if task and task.status == "done":
+    # Archived counts only when the card was done first: Hermes writes a summary of its own for a run that archiving ended.
+    if task and (task.status == "done" or (task.status == "archived" and task.completed_at)):
         said = work.CONTROL_RE.sub("", str(kb.latest_summary(conn, task_id) or task.result or "")).strip()
         out["result"] = runs.SECRET_RE.sub("[removed]", said)[:MAX_RESULT]
     return {**out, "open": out["status"] not in CLOSED}
