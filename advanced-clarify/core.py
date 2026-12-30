@@ -379,8 +379,9 @@ class Store:
                     "ts": now, "event": "cleared", "prev_state": row["state"],
                     "answer": row.get("answer"), "answered_at": row.get("answered_at"),
                     "answered_by": row.get("answered_by"), "note": row.get("note")})
-                self.db.execute("UPDATE q SET state='resolved', answered_at=?, note='cleared by its source', "
-                                "nonce=NULL, dirty=1, read_at=COALESCE(read_at, ?), history=? WHERE key=?",
+                self.db.execute("UPDATE q SET state='resolved', answered_at=?, answered_by=NULL, "
+                                "note='cleared by its source', nonce=NULL, dirty=1, "
+                                "read_at=COALESCE(read_at, ?), history=? WHERE key=?",
                                 (now, now, hist, key))
                 return "cleared"
             fields = {k: ev[k] for k in ("title", "text", "why", "need", "recommended", "profile", "profiles", "source",
@@ -415,7 +416,7 @@ class Store:
                 or (ev.get("title") and ev.get("title") != row.get("title"))
             ):
                 hist = _append_history(hist, {"ts": now, "event": "updated", "title": row.get("title"),
-                                              "text": row.get("text")})
+                                              "text": (row.get("text") or "")[:MAX_HISTORY_TEXT]})
             # Buttons carry an option's position, so buttons made for other options must go stale.
             changed = ev["options"] is not None and json.loads(fields["options"]) != json.loads(row["options"] or "[]")
             nonce = secrets.token_hex(5) if changed and row["state"] == "open" else row["nonce"]
