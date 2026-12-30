@@ -665,3 +665,21 @@ def test_fix_answer_is_not_spent_when_the_process_stops_before_the_card(plugin, 
     plugin.run = orig_run
     plugin.scan(root)
     assert len(plugin.runner.named("kanban", "create")) == 1
+
+
+def test_a_newer_failure_closes_the_queued_record_before_another_rerun(plugin, hermes):
+    root, prof, inc_id = setup_incident(hermes)
+    plugin.scan(root)
+    assert "Rerun queued" in plugin.review(f"rerun shop:{inc_id}", source=LOCAL)
+    assert "already queued" in plugin.review(f"rerun shop:{inc_id}", source=LOCAL)
+    assert len(plugin.runner.named("cron", "run")) == 1
+    upsert_inc(prof, inc_id, last_seen=iso_offset(60))  # the job ran and failed again
+    assert "Rerun queued" in plugin.review(f"rerun shop:{inc_id}", source=LOCAL)
+    assert len(plugin.runner.named("cron", "run")) == 2
+    state = json.loads((plugin.core.data_dir(root) / "state.json").read_text(encoding="utf-8"))
+    events = [h["event"] for h in state["jobs"][f"shop:{BASE_JOB['id']}"].get("history", [])]
+    assert "queued_superseded" in events
+    statuses = [state["incidents"][f"shop:{inc_id}"]["dispatch"]["status"],
+                state["jobs"][f"shop:{BASE_JOB['id']}"]["dispatch"]["status"]]
+    assert statuses == ["queued", "queued"]  # only the new run is queued; the earlier one was closed first
+

@@ -495,6 +495,20 @@ def dispatch_action(root: Path, profile: str, incident_id: str, action: str, *, 
                         core.save_state(root, st)
                 return False, msg
 
+            if active.get("status") == "queued":
+                # The incident failed again after the queued run, so that run is over. Close every queued copy
+                # for this job as superseded and save, before a new dispatch record is written.
+                copies = [(st.get("jobs") or {}).get(_job_key(profile, inc["job_id"]), {}).get("dispatch")]
+                copies += [e.get("dispatch") for e in (st.get("incidents") or {}).values()
+                           if e.get("profile") == profile and e.get("job_id") == inc["job_id"]]
+                for d in copies:
+                    if isinstance(d, dict) and d.get("status") == "queued":
+                        d.update(status="superseded", superseded_at=time.time(),
+                                 superseded_by_last_seen=inc["last_seen_at"])
+                _append_history(job_rec, {"ts": time.time(), "event": "queued_superseded",
+                                          "incident_id": incident_id, "last_seen": inc["last_seen_at"]})
+                core.save_state(root, st)
+
         dispatch = {
             "id": f"{int(now)}-{os.getpid()}-{secrets.token_hex(4)}",
             "action": "rerun",
