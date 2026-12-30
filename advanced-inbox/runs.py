@@ -138,6 +138,18 @@ class Runs:
         with closing(self._open()) as db:
             return db.execute("SELECT 1 FROM run WHERE submission_id=? AND sending=1", (run["submission_id"],)).fetchone() is not None
 
+    def may_still_work(self, notice: str, since: float) -> bool:
+        """Whether an older run may still be working on this notice, at any count. True when the file cannot be read."""
+        if not self.path.exists():
+            return False
+        try:
+            with closing(self._open()) as db:
+                rows = db.execute("SELECT * FROM run WHERE notice=? AND since=? ORDER BY attempt", (notice, since)).fetchall()
+            last = {r["count"]: dict(r) for r in rows}.values()  # the last attempt speaks for its count
+            return any((r["state"] in ACTIVE and not never_left(r)) or self.may_be_held(r) for r in last)
+        except (sqlite3.Error, OSError):
+            return True
+
     # ------------------------------------------------------------------ cards
 
     @contextmanager
@@ -173,12 +185,11 @@ class Runs:
 
     def save_link(self, notice: str, count: int, since: float, attempt: int, board: str, profile: str, asked: str,
                   task: str = "", now: Optional[float] = None) -> dict:
-        """Write one link and drop those older than ``KEEP``. Raises when it cannot be written."""
+        """Write one link. Raises when it cannot be written."""
         now = time.time() if now is None else now
         key = card_key(notice, count, since, attempt)
 
         def go(db: sqlite3.Connection) -> dict:
-            db.execute("DELETE FROM card WHERE created_at<? AND NOT (notice=? AND since=?)", (now - KEEP, notice, since))
             db.execute("INSERT INTO card(notice, count, since, attempt, key, board, task, profile, asked, created_at) "
                        "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(notice, count, since, attempt) DO UPDATE SET "
                        "board=excluded.board, task=excluded.task, profile=excluded.profile, asked=excluded.asked",
@@ -189,6 +200,17 @@ class Runs:
     def drop_link(self, key: str) -> None:
         """Forget a link whose card was never made."""
         self._write(lambda db: db.execute("DELETE FROM card WHERE key=? AND task=''", (key,)).rowcount)
+
+    def old_links(self, notice: str, since: float, now: Optional[float] = None) -> list[dict]:
+        """The links older than ``KEEP`` of every post but this one. The caller drops those whose card is closed."""
+        now = time.time() if now is None else now
+        with closing(self._open()) as db:
+            return [dict(r) for r in db.execute("SELECT * FROM card WHERE created_at<? AND NOT (notice=? AND since=?)",
+                                                (now - KEEP, notice, since))]
+
+    def forget(self, keys: list[str]) -> None:
+        """Drop these links, by card key."""
+        self._write(lambda db: db.executemany("DELETE FROM card WHERE key=?", [(k,) for k in keys]).rowcount)
 
     # ------------------------------------------------------------------ reporting
 

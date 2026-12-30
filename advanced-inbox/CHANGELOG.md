@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.12
+
+- The link between a notice and its Kanban card is kept for as long as the card is open, also after 30 days, so a later repeat of the notice uses that card instead of getting a second one. A link older than 30 days is dropped once its card is closed.
+- A finished card's result stays on the notice after the card is archived, with credentials removed as before.
+- When **Run in background** is refused, the form no longer suggests a new chat while an older background run may still be working on the notice, or while its card is open or cannot be read. A chat could do the same work twice.
+
 ## 0.4.11
 
 - **Open N in one chat** has a profile picker beside it, with the profiles the app can reach. The choice stays while you change the selection and is forgotten once nothing is selected.
