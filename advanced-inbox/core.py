@@ -43,18 +43,21 @@ COMMAND_RE = re.compile(r"^/[A-Za-z0-9][A-Za-z0-9_-]{0,63}(?: [^\x00-\x1f\x7f]{1
 PROFILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 MAX_TEXT = 2000
 MAX_JSON = 16000   # a JSON object or list cut short could not be shown formatted, so it may be longer
+MAX_HISTORY = 10
 ARG_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,31}$")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS notice(
   key TEXT PRIMARY KEY, section TEXT NOT NULL, level TEXT NOT NULL, title TEXT, text TEXT, profile TEXT,
   source TEXT, task TEXT, board TEXT, count INTEGER NOT NULL DEFAULT 1, first_seen REAL, last_seen REAL,
-  read_at REAL, cleared_at REAL, actions TEXT, note TEXT, fix_claim REAL, snooze_until REAL, snooze_level TEXT);
+  read_at REAL, cleared_at REAL, actions TEXT, note TEXT, fix_claim REAL, snooze_until REAL, snooze_level TEXT,
+  history TEXT);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 """
 # Columns added after 0.1.5; an older inbox.db gets them on open. ``fix_claim``: when the last fix on this notice started,
 # negative once it ended, NULL when none ran.
-LATER_COLUMNS = {"actions": "TEXT", "note": "TEXT", "fix_claim": "REAL", "snooze_until": "REAL", "snooze_level": "TEXT"}
+LATER_COLUMNS = {"actions": "TEXT", "note": "TEXT", "fix_claim": "REAL", "snooze_until": "REAL",
+                 "snooze_level": "TEXT", "history": "TEXT"}
 
 
 def clean_actions(raw: Any, section: str) -> Optional[str]:
@@ -105,6 +108,38 @@ def load_actions(text: Optional[str]) -> list:
     except ValueError:
         return []
     return value if isinstance(value, list) else []
+
+
+def load_history(text: Optional[str]) -> list[dict]:
+    try:
+        value = json.loads(text) if text else []
+    except (TypeError, ValueError):
+        return []
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _append_history(raw: Optional[str], entry: dict) -> str:
+    hist = load_history(raw)
+    hist.append(entry)
+    if len(hist) > MAX_HISTORY:
+        hist = hist[-MAX_HISTORY:]
+    return json.dumps(hist, separators=(",", ":"))
+
+
+def has_unresolved_actions(row: dict) -> bool:
+    """True when an uncleared notice still carries at least one non-chat (fix) action."""
+    if row.get("cleared_at") is not None:
+        return False
+    return any(isinstance(a, dict) and a.get("kind") != "chat"
+               for a in load_actions(row.get("actions")))
+
+
+def is_actionable(row: dict, now: Optional[float] = None) -> bool:
+    """True when a waiting notice still needs the owner (unresolved actions and not currently snoozed)."""
+    if not has_unresolved_actions(row):
+        return False
+    snooze = row.get("snooze_until")
+    return not (snooze and snooze > (time.time() if now is None else now))
 
 
 def root_home() -> Path:
@@ -301,15 +336,24 @@ class Store:
                                      "actions")}
         self.db.execute("BEGIN IMMEDIATE")
         try:
-            if self.db.execute("SELECT 1 FROM notice WHERE key=?", (ev["key"],)).fetchone():
+            prev = self.db.execute(
+                "SELECT count, last_seen, level, title, text, note, snooze_until, snooze_level, history "
+                "FROM notice WHERE key=?", (ev["key"],)).fetchone()
+            if prev:
+                if prev["title"] != ev["title"] or prev["text"] != ev["text"] or prev["level"] != ev["level"]:
+                    hist = _append_history(prev["history"], {
+                        "count": prev["count"], "last_seen": prev["last_seen"], "level": prev["level"],
+                        "title": prev["title"], "text": (prev["text"] or "")[:300], "note": prev["note"]})
+                else:
+                    hist = prev["history"]
                 sets = ", ".join(f"{k}=?" for k in fields)
                 self.db.execute(f"UPDATE notice SET {sets}, count=count+1, last_seen=?, read_at=NULL, "
-                                "cleared_at=NULL, note=NULL WHERE key=?", (*fields.values(), ev["ts"], ev["key"]))
+                                "cleared_at=NULL, note=NULL, history=? WHERE key=?",
+                                (*fields.values(), ev["ts"], hist, ev["key"]))
                 # A worse repeat wakes a snoozed notice; compare against the level when snoozed, before updating it.
-                old = self.db.execute("SELECT snooze_until, snooze_level FROM notice WHERE key=?", (ev["key"],)).fetchone()
-                if old and old["snooze_until"] and old["snooze_until"] > self.clock():
+                if prev["snooze_until"] and prev["snooze_until"] > self.clock():
                     rank = {"info": 0, "success": 0, "warning": 1, "error": 2}
-                    if rank.get(ev["level"], 0) > rank.get(old["snooze_level"], 0):
+                    if rank.get(ev["level"], 0) > rank.get(prev["snooze_level"], 0):
                         self.db.execute("UPDATE notice SET snooze_until=NULL, snooze_level=NULL WHERE key=?", (ev["key"],))
                 how = "repeat"
             else:
@@ -439,14 +483,24 @@ class Store:
         self.db.execute("UPDATE notice SET fix_claim=-ABS(fix_claim) WHERE key=? AND fix_claim=?", (key, claim))
 
     def purge(self) -> int:
-        """Drop notices cleared, or read, more than ``KEEP_DAYS`` ago. A successful Wait released notice is hidden
-        by default and so may never be read or cleared: it also goes once it was last posted ``KEEP_DAYS`` ago."""
-        cutoff = self.clock() - KEEP_DAYS * DAY
-        return self.db.execute(
+        """Drop notices cleared, or read notices without unresolved fix actions, more than ``KEEP_DAYS`` ago.
+        Unresolved actionable notices (carrying at least one non-chat action) never age out just for being
+        read. A successful Wait released notice is hidden by default and so may never be read or cleared: it
+        also goes once it was last posted ``KEEP_DAYS`` ago."""
+        now = self.clock()
+        cutoff = now - KEEP_DAYS * DAY
+        n = self.db.execute(
             "DELETE FROM notice WHERE (snooze_until IS NULL OR snooze_until<=?) AND "
-            "(cleared_at<? OR (cleared_at IS NULL AND read_at<?) OR (section='kanban' AND "
-            "level='success' AND substr(key, 1, ?)=? AND last_seen<?))",
-            (self.clock(), cutoff, cutoff, len(WAIT_KEY_PREFIX), WAIT_KEY_PREFIX, cutoff)).rowcount
+            "(cleared_at<? OR (section='kanban' AND level='success' AND substr(key, 1, ?)=? AND last_seen<?))",
+            (now, cutoff, len(WAIT_KEY_PREFIX), WAIT_KEY_PREFIX, cutoff)).rowcount
+        read_rows = self.db.execute(
+            "SELECT key, cleared_at, actions FROM notice WHERE cleared_at IS NULL AND read_at<? "
+            "AND (snooze_until IS NULL OR snooze_until<=?)", (cutoff, now)).fetchall()
+        drop = [r["key"] for r in read_rows if not has_unresolved_actions(dict(r))]
+        if drop:
+            marks = ",".join("?" * len(drop))
+            n += self.db.execute(f"DELETE FROM notice WHERE key IN ({marks})", drop).rowcount
+        return n
 
     def touch(self) -> None:
         """A Desktop window opened the Inbox: route ``auto`` sends notices here for a while."""

@@ -105,6 +105,7 @@ def parser() -> argparse.ArgumentParser:
     a.add_argument("--recommended")
     a.add_argument("--for-profile", "--profile", dest="profiles", action="append", help="Profile this question applies to (repeatable)")
     a.add_argument("--inbox-only", action="store_true", help="Answer in the Advanced Inbox only, never Telegram")
+    a.add_argument("--reopen", action="store_true", help="Reopen an answered/acked question on the same key, preserving history")
     a.add_argument("text", nargs="?", default="")
     sub.add_parser("clear", help="The problem went away: mark it resolved").add_argument("--key", required=True)
     sub.add_parser("answer", help="Print the last answer (exit 0 answered, 1 not yet, 2 unknown key)") \
@@ -126,6 +127,8 @@ def main(argv: Optional[list] = None) -> int:
                   recommended=args.recommended, profile=os.environ.get("HERMES_PROFILE") or "default",
                   profiles=args.profiles,
                   source="script", channel="inbox" if args.inbox_only else None)
+        if getattr(args, "reopen", False):
+            ev["reopen"] = True
     try:
         how = spool(ev)
     except ValueError as exc:

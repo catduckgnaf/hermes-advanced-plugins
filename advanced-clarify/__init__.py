@@ -179,6 +179,10 @@ def _check_key(key: str, source: str) -> None:
             # A read-only data directory: nothing can be rewritten here, and ``ask`` falls back to Telegram.
     if any(q and (q.get("source"), q.get("profile")) != (source, _S["profile"]) for q in found):
         raise ValueError(f"{key} belongs to a question from another source or profile; use another key")
+    # Advanced Cron acts on answers under ``cron:``. Checked after ownership so an existing question from
+    # another source keeps its own refusal message; a fresh ``cron:`` key is refused here.
+    if key.startswith("cron:"):
+        raise ValueError("keys starting with cron: are reserved; use another key")
 
 
 def _tool(args: Any, **_: Any) -> str:
@@ -219,7 +223,7 @@ def _tool(args: Any, **_: Any) -> str:
 REVISE_ASK = "Reply with what should change."
 
 
-def apply(st: core.Store, row: dict, action: str) -> str:
+def apply(st: core.Store, row: dict, action: str, *, answered_by: Optional[str] = None) -> str:
     """Apply 's', 'a', 'r' or 'o<N>' to a row. Returns a short confirmation. 'r' changes nothing yet:
     the caller sends the Revise prompt and the reply goes through ``revise``."""
     if row["state"] not in ("open", "snoozed"):
@@ -228,10 +232,10 @@ def apply(st: core.Store, row: dict, action: str) -> str:
     if action == "r":
         return REVISE_ASK
     if action == "s":
-        st.act(row["key"], "snooze", until=st.clock() + core.DAY)
+        st.act(row["key"], "snooze", until=st.clock() + core.DAY, answered_by=answered_by)
         return "Snoozed for 1 day."
     if action == "a":
-        st.act(row["key"], "ack")
+        st.act(row["key"], "ack", answered_by=answered_by)
         return "Acknowledged. Repeats will only update the message."
     idx = int(action[1:])
     if idx >= len(v["options"]):
@@ -239,10 +243,11 @@ def apply(st: core.Store, row: dict, action: str) -> str:
     opt = v["options"][idx]
     does = opt.get("does", "answer")
     if does == "snooze":
-        st.act(row["key"], "snooze", until=st.clock() + core.parse_duration(opt.get("for"), core.DAY))
+        st.act(row["key"], "snooze", until=st.clock() + core.parse_duration(opt.get("for"), core.DAY),
+               answered_by=answered_by)
         return f"{opt['label']}: snoozed."
     if does == "ack":
-        st.act(row["key"], "ack", answer=opt["label"])
+        st.act(row["key"], "ack", answer=opt["label"], answered_by=answered_by)
         return f"{opt['label']}: acknowledged."
     if does == "kanban":
         owner = v["owner"] or _S["profile"]
@@ -252,13 +257,13 @@ def apply(st: core.Store, row: dict, action: str) -> str:
                           "--idempotency-key", f"acl:{row['key']}:{row['count']}")
         if not ok:
             return f"Could not create the card: {out}"
-        st.act(row["key"], "answer", answer=opt["label"], note=f"card for {owner}")
+        st.act(row["key"], "answer", answer=opt["label"], note=f"card for {owner}", answered_by=answered_by)
         return f"Card created for {owner}."
-    st.act(row["key"], "answer", answer=opt["label"])
+    st.act(row["key"], "answer", answer=opt["label"], answered_by=answered_by)
     return f"Answered: {opt['label']}"
 
 
-def revise(st: core.Store, row: dict, text: str) -> str:
+def revise(st: core.Store, row: dict, text: str, *, answered_by: Optional[str] = None) -> str:
     """Store the owner's free text as ``revise: <text>``. A runbook with a ``does: kanban`` option
     gets a card for its owner carrying the revision; a worker's card gets it as the usual comment."""
     if row["state"] not in ("open", "snoozed"):
@@ -281,7 +286,7 @@ def revise(st: core.Store, row: dict, text: str) -> str:
                           "--idempotency-key", f"acl:{row['key']}:{row['count']}:revise")
         note = f"card for {owner}" if ok else f"card failed: {out[:120]}"
         said = f"Revision saved; card created for {owner}." if ok else f"Revision saved, but no card: {out}"
-    st.revise(row["key"], revision, note=note)
+    st.revise(row["key"], revision, note=note, answered_by=answered_by)
     return said
 
 
@@ -315,7 +320,7 @@ def handle_reply(chat: Any, reply_to: Any, text: str, user_id: Any) -> str:
     try:
         key = st.watched().get((str(chat), str(reply_to)))
         row = st.get(key) if key else None
-        return revise(st, row, text) if row else "Already handled or expired."
+        return revise(st, row, text, answered_by=str(user_id)) if row else "Already handled or expired."
     finally:
         st.close()
 
@@ -333,7 +338,7 @@ def handle_tap(data: str, user_id: Any) -> str:
     st = store()
     try:
         row = st.by_nonce(parsed[0])
-        return apply(st, row, parsed[1]) if row else "Already handled or expired."
+        return apply(st, row, parsed[1], answered_by=str(user_id)) if row else "Already handled or expired."
     finally:
         st.close()
 
@@ -669,8 +674,10 @@ def _question(row: dict, books: dict) -> dict:
         "source": row.get("source") or "", "task": row.get("task") or "", "board": row.get("board") or "",
         "first_seen": row.get("first_seen"), "last_seen": row.get("last_seen"), "title": v["title"],
         "text": v["text"] if v["text"] != v["title"] else "", "why": v["why"], "need": v["need"],
-        "answered_at": row.get("answered_at"), "snooze_until": row.get("snooze_until"), "note": row.get("note") or "",
+        "answered_at": row.get("answered_at"), "answered_by": row.get("answered_by") or "",
+        "snooze_until": row.get("snooze_until"), "note": row.get("note") or "",
         "revised": core.is_revise(answer), "answer": answer[len(core.REVISE):] if core.is_revise(answer) else answer,
+        "history": core.load_history(row.get("history")),
         "on_telegram": bool(row.get("msg")),
         "options": [{"action": f"o{i}", "label": o["label"], "description": o.get("description") or "",
                      "recommended": o["label"] == v["recommended"]} for i, o in enumerate(v["options"])],
@@ -713,9 +720,9 @@ def inbox_answer(key: str, action: str, count: Optional[int] = None, text: Optio
             if action == "r":
                 if not str(text or "").strip():
                     return {"ok": False, "message": "A revision needs some text."}
-                said = revise(st, row, text)
+                said = revise(st, row, text, answered_by="inbox")
             else:
-                said = apply(st, row, action)
+                said = apply(st, row, action, answered_by="inbox")
             after = st.get(row["key"])
             ok = after is not None and (after["state"], after["answer"]) != (row["state"], row["answer"])
             if ok:
@@ -817,13 +824,14 @@ def review(raw_args: str = "", source: Any = None, **_: Any) -> str:
     st, done, asked = store(), 0, []
     try:
         books = runbooks()
+        actor = "local" if _is_local(source) else str(getattr(source, "user_id", "") or "")
         verb, _sp, rest = (raw_args or "").strip().partition(" ")
         if verb == "revise":
             key, _sp, text = rest.strip().partition(" ")
             row = st.get(key) if key else None
             if not row or not text.strip():
                 return "Usage: /clarify-review revise KEY what should change (KEY of an open question)"
-            return revise(st, row, text)
+            return revise(st, row, text, answered_by=actor)
         if not st.rows(("open",)):
             return "Nothing waiting."
         if _on_desktop(source):
@@ -847,7 +855,7 @@ def review(raw_args: str = "", source: Any = None, **_: Any) -> str:
                 asked.append(row["key"])
                 _prompt_from_thread(row)
             elif picked != "skip":
-                apply(st, row, picked)
+                apply(st, row, picked, answered_by=actor)
                 done += st.get(row["key"])["state"] != "open"
         tail = "".join(f"\nRevise {k}: reply to its Telegram prompt, or /clarify-review revise {k} <text>"
                        for k in asked)
@@ -887,6 +895,7 @@ def _cli_setup(parser: Any) -> None:
     # Not --profile: Hermes takes that one as its own profile switch before this parser sees it.
     a.add_argument("--for-profile", dest="profiles", action="append", help="Profile this question applies to (repeatable)")
     a.add_argument("--inbox-only", action="store_true", help="Answer in the Advanced Inbox only, never Telegram")
+    a.add_argument("--reopen", action="store_true", help="Reopen an answered/acked question on the same key, preserving history")
     a.add_argument("text", nargs="?", default="")
     for name, text in (("clear", "The problem went away: mark it resolved"),
                        ("answer", "Print the last answer (exit 0 answered, 1 not yet, 2 unknown key)")):
@@ -905,6 +914,8 @@ def _cli(args: Any) -> None:
                       recommended=args.recommended, profile=os.environ.get("HERMES_PROFILE") or _S["profile"],
                       profiles=args.profiles or [os.environ.get("HERMES_PROFILE") or _S["profile"]],
                       source="script", channel="inbox" if args.inbox_only else None)
+            if getattr(args, "reopen", False):
+                ev["reopen"] = True
         try:
             how = ask(ev)
         except ValueError as exc:

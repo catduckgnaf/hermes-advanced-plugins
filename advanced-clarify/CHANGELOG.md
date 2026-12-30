@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.6
+
+- **New: `ask --reopen`** (also in `clarify_spool.py`) reopens an answered or acknowledged question under the same key instead of leaving it answered. An open question is left as it is. Without the flag a repeat behaves as before.
+- **Earlier decisions are kept.** A question records its answers, acknowledgements, reopenings and clears in a `history` list (the last 50) and who answered in `answered_by`; both are shown to Advanced Inbox. Existing stores get the two columns on open.
+- The `clarify_later` tool can no longer create a question under a `cron:` key; those belong to Advanced Cron.
+
 ## 1.2.5
 
 - **`/clarify-review` no longer times out in Desktop.** Desktop ends a slash command after 30 seconds, for all its questions together, so the review failed while you were reading. In Desktop it now lists the open questions with their options and returns at once; answer them on the Advanced Inbox page, or with the Telegram buttons when Advanced Inbox is not installed. `/clarify-review revise KEY text` works there as before. Terminals and messaging chats still get one question each; so does a session that is open in Desktop and a terminal at the same time.

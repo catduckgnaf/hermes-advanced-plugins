@@ -42,7 +42,26 @@ CHILD_PREFIXES = ("LC_", "XDG_")
 SEND_PREFIXES = ("TELEGRAM_", "BWS_", "OP_")  # `hermes send`: the bot, or the secret manager that holds its token
 REVISE = "revise: "   # answer prefix for a Revise reply: `revise: <owner's text>`
 MAX_REVISE = 1000
+MAX_HISTORY = 50
 DAY = 86400
+
+
+def load_history(raw: Any) -> list[dict]:
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return []
+    return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+
+
+def _append_history(raw: Any, entry: dict) -> str:
+    hist = load_history(raw)
+    hist.append(entry)
+    if len(hist) > MAX_HISTORY:
+        hist = hist[-MAX_HISTORY:]
+    return json.dumps(hist, separators=(",", ":"))
 
 
 def parse_duration(value: Any, default: Optional[int] = None) -> Optional[int]:
@@ -104,6 +123,8 @@ def clean_event(ev: dict) -> dict:
     out["section"] = section_for(key, ev.get("section"))
     # "inbox": answered in the Advanced Inbox only, never sent to Telegram (for plugins with their own digest)
     out["channel"] = "inbox" if ev.get("channel") == "inbox" else None
+    if ev.get("reopen"):
+        out["reopen"] = True
     return out
 
 
@@ -295,12 +316,12 @@ CREATE TABLE IF NOT EXISTS q(
   count INTEGER NOT NULL DEFAULT 1, first_seen REAL, last_seen REAL, answer TEXT, answered_at REAL,
   snooze_until REAL, note TEXT, chat TEXT, msg TEXT, nonce TEXT UNIQUE, dirty INTEGER NOT NULL DEFAULT 1,
   kanban TEXT, kanban_at REAL, checked_at REAL, revise_msg TEXT, section TEXT, level TEXT, read_at REAL,
-  cleared_at REAL, channel TEXT);
+  cleared_at REAL, channel TEXT, history TEXT, answered_by TEXT);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 """
 # Columns added after 1.0: (name, type) added to older stores on open.
 _ADDED = (("profiles", "TEXT"), ("revise_msg", "TEXT"), ("section", "TEXT"), ("level", "TEXT"), ("read_at", "REAL"),
-          ("cleared_at", "REAL"), ("channel", "TEXT"))
+          ("cleared_at", "REAL"), ("channel", "TEXT"), ("history", "TEXT"), ("answered_by", "TEXT"))
 
 
 class Store:
@@ -353,8 +374,13 @@ class Store:
             if ev["op"] == "clear":
                 if not row or row["state"] == "resolved":
                     return "ignored"
+                hist = _append_history(row.get("history"), {
+                    "ts": now, "event": "cleared", "prev_state": row["state"],
+                    "answer": row.get("answer"), "answered_at": row.get("answered_at"),
+                    "answered_by": row.get("answered_by"), "note": row.get("note")})
                 self.db.execute("UPDATE q SET state='resolved', answered_at=?, note='cleared by its source', "
-                                "nonce=NULL, dirty=1, read_at=COALESCE(read_at, ?) WHERE key=?", (now, now, key))
+                                "nonce=NULL, dirty=1, read_at=COALESCE(read_at, ?), history=? WHERE key=?",
+                                (now, now, hist, key))
                 return "cleared"
             fields = {k: ev[k] for k in ("title", "text", "why", "need", "recommended", "profile", "profiles", "source",
                                          "task", "board", "section", "channel")}
@@ -368,17 +394,32 @@ class Store:
             sets = ", ".join(f"{k}=COALESCE(?, {k})" for k in fields)
             # A repeat that does not mention options keeps the stored ones; an empty list removes them.
             vals = [None if (k == "options" and ev["options"] is None) else v for k, v in fields.items()]
-            if row["state"] == "resolved":  # it came back: new question, new message
+            reopen_handled = bool(ev.get("reopen")) and row["state"] in ("answered", "acked")
+            if row["state"] == "resolved" or reopen_handled:
+                # Reopen on the same key: archive the previous decision/outcome in history first.
+                hist = _append_history(row.get("history"), {
+                    "ts": now, "event": "reopened", "prev_state": row["state"],
+                    "answer": row.get("answer"), "answered_at": row.get("answered_at"),
+                    "answered_by": row.get("answered_by"), "note": row.get("note"),
+                    "title": row.get("title")})
                 self.db.execute(f"UPDATE q SET {sets}, state='open', count=count+1, last_seen=?, answer=NULL, "
-                                "answered_at=NULL, note=NULL, msg=NULL, nonce=?, dirty=1, kanban=NULL, "
-                                "revise_msg=NULL, read_at=NULL, cleared_at=NULL WHERE key=?",
-                                (*vals, now, secrets.token_hex(5), key))
+                                "answered_at=NULL, answered_by=NULL, note=NULL, msg=NULL, nonce=?, dirty=1, "
+                                "kanban=NULL, revise_msg=NULL, read_at=NULL, cleared_at=NULL, history=? WHERE key=?",
+                                (*vals, now, secrets.token_hex(5), hist, key))
                 return "reopened"
+            # Preserve an unanswered open decision (never wipe msg/state even if reopen=True).
+            hist = row.get("history")
+            if row["state"] == "open" and (
+                (ev.get("text") and ev.get("text") != row.get("text"))
+                or (ev.get("title") and ev.get("title") != row.get("title"))
+            ):
+                hist = _append_history(hist, {"ts": now, "event": "updated", "title": row.get("title"),
+                                              "text": row.get("text")})
             # Buttons carry an option's position, so buttons made for other options must go stale.
             changed = ev["options"] is not None and json.loads(fields["options"]) != json.loads(row["options"] or "[]")
             nonce = secrets.token_hex(5) if changed and row["state"] == "open" else row["nonce"]
-            self.db.execute(f"UPDATE q SET {sets}, count=count+1, last_seen=?, nonce=?, dirty=1 WHERE key=?",
-                            (*vals, now, nonce, key))
+            self.db.execute(f"UPDATE q SET {sets}, count=count+1, last_seen=?, nonce=?, dirty=1, history=? WHERE key=?",
+                            (*vals, now, nonce, hist, key))
             return "repeat"
         return self._tx(tx)
 
@@ -396,21 +437,30 @@ class Store:
         return n
 
     def act(self, key: str, action: str, *, answer: Optional[str] = None, until: Optional[float] = None,
-            note: Optional[str] = None) -> None:
+            note: Optional[str] = None, answered_by: Optional[str] = None) -> None:
         """answer | snooze | ack | resolve. Clears the nonce, so older buttons and second taps go stale."""
         now = self.clock()
         state = {"answer": "answered", "snooze": "snoozed", "ack": "acked", "resolve": "resolved"}[action]
-        self._tx(lambda: self.db.execute(
-            "UPDATE q SET state=?, answer=COALESCE(?, answer), answered_at=CASE WHEN ? IN ('answered','resolved') "
-            "THEN ? ELSE answered_at END, snooze_until=?, note=COALESCE(?, note), nonce=NULL, dirty=1, "
-            "read_at=CASE WHEN ? IN ('answered','acked','resolved') THEN COALESCE(read_at, ?) ELSE read_at END, "
-            "kanban=CASE WHEN ?='answered' AND task IS NOT NULL THEN 'pending' ELSE kanban END WHERE key=?",
-            (state, answer, state, now, until, note, state, now, state, key)))
 
-    def revise(self, key: str, text: Any, note: Optional[str] = None) -> str:
+        def tx() -> None:
+            row = self.get(key)
+            hist = _append_history(row.get("history") if row else None, {
+                "ts": now, "event": action, "state": state,
+                "answer": answer if answer is not None else (row.get("answer") if row else None),
+                "answered_by": answered_by, "note": note})
+            self.db.execute(
+                "UPDATE q SET state=?, answer=COALESCE(?, answer), answered_at=CASE WHEN ? IN ('answered','resolved') "
+                "THEN ? ELSE answered_at END, answered_by=COALESCE(?, answered_by), snooze_until=?, "
+                "note=COALESCE(?, note), nonce=NULL, dirty=1, history=?, "
+                "read_at=CASE WHEN ? IN ('answered','acked','resolved') THEN COALESCE(read_at, ?) ELSE read_at END, "
+                "kanban=CASE WHEN ?='answered' AND task IS NOT NULL THEN 'pending' ELSE kanban END WHERE key=?",
+                (state, answer, state, now, answered_by, until, note, hist, state, now, state, key))
+        self._tx(tx)
+
+    def revise(self, key: str, text: Any, note: Optional[str] = None, answered_by: Optional[str] = None) -> str:
         """Store the owner's free-text revision as the answer (``revise: <text>``); returns it."""
         answer = revise_answer(text)
-        self.act(key, "answer", answer=answer, note=note)
+        self.act(key, "answer", answer=answer, note=note, answered_by=answered_by)
         return answer
 
     def watched(self) -> dict:
