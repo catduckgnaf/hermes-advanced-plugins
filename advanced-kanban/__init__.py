@@ -156,7 +156,6 @@ def _read_waits_locked(path: Path) -> list[dict]:
     """Read ``waits.json`` under ``waits.lock`` so a corrupt-file rename never races with ``_update_waits``."""
     if not path.exists():
         return []
-    path.parent.mkdir(parents=True, exist_ok=True)
     with path.with_suffix(".lock").open("a+") as lockfile:
         if fcntl:
             fcntl.flock(lockfile.fileno(), fcntl.LOCK_EX)
