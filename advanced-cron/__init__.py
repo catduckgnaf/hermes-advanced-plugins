@@ -572,6 +572,10 @@ def dispatch_action(root: Path, profile: str, incident_id: str, action: str, *, 
         if not ok_jobs:
             return False, f"Jobs file for {profile} is unreadable; fix card left pending."
         job = jobs.get(inc["job_id"])
+        # A pause stops Fix cards too. ``enabled: false`` on the job only blocks reruns, so the job is not passed.
+        pause_why = execution_pause_reason(root, st, profile, inc["job_id"], None)
+        if pause_why:
+            return False, f"Fix paused ({pause_why})."
         if ent.get("fix_card") and ent.get("fix_state") == "open":
             if origin == "clarify" and answer_sig is not None:
                 _record_answer_handled(ent, answer_sig, job_rec)
@@ -580,10 +584,8 @@ def dispatch_action(root: Path, profile: str, incident_id: str, action: str, *, 
         title, body = core.fix_card(profile, inc, core.describe(profile, inc, job, None), inc.get("output_file"))
         # Preserve legacy Fix card idempotency key format.
         idem = f"{PLUGIN}:{profile}:{incident_id}:{ent.get('round', 0)}"
-        if origin == "clarify" and answer_sig is not None:
-            _record_answer_handled(ent, answer_sig, job_rec)
-            (ent.get("pending_answers") or {}).pop(_sig_token(answer_sig), None)
-            core.save_state(root, st)
+        # The answer is recorded as handled only once the card exists, or once the owner has been told it
+        # failed. The stable idempotency key makes a retry after a crash safe.
         ok, out = run("kanban", "create", title, "--assignee", profile, "--body", body, "--created-by", PLUGIN,
                       "--idempotency-key", idem)
         card = CARD_ID.search(out or "") if ok else None
@@ -592,14 +594,18 @@ def dispatch_action(root: Path, profile: str, incident_id: str, action: str, *, 
         _append_history(job_rec, {"ts": time.time(), "event": "fix_card" if ok else "fix_failed",
                                   "origin": origin, "incident_id": incident_id,
                                   "card": card.group(0) if card else None})
-        core.save_state(root, st)
         if ok:
             msg = f"Fix card for {profile}: {core.short(out, 120)}"
+            told = True
         else:
             msg = f"Card failed: {core.short(out, 200)}"
-            _notice(f"Fix card failed: {core.label(profile)} / {inc['job_id']}",
-                    f"Could not create Fix card for {profile}:{incident_id}: {core.short(out, 200)}",
-                    level="error", key=core.job_notice_key(profile, inc["job_id"]), profile=profile)
+            told = _notice(f"Fix card failed: {core.label(profile)} / {inc['job_id']}",
+                           f"Could not create Fix card for {profile}:{incident_id}: {core.short(out, 200)}",
+                           level="error", key=core.job_notice_key(profile, inc["job_id"]), profile=profile)
+        if told and origin == "clarify" and answer_sig is not None:
+            _record_answer_handled(ent, answer_sig, job_rec)
+            (ent.get("pending_answers") or {}).pop(_sig_token(answer_sig), None)
+        core.save_state(root, st)
 
     elif action == "snooze":
         ent["snooze_until"] = now + core.DAY

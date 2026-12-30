@@ -595,3 +595,73 @@ def test_listing_handles_null_failure_type(plugin, hermes):
     upsert_inc(prof, inc_id, failure_type=None)
     out = plugin.review("list", source=LOCAL)
     assert inc_id in out and "unknown" in out
+
+
+
+# ------------------------------------------------------------------ Fix: pause, and answer handled only with a card
+
+def _fix_answer(plugin, root):
+    plugin.scan(root)
+    key = plugin.core.job_clarify_key("shop", BASE_JOB["id"])
+    plugin.runner.rows[key] = {"key": key, "state": "answered", "answer": "Fix", "answered_at": time.time()}
+    return key
+
+
+def test_fix_is_stopped_by_pause_and_carried_out_after_resume(plugin, hermes):
+    root, prof, inc_id = setup_incident(hermes)
+    _fix_answer(plugin, root)
+    plugin.ctx.settings["pause_execution"] = True
+    plugin.scan(root)
+    assert plugin.runner.named("kanban", "create") == []
+    ok, msg = plugin.act(root, "shop", inc_id, "fix")
+    assert not ok and "paused" in msg.lower()
+    assert plugin.runner.named("kanban", "create") == []
+    plugin.ctx.settings["pause_execution"] = False
+    plugin.scan(root)
+    assert len(plugin.runner.named("kanban", "create")) == 1
+
+
+def test_fix_answer_is_not_spent_when_the_card_fails_and_the_owner_is_not_told(plugin, hermes):
+    root, prof, inc_id = setup_incident(hermes)
+    _fix_answer(plugin, root)
+    orig_run = plugin.run
+
+    def failing(*args, timeout=120):
+        if args[:2] == ("kanban", "create"):
+            plugin.runner.calls.append(list(args))
+            return False, "board locked"
+        if args[:2] == ("advanced-inbox", "notify") or args[:1] == ("send",):
+            return False, "down"
+        return orig_run(*args, timeout=timeout)
+
+    plugin.run = failing
+    plugin.scan(root)
+    assert len(plugin.runner.named("kanban", "create")) == 1
+    plugin.run = orig_run
+    plugin.scan(root)  # the answer was left pending, so the card is created now, once
+    creates = plugin.runner.named("kanban", "create")
+    assert len(creates) == 2
+    assert creates[0][creates[0].index("--idempotency-key") + 1] == creates[1][creates[1].index("--idempotency-key") + 1]
+    plugin.scan(root)
+    assert len(plugin.runner.named("kanban", "create")) == 2
+
+
+def test_fix_answer_is_not_spent_when_the_process_stops_before_the_card(plugin, hermes):
+    root, prof, inc_id = setup_incident(hermes)
+    _fix_answer(plugin, root)
+    orig_run = plugin.run
+
+    class Stop(BaseException):
+        pass
+
+    def dying(*args, timeout=120):
+        if args[:2] == ("kanban", "create"):
+            raise Stop()
+        return orig_run(*args, timeout=timeout)
+
+    plugin.run = dying
+    with pytest.raises(Stop):
+        plugin.scan(root)
+    plugin.run = orig_run
+    plugin.scan(root)
+    assert len(plugin.runner.named("kanban", "create")) == 1
