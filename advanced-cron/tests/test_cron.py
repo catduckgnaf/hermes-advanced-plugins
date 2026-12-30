@@ -49,7 +49,7 @@ def test_new_incident_goes_to_clarify_once_with_the_facts(plugin, failing):
     plugin.scan(root)
     [call] = asks(plugin)
     key = call[call.index("--key") + 1]
-    assert key == "cron:shop:" + inc
+    assert key == "cron:shop:job:" + JOB["id"]
     assert call[call.index("--title") + 1] == 'Shop: routine "Weekly report" didn\'t go through'
     text = call[-1]
     assert "Failure: config." in text and "render validation" in text
@@ -110,8 +110,9 @@ def test_fix_card_tells_worker_not_to_run_the_job(plugin, failing):
     assert "Do not run the job yourself" in body and "cron run" not in body
 
 
-def test_completed_fix_card_reruns_the_job_once(plugin, failing):
+def test_completed_fix_card_reruns_read_only_job_once(plugin, failing):
     root, prof, inc = failing
+    plugin.ctx.settings["read_only_jobs"] = [JOB["id"]]
     _fix(plugin, root)
     plugin.scan(root)
     assert plugin.runner.named("cron", "run") == []
@@ -120,6 +121,16 @@ def test_completed_fix_card_reruns_the_job_once(plugin, failing):
     plugin.scan(root)
     assert plugin.runner.named("cron", "run") == [["-p", "shop", "cron", "run", JOB["id"]]]
     assert plugin.runner.named("kanban", "complete") == []
+
+
+def test_completed_fix_card_does_not_auto_rerun_unclassified_job(plugin, failing):
+    root, prof, inc = failing
+    _fix(plugin, root)
+    plugin.runner.cards["t_abc123"] = "done"
+    plugin.scan(root)
+    plugin.scan(root)
+    assert plugin.runner.named("cron", "run") == []
+    assert any("Fix done" in c[c.index("--title") + 1] for c in notices(plugin))
 
 
 def test_recovery_closes_an_idle_fix_card_but_not_a_running_one(plugin, failing, ledger):
@@ -137,7 +148,7 @@ def test_recovery_closes_an_idle_fix_card_but_not_a_running_one(plugin, failing,
     assert plugin.runner.named("cron", "run") == []
 
 
-def test_failure_after_an_answer_asks_a_fresh_question(plugin, failing, ledger):
+def test_failure_after_an_answer_reopens_the_same_job_question(plugin, failing, ledger):
     root, prof, inc = failing
     plugin.scan(root)
     key = asks(plugin)[0][asks(plugin)[0].index("--key") + 1]
@@ -146,7 +157,8 @@ def test_failure_after_an_answer_asks_a_fresh_question(plugin, failing, ledger):
     time.sleep(0.01)
     ledger.fail(prof, JOB["id"], ERR)
     plugin.scan(root)
-    assert asks(plugin)[-1][asks(plugin)[-1].index("--key") + 1] == key + ":r1"
+    last = asks(plugin)[-1]
+    assert last[last.index("--key") + 1] == key and "--reopen" in last
 
 
 def test_owner_ack_closes_without_rewriting_the_message(plugin, failing, ledger):
@@ -382,7 +394,7 @@ def test_recovery_in_clarify_mode_posts_an_inbox_notice_only(plugin, failing, le
     plugin.scan(root)
     [call] = notices(plugin)
     assert call[call.index("--route") + 1] == "auto" and call[call.index("--section") + 1] == "cron"
-    assert call[call.index("--level") + 1] == "success" and call[call.index("--key") + 1] == f"cron:recovered:shop:{inc}"
+    assert call[call.index("--level") + 1] == "success" and call[call.index("--key") + 1] == f"cron:job:shop:{JOB['id']}"
     assert call[-1].startswith("Recovered: Shop routine job")
     assert not plugin.runner.named("send")
 

@@ -3,7 +3,8 @@
 Stdlib only and no Hermes imports, so the gateway, the CLI and the tests share one code path. Everything
 here only READS Hermes files: ``<home>/cron/executions.db`` (opened ``mode=ro``) and
 ``<home>/cron/jobs.json``. Changes to jobs and incidents go through the public ``hermes`` CLI (see
-``__init__.py``); the only files written are this plugin's own ``state.json`` and ``state.lock``.
+``__init__.py``); the only files written are this plugin's own ``state.json``, ``state.lock``,
+``pause.json`` and ``pause.lock``.
 """
 from __future__ import annotations
 
@@ -12,15 +13,20 @@ import json
 import os
 import re
 import sqlite3
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 OPEN = ("detected", "alerted")
 DAY = 86400
 BOT_CHAT = "bot-chat"
 ERROR_CHARS = 300
+
+
+class StateError(RuntimeError):
+    """Raised when advanced-cron's durable state file cannot be read, validated, locked or persisted."""
 
 
 # --------------------------------------------------------------------------- homes
@@ -66,17 +72,30 @@ def _ro(db: Path) -> Optional[sqlite3.Connection]:
     return conn
 
 
+def read_incidents_checked(home: Path) -> tuple[bool, list[dict]]:
+    """``(ok, rows)`` from core's ``cron_incidents`` table for this home, newest activity first.
+    ``ok`` is False on any SQLite/IO error or missing home directory so callers can fail closed and
+    leave pending answers unconsumed."""
+    home_path = Path(home)
+    if not home_path.is_dir():
+        return False, []
+    db = home_path / "cron" / "executions.db"
+    if not db.is_file():
+        return True, []
+    try:
+        conn = _ro(db)
+        if conn is None:
+            return True, []
+        with contextlib.closing(conn):
+            return True, [dict(r) for r in conn.execute(
+                "SELECT * FROM cron_incidents ORDER BY julianday(last_seen_at) DESC, id DESC")]
+    except (sqlite3.Error, OSError):
+        return False, []
+
+
 def read_incidents(home: Path) -> list[dict]:
     """Every row of core's ``cron_incidents`` table for this home, newest activity first ([] if none)."""
-    try:
-        conn = _ro(Path(home) / "cron" / "executions.db")
-        if conn is None:
-            return []
-        with contextlib.closing(conn):
-            return [dict(r) for r in conn.execute(
-                "SELECT * FROM cron_incidents ORDER BY julianday(last_seen_at) DESC, id DESC")]
-    except sqlite3.Error:
-        return []
+    return read_incidents_checked(home)[1]
 
 
 def last_good_run(home: Path, job_id: str) -> Optional[str]:
@@ -94,14 +113,40 @@ def last_good_run(home: Path, job_id: str) -> Optional[str]:
         return None
 
 
+def read_jobs_checked(home: Path) -> tuple[bool, dict[str, dict]]:
+    """``(ok, {job_id: job})`` from ``<home>/cron/jobs.json`` (read-only).
+    ``ok`` is False on unreadable or corrupt JSON so dispatchers can fail closed."""
+    path = Path(home) / "cron" / "jobs.json"
+    if not path.is_file():
+        return True, {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return False, {}
+    if isinstance(data, dict):
+        jobs = data.get("jobs", [])
+    elif isinstance(data, list):
+        jobs = data
+    else:
+        return False, {}
+    if not isinstance(jobs, list):
+        return False, {}
+    return True, {str(j["id"]): j for j in jobs if isinstance(j, dict) and j.get("id")}
+
+
 def read_jobs(home: Path) -> dict[str, dict]:
     """``{job_id: job}`` from ``<home>/cron/jobs.json`` (read-only; a missing or broken file gives {})."""
-    try:
-        data = json.loads((Path(home) / "cron" / "jobs.json").read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return {}
-    jobs = data.get("jobs", []) if isinstance(data, dict) else data
-    return {str(j["id"]): j for j in jobs if isinstance(j, dict) and j.get("id")}
+    return read_jobs_checked(home)[1]
+
+
+def is_job_paused(job: Optional[dict]) -> Optional[str]:
+    """Why a job is disabled according to stock Hermes ``jobs.json`` (``enabled: false``), or None."""
+    if not isinstance(job, dict):
+        return None
+    enabled = job.get("enabled")
+    if enabled is False or (isinstance(enabled, str) and enabled.strip().lower() == "false"):
+        return "job is disabled in jobs.json"
+    return None
 
 
 def latest_output(home: Path, job_id: str) -> Optional[Path]:
@@ -203,11 +248,35 @@ def describe(profile: str, inc: dict, job: Optional[dict], last_good: Optional[s
     }
 
 
+def _safe_key(raw: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._:/@-]", ".", raw)
+
+
 def clarify_key(profile: str, incident_id: str, round_: int = 0) -> str:
     """``cron:<profile>:<incident>`` (``:r<N>`` once an earlier round was answered). Advanced Clarify keys
     allow letters, digits and ``._:/@-``; anything else becomes ``.``."""
-    key = re.sub(r"[^A-Za-z0-9._:/@-]", ".", f"cron:{profile}:{incident_id}")
+    key = _safe_key(f"cron:{profile}:{incident_id}")
     return key if not round_ else f"{key}:r{round_}"
+
+
+def job_clarify_key(profile: str, job_id: str) -> str:
+    """One stable Advanced Clarify key per ``profile+job`` through verified recovery."""
+    return _safe_key(f"cron:{profile}:job:{job_id}")
+
+
+def job_notice_key(profile: str, job_id: str) -> str:
+    """General Advanced Inbox notice key per ``profile+job`` (recovered, Fix done, blocked/paused)."""
+    return _safe_key(f"cron:job:{profile}:{job_id}")
+
+
+def unknown_notice_key(profile: str, job_id: str) -> str:
+    """Dedicated Advanced Inbox notice key for an unknown rerun outcome (never overwritten by other notices)."""
+    return _safe_key(f"cron:unknown:{profile}:{job_id}")
+
+
+def revise_notice_key(profile: str, job_id: str) -> str:
+    """Dedicated Advanced Inbox notice key for retained Revise / typed owner replies (never overwritten)."""
+    return _safe_key(f"cron:revise:{profile}:{job_id}")
 
 
 def commands(profile: str, inc: dict) -> dict[str, str]:
@@ -231,13 +300,14 @@ def fix_card(profile: str, inc: dict, d: dict, output_file: Optional[str]) -> tu
             f"Incident: {inc['id']} (first seen {inc.get('first_seen_at')}, last seen {inc.get('last_seen_at')})\n"
             + (f"Run output: {output_file}\n" if output_file else "")
             + "\nFind the cause and fix it. Do not run the job yourself: Kanban workers cannot run cron jobs. "
-              "When the fix is in, complete this card and say what you changed. Advanced Cron then reruns the "
-              "job once, and the incident closes by itself after a clean run. If the job recovers before you "
-              "start, this card is closed for you. If you need the owner, ask through clarify before blocking.")
+              "When the fix is in, complete this card and say what you changed. Advanced Cron notifies the "
+              "owner when the fix completes (only jobs listed in read_only_jobs rerun automatically), and "
+              "the incident closes by itself after a clean run. If the job recovers before you start, this "
+              "card is closed for you. If you need the owner, ask through clarify before blocking.")
     return short(f"Fix cron job {d['name']} ({profile})", 200), body
 
 
-# --------------------------------------------------------------------------- state
+# --------------------------------------------------------------------------- state & pause flag
 
 def data_dir(root: Path) -> Path:
     if os.environ.get("ADVANCED_CRON_DIR"):
@@ -246,37 +316,205 @@ def data_dir(root: Path) -> Path:
 
 
 def _empty() -> dict:
-    return {"incidents": {}, "copies": {}, "redirects": {}}
+    return {"incidents": {}, "copies": {}, "redirects": {}, "jobs": {}, "paused": {"global": False, "jobs": {}}}
+
+
+def _empty_pause() -> dict:
+    return {"global": False, "jobs": {}}
+
+
+def _validate_pause(raw: Any) -> dict:
+    if not isinstance(raw, dict):
+        raise StateError("pause.json root must be a JSON object")
+    jobs = raw.get("jobs", {})
+    if not isinstance(jobs, dict):
+        raise StateError("pause.json field 'jobs' must be a JSON object")
+    return {"global": bool(raw.get("global", False)), "jobs": jobs}
+
+
+def _validate_state(raw: Any) -> dict:
+    if not isinstance(raw, dict):
+        raise StateError("state.json root must be a JSON object")
+    out = _empty()
+    for key in ("incidents", "copies", "redirects", "jobs"):
+        if key in raw:
+            if not isinstance(raw[key], dict):
+                raise StateError(f"state.json field {key!r} must be a JSON object")
+            out[key] = raw[key]
+    for ikey, ent in out["incidents"].items():
+        if not isinstance(ent, dict):
+            raise StateError(f"state.json incident {ikey!r} must be a JSON object")
+        for field in ("profile", "id", "job_id"):
+            val = ent.get(field)
+            if not isinstance(val, str) or not val.strip():
+                raise StateError(f"state.json incident {ikey!r} missing required string field {field!r}")
+        if ent.get("dispatch") is not None and not isinstance(ent.get("dispatch"), dict):
+            raise StateError(f"state.json incident {ikey!r} field 'dispatch' must be a JSON object")
+    for jkey, jrec in out["jobs"].items():
+        if not isinstance(jrec, dict):
+            raise StateError(f"state.json job {jkey!r} must be a JSON object")
+        if jrec.get("dispatch") is not None and not isinstance(jrec.get("dispatch"), dict):
+            raise StateError(f"state.json job {jkey!r} field 'dispatch' must be a JSON object")
+    for rkey, rrec in out["redirects"].items():
+        if not isinstance(rrec, dict):
+            raise StateError(f"state.json redirect {rkey!r} must be a JSON object")
+    if "paused" in raw:
+        paused = raw["paused"]
+        if not isinstance(paused, dict):
+            raise StateError("state.json field 'paused' must be a JSON object")
+        jobs = paused.get("jobs", {})
+        if not isinstance(jobs, dict):
+            raise StateError("state.json field 'paused.jobs' must be a JSON object")
+        out["paused"] = {"global": bool(paused.get("global", False)), "jobs": jobs}
+    for key, value in raw.items():
+        if key not in out:
+            out[key] = value
+    return out
+
+
+def _fsync_dir(folder: Path) -> None:
+    try:
+        fd = os.open(str(folder), os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def _atomic_write_json(folder: Path, filename: str, payload: dict, prefix: str) -> None:
+    tmp_path: Optional[Path] = None
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / filename
+        fd, tmp_name = tempfile.mkstemp(prefix=prefix, suffix=".tmp", dir=folder)
+        tmp_path = Path(tmp_name)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=1, sort_keys=True)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+        tmp_path = None
+        _fsync_dir(folder)
+    except (OSError, TypeError, ValueError) as exc:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise StateError(f"could not persist {filename}: {exc}") from exc
+
+
+def save_state(root: Path, state: dict) -> None:
+    """Atomically write ``state.json`` with fsync (file + directory). Raises ``StateError`` on failure."""
+    if not isinstance(state, dict):
+        raise StateError("state must be a dict")
+    _atomic_write_json(data_dir(root), "state.json", state, ".state.")
+
+
+def read_pause_checked(root: Path) -> tuple[bool, dict]:
+    """Read ``pause.json`` without acquiring ``state.lock``. Fails closed (returns ``(False, {})``) on error."""
+    path = data_dir(root) / "pause.json"
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return True, _empty_pause()
+    except OSError:
+        return False, _empty_pause()
+    try:
+        return True, _validate_pause(json.loads(raw_text))
+    except (ValueError, StateError):
+        return False, _empty_pause()
+
+
+def update_pause(root: Path, mutator: Callable[[dict], Any]) -> Any:
+    """Update ``pause.json`` under its own microsecond lock so emergency pause never blocks on ``state.lock``."""
+    folder = data_dir(root)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        lock = open(folder / "pause.lock", "a+")
+    except OSError as exc:
+        raise StateError(f"could not open pause.lock: {exc}") from exc
+    with lock:
+        try:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        except ImportError:
+            pass
+        except OSError as exc:
+            raise StateError(f"could not lock pause.lock: {exc}") from exc
+        path = folder / "pause.json"
+        try:
+            raw_text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            data = _empty_pause()
+        except OSError as exc:
+            raise StateError(f"could not read pause.json: {exc}") from exc
+        else:
+            try:
+                data = _validate_pause(json.loads(raw_text))
+            except (ValueError, StateError):
+                # An explicit owner pause or resume replaces an unparsable file; reading it still fails closed.
+                data = _empty_pause()
+        result = mutator(data)
+        _atomic_write_json(folder, "pause.json", data, ".pause.")
+        return result
 
 
 @contextlib.contextmanager
 def locked_state(root: Path, wait: bool = True) -> Iterator[dict]:
-    """Load ``state.json`` under an exclusive file lock, yield it, write it back atomically.
-    ``wait=False`` raises BlockingIOError when another process holds the lock."""
+    """Load ``state.json`` under an exclusive file lock, yield it, write it back atomically with fsync.
+    ``wait=False`` raises BlockingIOError when another process holds the lock.
+    Fails closed (raises ``StateError``) if ``state.json`` exists but is unreadable, truncated or invalid."""
     folder = data_dir(root)
-    folder.mkdir(parents=True, exist_ok=True)
-    with open(folder / "state.lock", "a+") as lock:
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        lock = open(folder / "state.lock", "a+")
+    except OSError as exc:
+        raise StateError(f"could not open state.lock: {exc}") from exc
+    with lock:
         try:
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         except ImportError:  # not POSIX: single-process use only
             pass
+        except BlockingIOError:
+            raise
+        except OSError as exc:
+            raise StateError(f"could not lock state.lock: {exc}") from exc
         path = folder / "state.json"
         try:
-            state = {**_empty(), **json.loads(path.read_text(encoding="utf-8"))}
-        except (OSError, ValueError):
+            raw_text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
             state = _empty()
+        except OSError as exc:
+            raise StateError(f"could not read state.json: {exc}") from exc
+        else:
+            try:
+                state = _validate_state(json.loads(raw_text))
+            except ValueError as exc:
+                raise StateError(f"corrupt state.json: {exc}") from exc
         yield state
-        tmp = folder / f".state.{os.getpid()}.tmp"
-        tmp.write_text(json.dumps(state, indent=1, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, path)
+        save_state(root, state)
+
+
+def read_state_checked(root: Path) -> tuple[bool, dict]:
+    path = data_dir(root) / "state.json"
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return True, _empty()
+    except OSError:
+        return False, _empty()
+    try:
+        return True, _validate_state(json.loads(raw_text))
+    except (ValueError, StateError):
+        return False, _empty()
 
 
 def read_state(root: Path) -> dict:
-    try:
-        return {**_empty(), **json.loads((data_dir(root) / "state.json").read_text(encoding="utf-8"))}
-    except (OSError, ValueError):
-        return _empty()
+    return read_state_checked(root)[1]
 
 
 def age(iso: Optional[str], now: Optional[float] = None) -> float:
