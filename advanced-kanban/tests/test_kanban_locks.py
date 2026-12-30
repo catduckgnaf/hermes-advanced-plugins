@@ -76,6 +76,45 @@ def test_notify_triage_acquires_file_lock(tmp_path, monkeypatch):
     conn.close()
 
 
+def test_notify_triage_reads_the_cards_after_taking_the_lock(tmp_path, monkeypatch):
+    """Another process records a newer triage card while this one waits for the lock. The newer record
+    must survive and its notice must not be posted again."""
+    if ak.fcntl is None:
+        pytest.skip("POSIX flock only")
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE tasks (id TEXT, title TEXT, assignee TEXT, status TEXT)")
+    conn.execute("CREATE TABLE task_events (id INTEGER PRIMARY KEY, task_id TEXT, kind TEXT, payload TEXT)")
+    conn.execute("INSERT INTO tasks VALUES ('t_1', 'First', 'coding', 'triage')")
+    conn.execute("INSERT INTO task_events VALUES (1, 't_1', 'block_loop_detected', '{}')")
+    conn.commit()
+    monkeypatch.setattr(ak, "_waits_path", lambda: tmp_path / "waits.json")
+    monkeypatch.setattr(ak, "_inbox_spool", lambda: tmp_path / "fake_spool.py")
+    monkeypatch.setattr(ak, "_notices_setting", lambda: "inbox")
+    posted = []
+    monkeypatch.setattr(ak, "_inbox_notice", lambda card, *a, **k: posted.append(card.id) or True)
+    seen_path = ak._triage_seen_path()
+    scope = f"{ak._database_file(conn) or 'default'}|"
+    real_flock = ak.fcntl.flock
+    done = []
+
+    def other_process_wins_the_race(fd, op):
+        if op == ak.fcntl.LOCK_EX and not done:
+            done.append(True)
+            conn.execute("INSERT INTO tasks VALUES ('t_2', 'Second', 'coding', 'triage')")
+            conn.execute("INSERT INTO task_events VALUES (2, 't_2', 'block_loop_detected', '{}')")
+            conn.commit()
+            seen_path.parent.mkdir(parents=True, exist_ok=True)
+            seen_path.write_text(json.dumps({scope + "t_2": 2}), encoding="utf-8")
+        return real_flock(fd, op)
+
+    monkeypatch.setattr(ak.fcntl, "flock", other_process_wins_the_race)
+    ak._notify_triage(conn, "default")
+    assert posted == ["t_1"]
+    assert json.loads(seen_path.read_text(encoding="utf-8")) == {scope + "t_1": 1, scope + "t_2": 2}
+    conn.close()
+
+
 def test_clear_settled_opens_inbox_db_readonly(tmp_path, monkeypatch):
     board = sqlite3.connect(":memory:")
     board.row_factory = sqlite3.Row

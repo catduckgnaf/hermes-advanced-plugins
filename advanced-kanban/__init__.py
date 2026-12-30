@@ -1149,10 +1149,6 @@ def _notify_triage(conn, board: Optional[str]) -> None:
     newest ``block_loop_detected`` event is the entry: it is noticed once, a later one again."""
     if _notices_setting() == "off" or _inbox_spool() is None:
         return
-    rows = conn.execute(
-        "SELECT t.id, t.title, t.assignee, e.id AS event_id, e.payload FROM tasks t JOIN task_events e "
-        "ON e.id = (SELECT MAX(id) FROM task_events WHERE task_id = t.id AND kind = 'block_loop_detected') "
-        "WHERE t.status = 'triage'").fetchall()
     scope = f"{_database_file(conn) or board or 'default'}|"
     path = _triage_seen_path()
     with _triage_lock:
@@ -1161,6 +1157,12 @@ def _notify_triage(conn, board: Optional[str]) -> None:
             if fcntl:
                 fcntl.flock(lockfile.fileno(), fcntl.LOCK_EX)
             try:
+                # Read the triage cards under the lock: a list read before it could be older than another
+                # process's record and would prune or overwrite it, repeating the notice.
+                rows = conn.execute(
+                    "SELECT t.id, t.title, t.assignee, e.id AS event_id, e.payload FROM tasks t JOIN task_events e "
+                    "ON e.id = (SELECT MAX(id) FROM task_events WHERE task_id = t.id AND kind = 'block_loop_detected') "
+                    "WHERE t.status = 'triage'").fetchall()
                 try:
                     seen = json.loads(path.read_text(encoding="utf-8"))
                     seen = seen if isinstance(seen, dict) else {}
@@ -1221,7 +1223,7 @@ def _clear_settled_inbox_notices(conn, board: Optional[str]) -> None:
         if owns_transaction:
             conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute("SELECT id, status FROM tasks").fetchall()
-        inbox = sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=5)
+        inbox = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)
         inbox.row_factory = sqlite3.Row
         try:
             notices = inbox.execute("SELECT key, board, count, last_seen FROM notice WHERE cleared_at IS NULL AND section='kanban'").fetchall()
