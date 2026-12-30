@@ -47,6 +47,15 @@ def test_read_waits_locked_acquires_waits_lock(tmp_path, monkeypatch):
     assert ak.fcntl.LOCK_EX in calls and ak.fcntl.LOCK_UN in calls
 
 
+def test_the_board_pass_reads_wait_records_through_the_locked_helper(tmp_path, monkeypatch):
+    """Reverting ``_process_waits`` to the unlocked read must fail this test."""
+    import inspect
+
+    src = inspect.getsource(ak._process_waits)
+    assert "_read_waits_locked(_waits_path())" in src
+    assert "_read_waits(_waits_path())" not in src
+
+
 def test_notify_triage_acquires_file_lock(tmp_path, monkeypatch):
     if ak.fcntl is None:
         pytest.skip("POSIX flock only")
