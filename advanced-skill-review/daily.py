@@ -414,22 +414,32 @@ CHAT_PROMPT = (
     "When a skill proposal only needs concrete corrections its author can make, do not recommend reject: decide "
     "revise_prepare with those corrections. It then goes back to its author without asking the owner, and the "
     "replacement comes to a later review. Leave corrections out when revising it is the owner's judgment call. "
-    "Call skill_review_daily operation=decide with the exact listed ids, fingerprint, choice and reason. "
-    "Do not ask separately: that tool asks the owner once, with the recommended choice first. "
-    "It applies only the choice returned by that owner prompt. When the owner types a comment instead, it sends a "
-    "skill proposal back for revision with that comment, but leaves a memory proposal pending. Report the outcome "
-    "the tool returns and do not act on the comment yourself. "
-    "Never infer an answer, never decide for unanswered questions, and leave skipped or unanswered items pending. "
+    "Call skill_review_daily operation=decide with the exact listed ids, fingerprint, choice and reason. For several "
+    "decisions, call operation=decide_many once with each exact listed entry; it asks the owner once to apply all "
+    "recommendations, continue one by one, or cancel. Free-text on that batch question leaves every entry pending. "
+    "Do not ask separately: the tool asks the owner before applying. It applies only the choice returned by the owner "
+    "prompt. A comment on a single skill decision goes back for revision; it leaves a memory proposal pending. A batch "
+    "comment never revises any proposal and leaves the batch pending. Report the outcome the tool returns and do not act "
+    "on comments yourself. Never infer an answer, never decide for unanswered questions, and leave skipped or unanswered items pending. "
     "When a question ends without an answer, stop there: do not ask it again and do not ask the next one."
 )
 
 TOOL_SCHEMA = {
     "name": "skill_review_daily",
-    "description": "List decisions and ask the owner to confirm a recommended choice before applying it.",
+    "description": "List decisions and ask the owner to confirm a recommended choice before applying it. Use decide_many "
+                   "to present several decisions in one owner confirmation.",
     "parameters": {
         "type": "object",
         "properties": {
-            "operation": {"type": "string", "enum": ["list", "decide"]},
+            "operation": {"type": "string", "enum": ["list", "decide", "decide_many"]},
+            "decisions": {"type": "array", "minItems": 1, "items": {"type": "object",
+                "properties": {"ids": {"type": "array", "items": {"type": "string"}},
+                              "fingerprint": {"type": "string"}, "choice": {"type": "string"},
+                              "reason": {"type": "string", "maxLength": 300},
+                              "corrections": {"type": "string", "maxLength": 1000}},
+                "required": ["ids", "fingerprint", "choice"], "additionalProperties": False},
+                "description": "For decide_many, each exact listed decision with ids, fingerprint, recommended choice, "
+                               "optional short reason and optional revise_prepare corrections."},
             "ids": {"type": "array", "items": {"type": "string"},
                       "description": "Exact proposal IDs of one listed decision; required for decide."},
             "fingerprint": {"type": "string", "description": "The fingerprint returned for this exact listed decision; required for decide."},
@@ -619,7 +629,7 @@ def review_tool(args: dict, **kwargs: Any) -> str:
         return json.dumps({"ok": False, "message": _sr().NOT_OWNER})
     typed: list[str] = []
     expired = threading.Event()
-    if isinstance(args, dict) and args.get("operation") == "decide":
+    if isinstance(args, dict) and args.get("operation") in ("decide", "decide_many"):
         from hermes_cli.plugin_choices import asker_bound, bind_asker, clarify_asker
         if not asker_bound():
             try:
@@ -703,8 +713,10 @@ def _review_tool(args: dict, typed: list[str]) -> str:
     operation = args.get("operation")
     if operation == "list":
         return encoded(listing(root))
+    if operation == "decide_many":
+        return encoded(_decide_many(root, args, typed))
     if operation != "decide":
-        return encoded({"ok": False, "message": "Use operation=list or operation=decide."})
+        return encoded({"ok": False, "message": "Use operation=list, operation=decide or operation=decide_many."})
     ids, choice, fingerprint = args.get("ids"), args.get("choice"), args.get("fingerprint")
     reason = args.get("reason", "")
     if not isinstance(reason, str) or len(reason) > 300:
@@ -806,6 +818,96 @@ def _review_tool(args: dict, typed: list[str]) -> str:
         ok, out = _sr()._decide(root, rec, "reject", validate=validate)
         return encoded({"ok": ok, "message": f"{rec['id']}: rejected." if ok else f"Reject failed: {out[:300]}"})
     return encoded({"ok": False, "message": "That decision changed or is no longer in this daily review. List again before asking."})
+
+
+
+def _decide_many(root: Path, args: dict, typed: list[str]) -> dict:
+    """Validate a batch independently, then require one owner confirmation before applying recommendations."""
+    decisions = args.get("decisions")
+    if not isinstance(decisions, list) or not decisions or any(not isinstance(entry, dict) for entry in decisions):
+        return {"ok": False, "results": [], "message": "decide_many requires a nonempty decisions list of objects."}
+    w, fresh, d = _look(root)
+    if d.get("profile") != _sr()._caller_profile():
+        return {"ok": False, "results": [], "message": "Open the daily review in its digest profile."}
+    results: list[dict] = []
+    ready: list[tuple[int, dict, str, Any]] = []
+    for index, entry in enumerate(decisions):
+        ids, fingerprint, choice = entry.get("ids"), entry.get("fingerprint"), entry.get("choice")
+        reason, corrections = entry.get("reason", ""), entry.get("corrections", "")
+        error = None
+        if not isinstance(ids, list) or not ids or any(not isinstance(pid, str) for pid in ids):
+            error = "Exact listed proposal IDs are required."
+        elif not isinstance(fingerprint, str) or not fingerprint:
+            error = "The listed fingerprint is required. List again."
+        elif not isinstance(reason, str) or len(reason) > 300:
+            error = "Reason must be a short string of at most 300 characters."
+        elif not isinstance(corrections, str) or len(corrections) > _sr().CORRECTIONS_LIMIT:
+            error = f"Corrections must be a string of at most {_sr().CORRECTIONS_LIMIT} characters."
+        elif corrections.strip() and choice != "revise_prepare":
+            error = "Corrections go with choice=revise_prepare only."
+        if error:
+            results.append({"index": index, "ids": ids if isinstance(ids, list) else [], "ok": False, "message": error})
+            continue
+        match = next((("skill", g) for g in w.skills if g.ids == ids), None)
+        match = match or next((("memory", g) for g in w.memory if g.ids == ids), None)
+        match = match or next((("failed", rec) for rec in w.failed if ids == [rec["id"]]), None)
+        if not match:
+            results.append({"index": index, "ids": ids, "ok": False,
+                            "message": "That decision changed or is no longer in this daily review. List again."})
+            continue
+        kind, item = match
+        if _current_fingerprint(root, kind, ids) != fingerprint:
+            results.append({"index": index, "ids": ids, "ok": False, "message": "That decision changed. List again."})
+            continue
+        available = (_sr()._group_choices(item) if kind != "failed" else _failed_options(root, item)[1])
+        if choice not in [option["value"] for option in available]:
+            results.append({"index": index, "ids": ids, "ok": False, "message": "That choice is not available. List again."})
+            continue
+        if kind == "skill" and choice == "revise_prepare" and corrections.strip():
+            sent, message = _sr()._revise_first(root, item, corrections.strip(), asking=True)
+            result = {"index": index, "ids": ids, "ok": bool(sent), "message": message}
+            if not sent:
+                result["message"] = f"Corrections could not be sent back; it stays pending: {message}"
+            results.append(result)
+            continue
+        ready.append((index, entry, kind, item))
+        results.append({"index": index, "ids": ids, "ok": True, "message": "Awaiting owner confirmation."})
+    if not ready:
+        return {"ok": all(r["ok"] for r in results), "results": results}
+    lines = []
+    for _, entry, kind, item in ready:
+        members = item.members if kind in ("skill", "memory") else [item]
+        profile = ", ".join(sorted({rec.get("_profile", "unknown") for rec in members}))
+        names = (store.skill_names(members[0]) if kind != "memory" else _memory_line(item))
+        lines.append(f"{profile} — {names} — recommended {entry['choice']} — {entry.get('reason') or 'No reason supplied'}")
+    batch_choices = [{"value": "apply_all", "label": "Apply all as recommended (Recommended)"},
+                     {"value": "one_by_one", "label": "Go through them one by one"},
+                     {"value": "cancel", "label": "Cancel; leave everything pending"}]
+    picked = _ask_owner("Confirm these recommendations:\n" + "\n".join(f"- {line}" for line in lines),
+                        batch_choices, typed)
+    if picked is None and typed:
+        return {"ok": True, "results": results,
+                "message": f"Batch left pending; the owner wrote: {typed[0]}"}
+    if picked == "cancel" or picked not in ("apply_all", "one_by_one"):
+        return {"ok": True, "results": results, "message": "Batch left pending; no owner choice was recorded."}
+    from hermes_cli.plugin_choices import bind_asker
+    for index, entry, kind, item in ready:
+        try:
+            if picked == "one_by_one":
+                answer = json.loads(_review_tool({"operation": "decide", **entry}, []))
+            else:
+                available = (_sr()._group_choices(item) if kind != "failed" else _failed_options(root, item)[1])
+                recommended = next((opt["label"] for opt in available if opt["value"] == entry["choice"]), "")
+                def confirm(question: str, choices: list[str], label=recommended) -> Optional[str]:
+                    return next((shown for shown in choices if shown.startswith(label)), None)
+                with bind_asker(confirm):
+                    answer = json.loads(_review_tool({"operation": "decide", **entry}, []))
+        except Exception as exc:
+            answer = {"ok": False, "message": f"Failed, still pending: {type(exc).__name__}: {exc}"}
+        results[index] = {"index": index, "ids": entry["ids"], **answer}
+        if picked == "one_by_one" and (not answer.get("ok") or "no owner choice was recorded" in answer.get("message", "")):
+            break
+    return {"ok": all(r.get("ok") for r in results), "results": results}
 
 
 def _ask_group(root: Path, g: consolidate.Group, fresh: dict, head: str) -> tuple[Optional[str], str]:
