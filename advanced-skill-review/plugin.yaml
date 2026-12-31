@@ -1,7 +1,7 @@
 name: advanced-skill-review
 label: Advanced Skill Review
 kind: standalone
-version: 1.7.20
+version: 1.7.21
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-skill-review
 image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/main/advanced-skill-review/assets/catalog-banner.png
@@ -117,6 +117,11 @@ config_schema:
     label: Reviewer profile
     description: 'A profile that explains each proposal in a daily batch first (a model run). Empty is off.'
     default: ""
+  review_now:
+    type: boolean
+    label: Review proposals immediately
+    description: 'Open the reviewer card as soon as an explanation is recorded and ask the owner when the reviewer finishes. Off keeps the daily batch and digest flow.'
+    default: false
   review_wait_hours:
     type: integer
     label: Hours to wait for the reviewer

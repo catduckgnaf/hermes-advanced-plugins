@@ -231,6 +231,61 @@ def _entry(plugin, root, key):
     return json.loads((plugin.store.data_dir(root) / "state.json").read_text())["proposals"][key]
 
 
+def test_review_now_releases_card_and_asks_owner_once_after_review(plugin, hermes, monkeypatch, sent):
+    root, prof = hermes
+    plugin.ctx.settings.update(review_first="default", review_now=True, all_profiles=True,
+                               batch_open_hour=23, explain_wait_minutes=0)
+    opened = []
+    monkeypatch.setattr(plugin.actions, "review_card", lambda *args, **kwargs:
+                        opened.append((kwargs.get("hold"), kwargs.get("release_now"))) or "t_review_now")
+    pid, _ = stage(monkeypatch, prof, "review-now")
+    plugin.ctx.profile_name = "coding"
+    assert explain(plugin, pid)["ok"]
+    entry = _entry(plugin, root, f"coding:{pid}")
+    assert entry.get("review_card") == "t_review_now" and opened == [(None, True)]
+
+    asked = []
+    monkeypatch.setattr(plugin.asker, "ask", lambda root, key, **kwargs:
+                        asked.append((key, kwargs)) or (True, "queued"))
+    plugin.ctx.profile_name = "default"
+    result = explain(plugin, pid, recommendation="Approve", what_to_check="Confirm the port check.",
+                     options=["Approve", "Reject"], corrections="")
+    assert result["ok"] and len(asked) == 1
+    assert asked[0][1]["recommended"] == "Approve"
+    assert asked[0][1]["options"][0] == "Approve"
+    assert "Revise and prepare a new proposal" in asked[0][1]["options"]
+    assert asked[0][1]["options"][0] != "Revise and prepare a new proposal"
+    assert not list((prof / "skills").rglob("SKILL.md"))
+    assert (prof / "pending" / "skills" / f"{pid}.json").exists()
+    monkeypatch.setattr(plugin, "_release_batches", lambda *args, **kwargs: None)
+    monkeypatch.setattr(plugin.asker, "answer", lambda *args, **kwargs: None)
+    cleared = []
+    monkeypatch.setattr(plugin.asker, "clear", lambda *args, **kwargs: cleared.append(args))
+    plugin.scan(root)
+    pending_entry = _entry(plugin, root, f"coding:{pid}")
+    assert pending_entry["ask_key"] and not cleared
+    assert (prof / "pending" / "skills" / f"{pid}.json").exists()
+    plugin._apply_answer(root, plugin.store.find(root, pid, profile="coding"), "Approve", {"Approve": "approve"})
+    assert list((prof / "skills").rglob("SKILL.md"))
+    assert not (prof / "pending" / "skills" / f"{pid}.json").exists()
+
+
+def test_review_now_off_keeps_daily_batch_flow(plugin, hermes, monkeypatch):
+    root, prof = hermes
+    plugin.ctx.settings.update(review_first="default", review_now=False, all_profiles=True,
+                               batch_open_hour=23, explain_wait_minutes=0)
+    holds = []
+    monkeypatch.setattr(plugin.actions, "review_card", lambda *args, **kwargs:
+                        holds.append(kwargs.get("hold")) or "t_review_daily")
+    pid, _ = stage(monkeypatch, prof, "review-daily")
+    plugin.ctx.profile_name = "coding"
+    assert explain(plugin, pid)["ok"]
+    assert holds == []
+    plugin.scan(root)
+    assert holds and holds[0] is not None
+    assert not _entry(plugin, root, f"coding:{pid}").get("review_now_asked")
+
+
 def test_review_first_goes_to_reviewer_before_owner(plugin, hermes, monkeypatch, sent):
     root, prof = hermes
     plugin.ctx.settings.update(review_first="default", review_wait_hours=24, all_profiles=True)
