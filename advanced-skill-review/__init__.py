@@ -365,7 +365,6 @@ def _ask_review_now(root: Path, rec: dict, review: dict) -> None:
         if review["content_hash"] in asked:
             return
         old_key = ent.get("ask_key") or ""
-        ent["review_now_asked"] = [*asked, review["content_hash"]]
         ent["ask_key"] = key
         ent["ask_hash"] = review["content_hash"]
         ent["ask_options"] = options_by_label
@@ -378,6 +377,16 @@ def _ask_review_now(root: Path, rec: dict, review: dict) -> None:
                       profiles=[rec["_profile"]])
     if not ok:
         log.warning("review-now question could not be queued for %s", rec["_key"])
+        return
+    with store.locked_state(root) as state:
+        ent = state["proposals"].get(rec["_key"])
+        if ent and ent.get("ask_key") == key:
+            asked = ent.get("review_now_asked") or []
+            if isinstance(asked, str):
+                asked = [asked]
+            if review["content_hash"] not in asked:
+                ent["review_now_asked"] = [*asked, review["content_hash"]]
+
 
 
 def _caller_profile() -> str:
@@ -989,6 +998,7 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
     except Exception as exc:
         log.warning("could not open held skill batches: %s", exc)
     retire, revise, fixable, answered, withdraw, lost, digest = [], [], [], [], [], [], None
+    review_now_retries = []
     unpublished, publishing = [], publish.enabled(root, _publish_cfg())
     with store.locked_state(root, wait=False) as state:
         entries, decided = state["proposals"], state.setdefault("decided", {})
@@ -1006,6 +1016,15 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
             phash = store.payload_hash(rec)  # as it is now: an edited proposal is not what was decided before
             ent.setdefault("payload_hash", phash)
             ent.setdefault("exact_hash", store.exact_hash(rec))
+            if _flag(_setting("review_now")):
+                reviewed = store.recorded_review(store.load_explanation(root, key))
+                asked_hashes = ent.get("review_now_asked") or []
+                if isinstance(asked_hashes, str):
+                    asked_hashes = [asked_hashes]
+                if (reviewed.get("content_hash") == store.content_hash(rec)
+                        and reviewed.get("content_hash") not in asked_hashes
+                        and not reviewed.get("corrections")):
+                    review_now_retries.append((rec, reviewed))
             if publishing and not (ent.get("resolved") or ent.get("applying") or ent.get("deciding")):
                 publish.note_copies(state, root, ent, rec["_profile"])
             if ent.get("ask_key") and not ent.get("ask_done"):
@@ -1117,6 +1136,11 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
         for h, d in list(decided.items()):
             if now - d.get("at", now) > KEEP_DECIDED_DAYS * 86400:
                 del decided[h]
+    for rec, review in review_now_retries:
+        try:
+            _ask_review_now(root, rec, review)
+        except Exception as exc:
+            log.warning("could not retry review-now question for %s: %s", rec["_key"], exc)
     for group in fixable:  # outside the state lock, before the digest: one that cannot go back is listed in it
         try:
             _revise_first(root, group, now=now)

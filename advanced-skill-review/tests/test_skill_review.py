@@ -270,6 +270,27 @@ def test_review_now_releases_card_and_asks_owner_once_after_review(plugin, herme
     assert not (prof / "pending" / "skills" / f"{pid}.json").exists()
 
 
+def test_review_now_retries_when_owner_question_queue_fails(plugin, hermes, monkeypatch):
+    root, prof = hermes
+    plugin.ctx.settings.update(review_first="default", review_now=True, all_profiles=True,
+                               batch_open_hour=23, explain_wait_minutes=0)
+    monkeypatch.setattr(plugin.actions, "review_card", lambda *args, **kwargs: "t_review_retry")
+    pid, _ = stage(monkeypatch, prof, "review-now-retry")
+    plugin.ctx.profile_name = "coding"
+    assert explain(plugin, pid)["ok"]
+
+    calls = []
+    monkeypatch.setattr(plugin.asker, "ask", lambda root, key, **kwargs:
+                        calls.append(key) or ((False, "temporary failure") if len(calls) == 1 else (True, "queued")))
+    plugin.ctx.profile_name = "default"
+    details = dict(recommendation="Approve", what_to_check="Confirm the port check.",
+                   options=["Approve", "Reject"], corrections="")
+    assert explain(plugin, pid, **details)["ok"]
+    plugin.scan(root)
+    assert len(calls) == 2
+    assert _entry(plugin, root, f"coding:{pid}")["review_now_asked"]
+
+
 def test_review_now_off_keeps_daily_batch_flow(plugin, hermes, monkeypatch):
     root, prof = hermes
     plugin.ctx.settings.update(review_first="default", review_now=False, all_profiles=True,
