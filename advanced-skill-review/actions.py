@@ -181,7 +181,7 @@ def release_held_batches(*, board: Optional[str], opened_before: Optional[int], 
 
 
 def review_card(key: str, reviewer: str, title: str, body: str, *, board: Optional[str], round_: int = 0,
-                hold: Optional[str] = None, budget: int = 0) -> str:
+                hold: Optional[str] = None, budget: int = 0, release_now: bool = False) -> str:
     """Add a proposal to the reviewer's open batch, or create a new batch when none is open."""
     from hermes_cli import kanban_db as kb
     conn = _conn(board)
@@ -197,6 +197,8 @@ def review_card(key: str, reviewer: str, title: str, body: str, *, board: Option
                     return task.id
             if batches:
                 _comment_once(conn, batches[0].id, marker, f"{marker}\n\n{body}")
+                if release_now and batches[0].status == "scheduled":
+                    kb.unblock_task(conn, batches[0].id)
                 return batches[0].id
             batch_body = (f"Review every skill proposal added to this batch before completing the card. "
                           f"For each proposal, inspect its diff and record why and what changes, plus a recommendation, "

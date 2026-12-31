@@ -53,7 +53,7 @@ DEFAULTS = {# Digest card: auto = only while the Advanced Inbox is not carrying 
             "apply_script": "", "all_profiles": False, "publish_repo": "skills-repo",
             # Optional: a profile (e.g. "default") that writes a neutral explanation of each proposal before
             # it reaches the digest. Its batch opens at most once a day (batch_open_hour, max_batches_per_day).
-            "review_first": "", "review_wait_hours": 24,
+            "review_first": "", "review_wait_hours": 24, "review_now": False,
             "retire_applied": True,
             # A proposal that no longer applies to the live skill is shown to the owner as such. Only with
             # revise_stale is it sent back to its profile, at most max_revision_rounds times per skill a week. The
@@ -266,16 +266,25 @@ def _explain(args: Any, **_: Any) -> str:
                 raise ValueError(f"{reviewer or 'The reviewer'} already explained this proposal; that stands")
 
         store.save_explanation(root, rec["_key"], exp, review=review, validate=validate_submission)
+        if review and _flag(_setting("review_now")):
+            _ask_review_now(root, rec, exp)
+        elif not review and reviewer and _flag(_setting("review_now")):
+            scan(root)
         note = _supersede(root, rec, str(args.get("supersedes") or "").strip())
         if reviewer and not review:
             nxt = (f"Recorded for owner review in the daily digest. {reviewer} adds a separate recommendation and "
                    f"revision guidance in its daily batch first.")
+            if _flag(_setting("review_now")):
+                nxt = f"Recorded. {reviewer} gets a review card now; the owner is asked after that review."
         elif review and exp["corrections"]:
             nxt = ("Recorded. It goes back to its author with your corrections, unless the owner already has it; the "
                    "replacement is reviewed again. Complete your batch card once every proposal on it is explained.")
         elif review:
-            nxt = ("Recorded. The owner decides from the daily digest; never approve or reject it yourself. "
-                   "Complete your batch card once every proposal on it is explained.")
+            if _flag(_setting("review_now")):
+                nxt = "Recorded. The owner gets one Clarify question for this reviewed content; never approve or reject it yourself."
+            else:
+                nxt = "Recorded. The owner decides from the daily digest; never approve or reject it yourself. "
+            nxt += "Complete your batch card once every proposal on it is explained."
         else:
             nxt = "Recorded for owner review in the daily digest."
         note += _link_note(root, rec, linked)
@@ -314,6 +323,70 @@ def _link_note(root: Path, rec: dict, linked: list[str]) -> str:
 
 def _reviewer() -> str:
     return str(_setting("review_first") or "").strip()
+
+
+def _ask_review_now(root: Path, rec: dict, review: dict) -> None:
+    """Ask once about the exact reviewer-checked payload; Clarify owns live and deferred delivery."""
+    if review.get("content_hash") != store.content_hash(rec) or review.get("corrections"):
+        return
+    group = _group_of(root, rec)
+    if not group or group.hash != review.get("group"):
+        return
+    options = _group_choices(group)
+    if not options:
+        return
+    recommendation = str(review.get("recommendation") or "").strip().casefold()
+    if not recommendation:
+        return
+    chosen = next((option for option in options
+                   if recommendation in {option["value"].casefold(), option["label"].casefold()}), None)
+    if chosen is None:
+        chosen = next((option for option in options
+                       if recommendation.startswith(option["value"].casefold())
+                       or recommendation.startswith(option["label"].casefold())), None)
+    if chosen is None:
+        return
+    labels = [option["label"] for option in options]
+    recommended = chosen["label"]
+    labels = [chosen["label"], *(label for label in labels if label != chosen["label"])]
+    question, _ = _question(root, group, {})
+    question = (f"Reviewer recommendation: {review.get('recommendation') or 'No recommendation supplied'}. "
+                f"What to check: {review.get('what_to_check') or 'No additional check supplied'}.\n\n{question}")
+    key = f"{asker.KEY_PREFIX}{rec['_key']}:{review['content_hash']}"
+    options_by_label = {option["label"]: option["value"] for option in options}
+    old_key = ""
+    with store.locked_state(root) as state:
+        ent = state["proposals"].get(rec["_key"]) or {}
+        if ent.get("decision") or ent.get("resolved"):
+            return
+        asked = ent.get("review_now_asked") or []
+        if isinstance(asked, str):  # tolerate state written by the first review-now version
+            asked = [asked]
+        if review["content_hash"] in asked:
+            return
+        old_key = ent.get("ask_key") or ""
+        ent["ask_key"] = key
+        ent["ask_hash"] = review["content_hash"]
+        ent["ask_options"] = options_by_label
+        ent["review_now_recommended"] = recommended
+    if old_key and old_key != key:
+        asker.clear(root, old_key)
+    profile = str(_setting("digest_profile") or "default")
+    ok, _ = asker.ask(root, key, title=f"Skill proposal: {store.skill_names(rec)}", text=question,
+                      options=labels, recommended=recommended, profile=profile,
+                      profiles=[rec["_profile"]])
+    if not ok:
+        log.warning("review-now question could not be queued for %s", rec["_key"])
+        return
+    with store.locked_state(root) as state:
+        ent = state["proposals"].get(rec["_key"])
+        if ent and ent.get("ask_key") == key:
+            asked = ent.get("review_now_asked") or []
+            if isinstance(asked, str):
+                asked = [asked]
+            if review["content_hash"] not in asked:
+                ent["review_now_asked"] = [*asked, review["content_hash"]]
+
 
 
 def _caller_profile() -> str:
@@ -376,7 +449,10 @@ def _on_tool_result(tool_name: str = "", result: Any = None, **_: Any) -> Option
         return None
     data["next_step"] = NEXT_STEP.format(pid=data["pending_id"])
     if _reviewer():
-        data["next_step"] += f" {_reviewer()} also explains it in its daily batch; no review card is needed."
+        if _flag(_setting("review_now")):
+            data["next_step"] += f" {_reviewer()} receives a review card immediately after you explain it."
+        else:
+            data["next_step"] += f" {_reviewer()} also explains it in its daily batch; no review card is needed."
     return json.dumps(data, ensure_ascii=False)
 
 
@@ -922,6 +998,7 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
     except Exception as exc:
         log.warning("could not open held skill batches: %s", exc)
     retire, revise, fixable, answered, withdraw, lost, digest = [], [], [], [], [], [], None
+    review_now_retries = []
     unpublished, publishing = [], publish.enabled(root, _publish_cfg())
     with store.locked_state(root, wait=False) as state:
         entries, decided = state["proposals"], state.setdefault("decided", {})
@@ -939,18 +1016,33 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
             phash = store.payload_hash(rec)  # as it is now: an edited proposal is not what was decided before
             ent.setdefault("payload_hash", phash)
             ent.setdefault("exact_hash", store.exact_hash(rec))
+            if _flag(_setting("review_now")):
+                reviewed = store.recorded_review(store.load_explanation(root, key))
+                asked_hashes = ent.get("review_now_asked") or []
+                if isinstance(asked_hashes, str):
+                    asked_hashes = [asked_hashes]
+                if (reviewed.get("content_hash") == store.content_hash(rec)
+                        and reviewed.get("content_hash") not in asked_hashes
+                        and not reviewed.get("corrections")):
+                    review_now_retries.append((rec, reviewed))
             if publishing and not (ent.get("resolved") or ent.get("applying") or ent.get("deciding")):
                 publish.note_copies(state, root, ent, rec["_profile"])
             if ent.get("ask_key") and not ent.get("ask_done"):
-                # A per-proposal Telegram ask from before 1.5.2: honour an answer already given, else take
-                # the buttons off; from now on the daily digest is the only prompt.
+                if ent.get("review_now_asked") and ent.get("ask_hash") != store.content_hash(rec):
+                    withdraw.append(ent.pop("ask_key"))
+                    ent.pop("ask_options", None)
+                    ent.pop("ask_hash", None)
+                    continue  # the owner was asked about different content; wait for its review
+                # Legacy one-off asks are withdrawn when unanswered. Review-now questions remain open until
+                # the owner answers or Clarify expires them; the proposal still appears in the next digest.
                 picked = asker.answer(root, ent["ask_key"])
                 if picked:
                     ent["ask_done"] = picked
                     answered.append((rec, picked, dict(ent.get("ask_options") or {})))
                     continue
-                withdraw.append(ent.pop("ask_key"))
-                ent.pop("ask_options", None)
+                if not ent.get("review_now_asked"):
+                    withdraw.append(ent.pop("ask_key"))
+                    ent.pop("ask_options", None)
             if _cut_off(ent, now) and _still_approved(state, ent, rec):
                 lost.append(rec)
             if ent.get("resolved") or ent.get("decision") or ent.get("apply_failure"):
@@ -1012,8 +1104,10 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
             try:
                 ent["review_card"] = actions.review_card(
                     key, reviewer, f"Explain skill proposal: {rec['_profile']}/{store.skill_names(rec)}",
-                    brief, board=board, round_=rounds, hold=_batch_hold(now),
-                    budget=max(0, _int("max_batches_per_day")))
+                    brief, board=board, round_=rounds,
+                    hold=None if _flag(_setting("review_now")) else _batch_hold(now),
+                    budget=0 if _flag(_setting("review_now")) else max(0, _int("max_batches_per_day")),
+                    release_now=_flag(_setting("review_now")))
                 ent["review_board"] = board
                 ent["review_round"] = rounds
                 if group.combined:
@@ -1042,6 +1136,11 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
         for h, d in list(decided.items()):
             if now - d.get("at", now) > KEEP_DECIDED_DAYS * 86400:
                 del decided[h]
+    for rec, review in review_now_retries:
+        try:
+            _ask_review_now(root, rec, review)
+        except Exception as exc:
+            log.warning("could not retry review-now question for %s: %s", rec["_key"], exc)
     for group in fixable:  # outside the state lock, before the digest: one that cannot go back is listed in it
         try:
             _revise_first(root, group, now=now)

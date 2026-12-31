@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.21
+
+- **Optional `review_now` mode.** With `review_first` configured, the review card opens as soon as the author explains a proposal instead of waiting for `batch_open_hour`. After the reviewer records a recommendation for the exact current content, the owner gets one Advanced Clarify question; concrete corrections still go back to the author first. An unanswered question leaves the proposal pending for the next digest. The default is off, preserving the daily batch and digest flow.
+
 ## 1.7.20
 
 - **Batch daily decisions with one owner confirmation.** `skill_review_daily` accepts `operation=decide_many` with individually fingerprinted decisions. The owner can apply all recommendations, continue one by one, or cancel; typed batch comments leave everything pending. Invalid or failed entries are reported individually without discarding valid entries. Concrete `revise_prepare` corrections still go straight back to the author. Single `decide` is unchanged.
