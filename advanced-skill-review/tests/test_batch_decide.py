@@ -91,3 +91,31 @@ def test_batch_conflict_choice_uses_one_confirmation(plugin, hermes, monkeypatch
     assert len(questions) == 1 and result["results"][0]["ok"]
     assert "Alpha second." in skill.read_text() and "Alpha first." not in skill.read_text()
     assert not list((profile / "pending/skills").glob("*.json"))
+
+
+def test_one_by_one_marks_later_entries_unattempted_after_no_owner_choice(plugin, hermes, monkeypatch, daily):
+    root, profile = hermes
+    ids = [stage_skill(monkeypatch, profile, f"batch-stop-{index}") for index in range(3)]
+    tick(plugin, root, 9, 8)
+    entries = [item for item in plugin.daily.listing(root)["items"] if item["kind"] == "skill"]
+    assert len(entries) == 3
+    from hermes_cli.plugin_choices import bind_asker
+    asked = []
+
+    def asker(question, choices):
+        asked.append(question)
+        if len(asked) == 1:
+            return next(label for label in choices if label.startswith("Go through them one by one"))
+        return None
+
+    args = {"operation": "decide_many", "decisions": [
+        {"ids": item["ids"], "fingerprint": item["fingerprint"], "choice": "approve"}
+        for item in entries]}
+    with bind_asker(asker):
+        result = json.loads(plugin.daily.review_tool(args))
+
+    assert len(asked) == 2
+    assert "no owner choice" in result["results"][0]["message"]
+    assert all(not (profile / "pending/skills" / f"{pid}.json").exists() is False for pid in ids)
+    assert all(result["results"][index]["ok"] is False for index in (1, 2))
+    assert all("not attempted" in result["results"][index]["message"].lower() for index in (1, 2))

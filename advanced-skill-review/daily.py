@@ -891,7 +891,7 @@ def _decide_many(root: Path, args: dict, typed: list[str]) -> dict:
     if picked == "cancel" or picked not in ("apply_all", "one_by_one"):
         return {"ok": True, "results": results, "message": "Batch left pending; no owner choice was recorded."}
     from hermes_cli.plugin_choices import bind_asker
-    for index, entry, kind, item in ready:
+    for ready_position, (index, entry, kind, item) in enumerate(ready):
         try:
             if picked == "one_by_one":
                 answer = json.loads(_review_tool({"operation": "decide", **entry}, []))
@@ -906,6 +906,13 @@ def _decide_many(root: Path, args: dict, typed: list[str]) -> dict:
             answer = {"ok": False, "message": f"Failed, still pending: {type(exc).__name__}: {exc}"}
         results[index] = {"index": index, "ids": entry["ids"], **answer}
         if picked == "one_by_one" and (not answer.get("ok") or "no owner choice was recorded" in answer.get("message", "")):
+            for pending_index, pending_entry, _, _ in ready[ready_position + 1:]:
+                results[pending_index] = {
+                    "index": pending_index,
+                    "ids": pending_entry["ids"],
+                    "ok": False,
+                    "message": "Not attempted; an earlier decision failed or received no owner choice.",
+                }
             break
     return {"ok": all(r.get("ok") for r in results), "results": results}
 
