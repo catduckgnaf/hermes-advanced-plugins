@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.20
+
+- **Batch daily decisions with one owner confirmation.** `skill_review_daily` accepts `operation=decide_many` with individually fingerprinted decisions. The owner can apply all recommendations, continue one by one, or cancel; typed batch comments leave everything pending. Invalid or failed entries are reported individually without discarding valid entries. Concrete `revise_prepare` corrections still go straight back to the author. Single `decide` is unchanged.
+
 ## 1.7.19
 
 - **A draft that only needs corrections goes back to its author before you are asked.** In Review all, the agent passes its concrete `corrections`; with `review_first`, the reviewer records them. The author gets one revision request with them, the original leaves your queue, and the replacement is reviewed again before you decide it. Nothing is applied or approved on the way. A review without corrections, or one written for different content, never sends anything back by itself.
