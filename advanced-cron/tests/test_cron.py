@@ -161,15 +161,18 @@ def test_failure_after_an_answer_reopens_the_same_job_question(plugin, failing, 
     assert last[last.index("--key") + 1] == key and "--reopen" in last
 
 
-def test_owner_ack_closes_without_rewriting_the_message(plugin, failing, ledger):
+def test_owner_ack_clears_the_question_without_asking_again(plugin, failing, ledger):
+    """A Clarify Ack closes the incident and removes the question; it does not post a new one."""
     root, prof, inc = failing
     plugin.scan(root)
     key = asks(plugin)[0][asks(plugin)[0].index("--key") + 1]
     plugin.runner.rows[key] = {"key": key, "state": "acked", "answered_at": None}
+    before_asks = len(asks(plugin))
     plugin.scan(root)
-    ledger.ack(prof, inc)  # what `hermes cron incidents ack` does
+    ledger.ack(prof, inc)  # what `hermes cron incidents ack` does; the scan above already closed it
     plugin.scan(root)
-    assert not plugin.runner.named("clarify", "clear")
+    assert plugin.runner.named("clarify", "clear") == [["clarify", "clear", "--key", key]]
+    assert len(asks(plugin)) == before_asks
 
 
 def test_plain_text_fallback(plugin, failing, ledger):

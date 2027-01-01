@@ -146,13 +146,57 @@ def test_tap_older_than_an_announced_repeat_asks_again(plugin, spent, ledger):
 def test_button_tap_posts_one_notice_that_desktop_is_not_dismissed(plugin, spent):
     root, prof, inc, run_id = spent
     plugin.scan(root)
-    tap_ack(plugin)
+    key = tap_ack(plugin)
     plugin.runner.calls.clear()
     plugin.scan(root)
     plugin.scan(root)
     [notice] = plugin.runner.named("advanced-inbox", "notify")
     assert "NOT dismissed in Desktop" in notice[-1] and run_id in notice[-1]
+    assert "Its question is cleared." in notice[-1] and "could NOT be cleared" not in notice[-1]
+    assert plugin.runner.named("clarify", "clear") == [["clarify", "clear", "--key", key]]
     assert notice[notice.index("--level") + 1] == "info" and len(acks(plugin)) == 1
+
+
+def test_button_ack_does_not_clear_the_question_while_a_sibling_is_open(plugin, spent, ledger):
+    root, prof, inc, _run = spent
+    plugin.scan(root)
+    sibling = ledger.fail(prof, JOB_ID, "ValueError: something else")
+    plugin.scan(root)
+    tap_ack(plugin)
+    plugin.runner.calls.clear()
+    plugin.scan(root)
+    assert incident(plugin, prof, sibling)["state"] == "closed"
+    assert incident(plugin, prof, inc)["state"] in plugin.core.OPEN
+    assert not plugin.runner.named("clarify", "clear")
+    assert all("Its question is cleared." not in c[-1] for c in plugin.runner.named("advanced-inbox", "notify"))
+
+
+def test_button_ack_reports_a_failed_clear_and_retries_it(plugin, spent, monkeypatch):
+    root, prof, inc, _run = spent
+    plugin.scan(root)
+    key = tap_ack(plugin)
+    real = plugin.run
+
+    def fail_clear(*args, timeout=120):
+        if args[:2] == ("clarify", "clear"):
+            plugin.runner.calls.append(list(args))
+            return False, "clarify down"
+        return real(*args, timeout=timeout)
+
+    monkeypatch.setattr(plugin, "run", fail_clear)
+    plugin.runner.calls.clear()
+    plugin.scan(root)
+    [notice] = plugin.runner.named("advanced-inbox", "notify")
+    assert "could NOT be cleared" in notice[-1] and "Its question is cleared." not in notice[-1]
+    assert notice[notice.index("--title") + 1].startswith("Acknowledged, question not cleared")
+    assert incident(plugin, prof, inc)["state"] == "closed"
+    assert plugin.runner.named("clarify", "clear") == [["clarify", "clear", "--key", key]]
+    monkeypatch.setattr(plugin, "run", real)
+    plugin.scan(root)
+    clears = plugin.runner.named("clarify", "clear")
+    assert clears == [["clarify", "clear", "--key", key], ["clarify", "clear", "--key", key]]
+    bodies = [c[-1] for c in plugin.runner.named("advanced-inbox", "notify")]
+    assert any("Its question is cleared." in body and "could NOT be cleared" not in body for body in bodies)
 
 
 def test_a_different_open_failure_keeps_its_question(plugin, spent, ledger):

@@ -398,7 +398,7 @@ def _reconcile_in_flight(root: Path, st: dict, now: float) -> None:
 
 
 def _clear_clarify_for_job(st: dict, ent: dict, profile: str, job_id: str) -> Optional[bool]:
-    """Clear the Clarify question for ``profile+job_id`` when acked outside Clarify. None: there is none."""
+    """Clear the Clarify question for ``profile+job_id``. None: there is none. False: the clear did not succeed."""
     job_rec = _job_record(st, profile, job_id)
     key = ent.get("key") or job_rec.get("key")
     if key and (ent.get("via") == "clarify" or job_rec.get("key")):
@@ -474,23 +474,43 @@ def _ack(root: Path, st: dict, ent: dict, job_rec: dict, home: Path, inc: dict, 
         parts.append("The same error happened again in that moment, and Hermes silenced that failure too.")
     elif already and expected != current:
         parts.append(f"The same error happened again since ({core.when(inc['last_seen_at'])}); Hermes keeps it silent.")
+    question_failed = False
     if any(i["id"] != incident_id and i["job_id"] == job_id and i["state"] in core.OPEN for i in incidents):
         parts.append("Another failure of this job is still open.")
-    elif origin != "clarify" and not receipt.get("question_cleared"):
+    elif not receipt.get("question_cleared"):
         cleared = _clear_clarify_for_job(st, ent, profile, job_id)
         receipt["question_cleared"] = cleared is not False
-        if cleared is not None:
-            parts.append("Its question is cleared." if cleared else "Its question could NOT be cleared; try again.")
+        if cleared is False:
+            question_failed = True
+            parts.append("Its question could NOT be cleared; try again.")
+        elif cleared is not None:
+            parts.append("Its question is cleared.")
     shown, desktop = _desktop_report(home, job_id)
     parts.append(desktop)
     msg = " ".join(parts)
     core.save_state(root, st)
-    if origin == "clarify" and shown and not receipt.get("noticed"):
-        # A button tap has no reply of its own, and its message only says acknowledged.
-        receipt["noticed"] = _notice(f"Acknowledged, still in Desktop: {core.label(profile)} / {job_id}", msg,
-                                     key=core.job_notice_key(profile, job_id), profile=profile)
-        core.save_state(root, st)
-    return True, msg
+    # A button tap has no reply of its own. Say when Desktop still lists the run, and never claim the
+    # question was cleared when it was not. A later pass replaces a failure notice once the clear works.
+    if origin == "clarify":
+        if question_failed:
+            kind = "failed"
+        elif shown:
+            kind = "shown"
+        elif receipt.get("notice_kind") == "failed":
+            kind = "cleared"
+        else:
+            kind = None
+        if kind and kind != receipt.get("notice_kind"):
+            title = {
+                "failed": f"Acknowledged, question not cleared: {core.label(profile)} / {job_id}",
+                "shown": f"Acknowledged, still in Desktop: {core.label(profile)} / {job_id}",
+                "cleared": f"Question cleared: {core.label(profile)} / {job_id}",
+            }[kind]
+            if _notice(title, msg, key=core.job_notice_key(profile, job_id), profile=profile):
+                receipt["notice_kind"] = kind
+                receipt["noticed"] = True
+                core.save_state(root, st)
+    return not question_failed, msg
 
 
 def _record_blocked_notice(root: Path, st: dict, ent: dict, sig: dict, title: str, text: str) -> bool:
@@ -1026,8 +1046,8 @@ def _recovered(st: dict, ent: dict, profile: str, inc: dict, rows: dict) -> None
     if ent.get("via") == "clarify" or job_rec.get("key"):
         key = ent.get("key") or job_rec.get("key")
         state = (rows.get(key) or {}).get("state") if key else None
-        # Clear Clarify on verified recovery OR when acked outside Clarify (/cron-review ack), as 1.2.5 does.
-        # Leave alone if already resolved, or if Clarify's own Ack closed it (message already says Acknowledged).
+        # ``_ack`` clears a Clarify-button question, including a failed clear's retry. The row snapshot
+        # for this pass was taken before that, so a row that still says acked is not cleared again here.
         if key and state != "resolved" and not (state == "acked" and inc["state"] == "closed"):
             ok, _ = run("clarify", "clear", "--key", key)
             if ok and job_rec.get("key") == key:
@@ -1145,7 +1165,9 @@ def sync_answers(st: dict, root: Path, rows: dict, now: Optional[float] = None) 
     ordered = sorted(st["incidents"].values(), key=lambda e: str(e.get("last_seen") or ""), reverse=True)
     for ent in ordered:
         key = ent.get("key") or ""
-        if not key or key in processed_keys or ent.get("via") != "clarify" or ent.get("done"):
+        question_left = (ent.get("ack") or {}).get("question_cleared") is False
+        if (not key or key in processed_keys or ent.get("via") != "clarify"
+                or (ent.get("done") and not question_left)):
             continue
         row = rows.get(key)
         if not row:
@@ -1216,7 +1238,8 @@ def sync_answers(st: dict, root: Path, rows: dict, now: Optional[float] = None) 
                          f"(no automatic action taken):\n{shown}"),
                         level="warning", key=core.revise_notice_key(ent["profile"], ent["job_id"]),
                         profile=ent["profile"])
-        elif row.get("state") == "acked" and not ent.get("acked"):
+        elif row.get("state") == "acked" and (
+                not ent.get("acked") or (ent.get("ack") or {}).get("question_cleared") is False):
             ack_sig = _ack_sig(key, row)
             if _is_answer_handled(ent, ack_sig, job_rec):
                 continue

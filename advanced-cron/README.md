@@ -37,7 +37,7 @@ The Ack button, `/cron-review ack` and `hermes advanced-cron ack` do the same th
 | Where | After Ack |
 | --- | --- |
 | Hermes incident (`hermes cron incidents`) | Closed. Hermes stays silent about this exact error on this job. |
-| Advanced Clarify question, also on the Advanced Inbox page | Cleared, unless another incident of the job is still open |
+| Advanced Clarify question, also on the Advanced Inbox page | Cleared, unless another incident of the job is still open. If the clear fails, the reply says so and does not claim it was cleared; the next pass tries again |
 | Plain-text notice (no Advanced Clarify) | Cannot be edited; no more reminders for it |
 | Hermes Desktop: Routines, Needs attention, and the agent's mark in the sidebar | **Not dismissed.** The reply names the run that keeps it there. After a button tap you get that as a notice. |
 | Run history, job, schedule | Unchanged. An Ack is never reported as a recovery. |
