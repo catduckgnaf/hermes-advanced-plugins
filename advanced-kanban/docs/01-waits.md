@@ -4,7 +4,11 @@ A worker calls `kanban_wait_then` with the condition, a deadline and what the ne
 
 The gateway pass runs at most every 30 seconds per board, on a short-lived background thread, so a slow `gh` call does not hold the dispatcher. GitHub waits (`ci`, `run`, `review`, `merged`) are checked at most every 2 minutes. Time waits are checked on every pass. `gh` is read-only. The plugin does not write to GitHub.
 
-When the condition is met or the deadline passes, the plugin comments with the outcome and the `then` instructions, unblocks that card back to Ready, and removes the wait record. The release comment writes PR links as `owner/repo#N`. It does not get the card past core's `active_pr` respawn guard, which holds a Ready card for 24 hours after a comment that contains a GitHub PR URL, unless a handoff follows it. Core decides when the released card respawns. A released wait on a card that already links a PR can sit in Ready for up to 24 hours before a worker picks it up. The plugin does not write an assignment event to get past that guard. Core refuses to count a same-profile re-assign as a handoff. A release that should count sooner belongs in core; see [NousResearch/hermes-agent#146101](https://github.com/NousResearch/hermes-agent/issues/146101).
+When the condition is met or the deadline passes, the plugin comments with the outcome and the `then` instructions, unblocks that card back to Ready, and removes the wait record. The release comment writes PR links as `owner/repo#N`.
+
+Core's `active_pr` respawn guard holds a Ready card for 24 hours after a comment that contains a full GitHub PR URL. If the card has such a comment, the release first unassigns it and assigns it back to the same profile with core's `assign_task`, which core accepts as a handoff. This adds two `assigned` events to the card. It happens while the card is still Scheduled, so nothing can pick it up in between. The assignee is saved in the wait record first; if the gateway stops halfway, the next pass restores it. A rate-limit backoff release does the same.
+
+The guard still applies to cards the plugin did not release, including a card you unblock yourself, and to a PR link posted after the release. Write PRs as `owner/repo#N` in card comments to avoid the hold.
 
 The next worker reads the release comment and continues the same card. Ready means the card is eligible for stock Kanban to pick up, not that a worker starts immediately.
 
