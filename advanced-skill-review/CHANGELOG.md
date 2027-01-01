@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.22
+
+- **The plugin is now called Advanced Review**, because it covers memory as well as skills. Only the displayed name and the daily item's title change. The plugin id `advanced-skill-review`, `/skill-review`, the tools, settings, stored data and Kanban card titles stay as they are.
+- **New setting `include_memory`, default `true`.** Staged memory writes are asked beside skills, as before. Set it to `false` and they are no longer asked or listed here: open questions are withdrawn after any answer you already gave is applied, and the proposals stay pending for `/memory`. Nothing is approved or rejected by changing it.
+- **New setting `review_criteria`.** The reviewer's batch (daily and `review_now`) and Review all now weigh the same short criteria and give one short reason. Your own text replaces the built-in criteria. This adds no model call.
+
 ## 1.7.21
 
 - **Optional `review_now` mode.** With `review_first` configured, the review card opens as soon as the author explains a proposal instead of waiting for `batch_open_hour`. After the reviewer records a recommendation for the exact current content, the owner gets one Advanced Clarify question; concrete corrections still go back to the author first. An unanswered question leaves the proposal pending for the next digest. The default is off, preserving the daily batch and digest flow.

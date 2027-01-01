@@ -8,7 +8,7 @@ A worker could finish its part of a PR and still need me to come back when CI fi
 | --- | --- |
 | Park a card until CI, a review, a merge, or a time | [Advanced Kanban](advanced-kanban/) |
 | Answer a worker's question after its session has ended | [Advanced Clarify](advanced-clarify/) |
-| See what a proposed skill or memory change does before you decide | [Advanced Skill Review](advanced-skill-review/) |
+| See what a proposed skill or memory change does before you decide | [Advanced Review](advanced-skill-review/) |
 | Hear about a failed scheduled job and decide what to do | [Advanced Cron](advanced-cron/) |
 | Deal with those notices and questions in Hermes Desktop | [Advanced Inbox](advanced-inbox/) |
 | Compact in seconds on a local model, and never keep a summary that isn't one | [Advanced Compression](advanced-compression/) |
@@ -43,7 +43,7 @@ Ready means eligible for stock Kanban to pick up, not that a worker starts immed
 
 ### See what a proposal changes before approving it
 
-[Advanced Skill Review](advanced-skill-review/) puts the proposed change and the agent's reason in front of you. If the agent didn't supply a reason, the review says so. Approve or reject in `/skill-review` or through the supported Inbox setup. You make the decision. The optional publisher can open a PR on supported managed-copy setups; it doesn't merge it. Read the publishing defaults before enabling it.
+[Advanced Review](advanced-skill-review/) puts the proposed change and the agent's reason in front of you. If the agent didn't supply a reason, the review says so. Approve or reject in `/skill-review` or through the supported Inbox setup. You make the decision. The optional publisher can open a PR on supported managed-copy setups; it doesn't merge it. Read the publishing defaults before enabling it.
 
 ### Find out when a routine fails
 

@@ -110,7 +110,7 @@ def test_real_inbox_chat_answer_crosses_the_hub_seam(plugin, tmp_path):
 
     result = hub.chat_action(KEY, "review", 1)
 
-    assert result == {"ok": True, "profile": "coding", "prompt": plugin.daily.CHAT_PROMPT}
+    assert result == {"ok": True, "profile": "coding", "prompt": plugin.daily.chat_prompt()}
     assert result["prompt"].strip()
 
 
@@ -126,7 +126,7 @@ def test_nothing_before_the_hour_then_one_item_for_every_profile(plugin, hermes,
     tick(plugin, root, 9, 22)
     [(title, text, kw)] = items(daily)
     assert len(daily["notices"]) == 1 and daily["asks"] == []
-    assert title == "Skill review: 3 to decide" and "2 skill decisions and 1 memory decision" in text
+    assert title == "Advanced Review: 3 to decide" and "2 skill decisions and 1 memory decision" in text
     assert "tea-timer (coding)" in text and "plant-care (default)" in text and "Prefers green tea." in text
     assert kw["route"] == "inbox" and kw["actions"] == CHAT and kw["level"] == "info"
 
@@ -164,7 +164,7 @@ def test_the_next_day_updates_the_same_notice(plugin, hermes, monkeypatch, daily
     tick(plugin, root, 9, 12)
     assert len(items(daily)) == 1
     tick(plugin, root, 10, 8)
-    assert [t for t, _, _ in items(daily)] == ["Skill review: 1 to decide", "Skill review: 2 to decide"]
+    assert [t for t, _, _ in items(daily)] == ["Advanced Review: 1 to decide", "Advanced Review: 2 to decide"]
 
 
 def test_nothing_waiting_and_nothing_failed_posts_nothing(plugin, hermes, daily):
@@ -246,7 +246,7 @@ def test_a_problem_alone_is_an_item_without_a_button(plugin, hermes, daily):
     plugin._tell_owner(root, "Publish problem: plant-care")
     tick(plugin, root, 9, 8)
     [(title, text, kw)] = items(daily)
-    assert title == "Skill review: 1 problem" and "plant-care" in text and kw["actions"] is None
+    assert title == "Advanced Review: 1 problem" and "plant-care" in text and kw["actions"] is None
 
 
 def test_review_walks_skills_memory_then_failures_and_resolves(plugin, hermes, monkeypatch, daily):
@@ -266,7 +266,7 @@ def test_review_walks_skills_memory_then_failures_and_resolves(plugin, hermes, m
     assert "Likes ferns." in (prof / "memories" / "MEMORY.md").read_text()
     assert skill in out and note in out and failed in out and "Every decision of this review is made." in out
     title, _, kw = items(daily)[-1]
-    assert title == "Skill review: all decided" and kw["level"] == "success" and kw["actions"] is None
+    assert title == "Advanced Review: all decided" and kw["level"] == "success" and kw["actions"] is None
     count = len(items(daily))
     tick(plugin, root, 9, 12)
     assert len(items(daily)) == count
@@ -286,7 +286,7 @@ def test_a_retry_that_fails_again_stays_in_the_open_review(plugin, hermes, monke
     assert len(asked) == 1 and "1 decision still waiting" in out and "failed since" not in out
     tick(plugin, root, 9, 9)
     title, text, kw = items(daily)[-1]
-    assert title == "Skill review: 1 left to decide" and "still locked" in text and kw["actions"] == CHAT
+    assert title == "Advanced Review: 1 left to decide" and "still locked" in text and kw["actions"] == CHAT
     out, asked = run_review(plugin, monkeypatch, ["Retry"], "daily")
     assert "still locked" in asked[0][0] and "Every decision of this review is made." in out
     assert items(daily)[-1][2]["level"] == "success" and pending(root) == []
@@ -307,7 +307,7 @@ def test_the_item_waits_for_a_retry_that_is_still_being_applied(plugin, hermes, 
             applies(plugin, m, False)
         started[0]()
     tick(plugin, root, 9, 8, 20)
-    assert [t for t, _, _ in items(daily)[1:]] == ["Skill review: all decided" if ok else "Skill review: 1 left to decide"]
+    assert [t for t, _, _ in items(daily)[1:]] == ["Advanced Review: all decided" if ok else "Advanced Review: 1 left to decide"]
     assert "retrying" not in str(saved(root)["proposals"])
 
 
@@ -319,11 +319,11 @@ def test_a_retry_that_fails_after_the_count_was_posted_updates_it(plugin, hermes
     started = []
     monkeypatch.setattr(plugin, "_spawn_apply", started.append)
     run_review(plugin, monkeypatch, ["Skip", "Retry"], "daily")
-    assert items(daily)[-1][0] == "Skill review: 1 left to decide"
+    assert items(daily)[-1][0] == "Advanced Review: 1 left to decide"
     applies(plugin, monkeypatch, False)
     started[0]()
     tick(plugin, root, 9, 8, 10)
-    assert items(daily)[-1][0] == "Skill review: 2 left to decide"
+    assert items(daily)[-1][0] == "Advanced Review: 2 left to decide"
 
 
 def test_stopping_keeps_the_rest_and_reopening_continues(plugin, hermes, monkeypatch, daily):
@@ -334,7 +334,7 @@ def test_stopping_keeps_the_rest_and_reopening_continues(plugin, hermes, monkeyp
     assert len(asked) == 3 and pending(root) == sorted([second, third])
     assert "No answer; stopped." in out and "2 decisions still waiting" in out
     title, _, kw = items(daily)[-1]
-    assert title == "Skill review: 2 left to decide" and kw["actions"] == CHAT
+    assert title == "Advanced Review: 2 left to decide" and kw["actions"] == CHAT
     out, asked = run_review(plugin, monkeypatch, ["Reject", "Reject"], "daily")
     assert len(asked) == 2 and "plant-care" in asked[0][0] and pending(root) == []
     assert items(daily)[-1][2]["level"] == "success"
@@ -349,7 +349,7 @@ def test_late_arrivals_wait_for_the_next_day(plugin, hermes, monkeypatch, daily)
     assert len(asked) == 1 and pending(root) == [late] and "1 proposal staged" in out
     assert items(daily)[-1][2]["level"] == "success"
     tick(plugin, root, 10, 8)
-    assert items(daily)[-1][0] == "Skill review: 1 to decide"
+    assert items(daily)[-1][0] == "Advanced Review: 1 to decide"
 
 
 def test_a_late_change_to_the_same_skill_moves_the_decision(plugin, hermes, monkeypatch, daily):
@@ -376,7 +376,7 @@ def test_a_moved_decision_is_not_called_decided(plugin, hermes, monkeypatch, dai
     tick(plugin, root, 9, 8)
     second = patch(monkeypatch, root, "Bravo step.", "Bravo step, logged.")
     tick(plugin, root, 9, 9)
-    closed(daily, "Skill review: 1 moved to the next review", "You approved or rejected nothing",
+    closed(daily, "Advanced Review: 1 moved to the next review", "You approved or rejected nothing",
            "1 decision moved to the next daily review")
     out, asked = run_review(plugin, monkeypatch, ["Approve"], "daily")
     assert asked == [] and "You approved or rejected nothing" in out and out.count("moved") == 1
@@ -384,7 +384,7 @@ def test_a_moved_decision_is_not_called_decided(plugin, hermes, monkeypatch, dai
     assert pending(root) == sorted([first, second])
     tick(plugin, root, 10, 8)
     title, text, kw = items(daily)[-1]
-    assert title == "Skill review: 1 to decide" and "2 changes together" in text and kw["actions"] == CHAT
+    assert title == "Advanced Review: 1 to decide" and "2 changes together" in text and kw["actions"] == CHAT
 
 
 def test_a_moved_memory_decision_is_not_called_decided(plugin, hermes, monkeypatch, daily):
@@ -394,7 +394,7 @@ def test_a_moved_memory_decision_is_not_called_decided(plugin, hermes, monkeypat
     tick(plugin, root, 9, 8)
     replace(monkeypatch, root, "Likes ferns.", "Likes small ferns.")
     tick(plugin, root, 9, 9)
-    closed(daily, "Skill review: 1 moved to the next review", "You approved or rejected nothing")
+    closed(daily, "Advanced Review: 1 moved to the next review", "You approved or rejected nothing")
     assert len(pending(root, "memory")) == 2
 
 
@@ -410,7 +410,7 @@ def test_decided_and_moved_are_both_counted(plugin, hermes, monkeypatch, daily, 
     assert len(items(daily)) == 1  # one is still left: the notice and its button stay
     out, asked = run_review(plugin, monkeypatch, [pick], "daily")
     assert len(asked) == 1 and "1 decided; 1 decision moved" in out and "Every decision" not in out
-    closed(daily, "Skill review: 1 decided, 1 moved to the next review", "1 decided; 1 decision moved")
+    closed(daily, "Advanced Review: 1 decided, 1 moved to the next review", "1 decided; 1 decision moved")
     assert len(pending(root)) == 2
 
 
@@ -423,7 +423,7 @@ def test_a_retired_decision_is_not_called_decided(plugin, hermes, monkeypatch, d
     live.write_text(SKILL.format(n="tea-timer"))
     tick(plugin, root, 9, 9)
     assert pending(root) == []
-    closed(daily, "Skill review: 1 closed automatically", "already applied")
+    closed(daily, "Advanced Review: 1 closed automatically", "already applied")
 
 
 def test_a_withdrawn_decision_is_not_called_decided(plugin, hermes, monkeypatch, daily):
@@ -433,7 +433,7 @@ def test_a_withdrawn_decision_is_not_called_decided(plugin, hermes, monkeypatch,
     (root / "pending" / "skills" / f"{pid}.json").unlink()
     (root / "pending" / "memory" / f"{note}.json").unlink()
     tick(plugin, root, 9, 9)
-    closed(daily, "Skill review: 2 closed elsewhere", "2 approved, rejected or withdrawn outside this review")
+    closed(daily, "Advanced Review: 2 closed elsewhere", "2 approved, rejected or withdrawn outside this review")
 
 
 def test_changes_decided_together_count_once(plugin, hermes, monkeypatch, daily):
@@ -445,7 +445,7 @@ def test_changes_decided_together_count_once(plugin, hermes, monkeypatch, daily)
     tick(plugin, root, 9, 8)
     (root / "pending" / "skills" / f"{pid}.json").unlink()
     run_review(plugin, monkeypatch, ["Approve"], "daily")
-    closed(daily, "Skill review: 1 decided, 1 closed elsewhere")
+    closed(daily, "Advanced Review: 1 decided, 1 closed elsewhere")
 
 
 @pytest.mark.parametrize("kind", ["skill", "memory"])
@@ -464,7 +464,7 @@ def test_a_gateway_that_looks_while_an_answer_is_applied(plugin, hermes, monkeyp
     monkeypatch.setattr(module, name, slow)
     run_review(plugin, monkeypatch, ["Reject"], "daily")
     assert len(items(daily)) == 2
-    closed(daily, "Skill review: all decided", level="success")
+    closed(daily, "Advanced Review: all decided", level="success")
 
 
 def test_a_failed_approval_closed_elsewhere_is_not_called_decided(plugin, hermes, monkeypatch, daily):
@@ -473,7 +473,7 @@ def test_a_failed_approval_closed_elsewhere_is_not_called_decided(plugin, hermes
     tick(plugin, root, 9, 8)
     (root / "pending" / "skills" / f"{pid}.json").unlink()
     tick(plugin, root, 9, 9)
-    closed(daily, "Skill review: 1 closed elsewhere")
+    closed(daily, "Advanced Review: 1 closed elsewhere")
 
 
 def test_a_review_of_problems_alone_has_no_decisions(plugin, hermes, monkeypatch, daily):
@@ -790,7 +790,7 @@ def test_daily_revision_choice_prepares_one_proposal_without_applying(plugin, he
     assert len(revision_requests) == 1 and entry["revision"]["card"] == "t_manual_revision"
     assert revision_requests[0][0][1] == "coding"
     assert not apply_calls and pending(author) == [pid]
-    closed(daily, "Skill review: 1 sent back", "1 sent back for revision")
+    closed(daily, "Advanced Review: 1 sent back", "1 sent back for revision")
 
 
 def test_grouped_daily_revision_choice_requests_one_revision_for_whole_group(plugin, hermes, monkeypatch, daily):
@@ -820,7 +820,7 @@ def test_revise_choice_opens_a_revision(plugin, hermes, monkeypatch, daily):
     tick(plugin, root, 9, 8)
     out, _ = run_review(plugin, monkeypatch, ["Revise and prepare"], "daily")
     assert "sent back for revision" in out and saved(root)["proposals"][f"default:{pid}"]["revision"]["card"]
-    closed(daily, "Skill review: 1 sent back", "1 sent back for revision")
+    closed(daily, "Advanced Review: 1 sent back", "1 sent back for revision")
     assert "Every decision" not in out
 
 
@@ -829,12 +829,63 @@ def test_review_all_starts_a_normal_agent_turn_with_a_plain_prompt(plugin, herme
     stage_skill(monkeypatch, root, "tea-timer")
     tick(plugin, root, 9, 8)
     result = plugin.inbox_chat(KEY, "review", {})
-    assert result == {"ok": True, "prompt": plugin.daily.CHAT_PROMPT, "profile": "default"}
+    assert result == {"ok": True, "prompt": plugin.daily.chat_prompt(), "profile": "default"}
     assert "asks the owner once" in result["prompt"]
     assert "leaves a memory proposal pending" in result["prompt"]
     assert "revise_prepare for any skill proposal" in result["prompt"]
     assert "/skill-review daily" not in result["prompt"]
     assert "skill_review_daily" in result["prompt"]
+
+
+def test_include_memory_off_keeps_memory_out_of_the_daily_review(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    plugin.ctx.settings["include_memory"] = False
+    stage_skill(monkeypatch, root, "tea-timer")
+    mid = stage_memory(monkeypatch, root, "Prefers green tea.")
+    tick(plugin, root, 9, 8)
+    assert items(daily)[-1][0] == "Advanced Review: 1 to decide" and "green tea" not in items(daily)[-1][1]
+    assert [i["kind"] for i in plugin.daily.listing(root)["items"]] == ["skill"]
+    assert pending(root, "memory") == [mid]
+
+
+def test_include_memory_turned_off_mid_review_never_calls_memory_decided(plugin, hermes, monkeypatch, daily):
+    root, _ = hermes
+    mid = stage_memory(monkeypatch, root, "Prefers green tea.")
+    tick(plugin, root, 9, 8)
+    [item] = plugin.daily.listing(root)["items"]
+    plugin.ctx.settings["include_memory"] = False
+    result = tool_decide(plugin, {"operation": "decide", "ids": [mid], "fingerprint": item["fingerprint"],
+                                  "choice": "approve"}, "approve")
+    assert not result["ok"] and pending(root, "memory") == [mid]
+    tick(plugin, root, 9, 9)
+    closed(daily, "Advanced Review: 1 left to /memory", "1 memory decision still pending for /memory")
+    assert pending(root, "memory") == [mid]
+    plugin.ctx.settings["include_memory"] = True
+    tick(plugin, root, 10, 8)
+    assert items(daily)[-1][0] == "Advanced Review: 1 to decide"
+
+
+@pytest.mark.parametrize("own", ["", "Reject anything without a source."])
+def test_review_all_and_reviewer_cards_share_one_set_of_criteria(plugin, hermes, monkeypatch, daily, own):
+    from hermes_cli import kanban_db as kb
+    root, prof = hermes
+    plugin.ctx.settings.update(review_criteria=own, review_first="default", review_now=True, explain_wait_minutes=0)
+    pid = stage_skill(monkeypatch, prof, "tea-timer")
+    plugin.scan(root)
+    conn = plugin.actions._conn("default")
+    try:
+        body = kb.get_task(conn, saved(root)["proposals"][f"coding:{pid}"]["review_card"]).body
+    finally:
+        conn.close()
+    shared = plugin.daily.criteria()
+    assert shared in body and shared in plugin.inbox_chat(KEY, "review", {})["prompt"]
+    assert (own or plugin.daily.CRITERIA) in shared and (not own or plugin.daily.CRITERIA not in shared)
+    assert "one short reason" in shared
+
+
+def test_long_criteria_are_cut_within_the_inbox_prompt_limit(plugin):
+    plugin.ctx.settings["review_criteria"] = "x" * 50000
+    assert "Cut here" in plugin.daily.criteria() and len(plugin.daily.chat_prompt()) < 16000
 
 
 def test_typed_daily_command_only_lists_on_local_desktop(plugin, hermes, monkeypatch, daily):
