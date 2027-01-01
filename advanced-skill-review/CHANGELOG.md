@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.0
+
+- **`/skill-review` no longer fails in Desktop outside the daily review's profile.** When it could not start the Review all turn, it asked from inside the command, which Desktop ends after 30 seconds. In Desktop it now shows the waiting proposals with the command that decides each one. Terminals and messaging chats still ask.
+- **New: `/skill-review approve <id>` and `/skill-review reject <id>`** decide one proposal without a question. Changes grouped into one decision are decided together, and conflicting ones are not approved this way.
+- **`/advanced-skill-review` works too**, as another name for `/skill-review`.
+
 ## 1.7.22
 
 - **The plugin is now called Advanced Review**, because it covers memory as well as skills. Only the displayed name and the daily item's title change. The plugin id `advanced-skill-review`, `/skill-review`, the tools, settings, stored data and Kanban card titles stay as they are.
