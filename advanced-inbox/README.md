@@ -2,101 +2,46 @@
 
 # Advanced Inbox
 
-Part of [Advanced plugins by catduckgnaf](../README.md).
+Part of [Advanced plugins by catduck](../README.md). The longer notes are linked below, and the same pages are on the [docs site](https://catduckgnaf.github.io/hermes-advanced-docs/advanced-inbox/).
 
-One page in Hermes Desktop for everything the advanced plugins used to send to Telegram, and a place to act on it, not just read it. It sits right under Kanban in the sidebar as **Advanced Inbox** (route `/advanced-inbox`). Hermes' own **Inbox**, the results of finished scheduled jobs, is a separate page.
+One page in Hermes Desktop for what the other advanced plugins used to send to Telegram, and a place to act on it. It sits under Kanban in the sidebar as **Advanced Inbox** (route `/advanced-inbox`). Hermes' own **Inbox**, the results of finished scheduled jobs, is a separate page.
 
-![Advanced Inbox, all sections](assets/advanced-inbox-all.png)
+![Advanced Inbox with Questions, Skills and memory, Cron, Kanban, Alerts and Custom, plus Work on it on a sample notice. Sample data, not a live install.](assets/advanced-inbox-all.png)
 
-![Advanced Inbox, Skills & memory](assets/advanced-inbox-skills.png)
+## How you use it
 
-*Sample data.*
+Open the page. **Questions** are answered here with the same choices as the Telegram message, including skill and memory proposals. **Notices** are news: mark them read, snooze them, clear them, or hand one to a Kanban card with **Work on it**.
 
-## How it works
+A notice that still has a fix button counts as **Needs you** until you use that button or clear the notice. Marking it read does not take it out of Needs you, and **Clear read** does not drop it. A notice with only an Open chat button does not count.
 
-- **Sections.** One per source, each with its unread count: **Questions** ([Advanced Clarify](../advanced-clarify/)), **Skills & memory** ([Advanced Review](../advanced-skill-review/)), **Cron** ([Advanced Cron](../advanced-cron/)), **Kanban** ([Advanced Kanban](../advanced-kanban/)), **Alerts** (host scripts and watchdogs) and **Custom** (reports you asked to receive, Inbox only). **Waiting** shows what still needs you or is unread; **All** adds the rest.
-- **Filter.** Beside the sections, **Everything**, **Unread** (unread items and open questions) or **Errors** (notices at level `error`) narrows the list, combined with the section (Cron + Errors). With a filter on, each section's count is what the filter keeps there. The page remembers the last choice. The sidebar count and pop-ups never change with it. Under **Errors** the section-wide bulk buttons are hidden; selected-notice actions still apply only to the checkboxes.
-- **Questions** come from Advanced Clarify and are answered here with the same choices as the Telegram message: the options (recommended first), Snooze 1d, Revise (typed in the page) and Clear (an Ack). The answer runs Clarify's own code, exactly as a Telegram tap: a Telegram message is edited, a Kanban worker's card gets its comment and unblock. Skill and memory proposals arrive this way: approve or reject them here. Without Advanced Clarify the Inbox shows notices only.
-- **Notices** are news with nothing to answer: a cron job recovered, a skill change was published, a Kanban wait released, a watchdog alert. Each has a key, so the same event again updates one notice (and makes it unread) instead of adding another. Read, unread and clear them one at a time, or **Mark all read** and **Clear read** per section. You can also select uncleared notices with their checkboxes; selection does not open them or mark them read. While notices are selected, a row of its own under the section actions offers **Open N in one chat** with a profile picker, **Mark read**, **Snooze 1d**, **Clear** and **Unselect**, applying those actions only to selected notices. A new post after selection is skipped and reported instead of being acted on. Changing section or filter drops hidden selections. The chat opens in the notices' own profile when the app can reach it, else in `default`. Notices from different profiles open in the one most of them belong to, else (a tie, or one the app cannot reach) in `default`; on a connection without a `default` profile, in the best represented one the app can reach. The button names the profile, and the picker beside it changes it to any profile the app can reach. Your choice stays while you change the selection and is forgotten once nothing is selected. Up to 10 notices fit in one chat; the page says when more are selected and does not silently drop any. Questions have no checkbox because they are answered in place. **Snooze 1d** hides a notice from Waiting, counts, badges, pop-ups, bulk actions and Review all until it wakes unread after 24 hours. All still shows its wake time and an **End snooze** button. A repeat stays snoozed unless its level is worse than when snoozed; that repeat wakes it unread. Clear also ends a snooze. Notices cleared, or read, more than 30 days ago are dropped; an active snooze is kept until it wakes.
-- **Fix actions.** A notice can carry fix actions, shown as buttons (for example **Retry** and **Reject proposal** on an Advanced Review "Approve failed" error). A button runs the fix in the plugin that posted the notice, through its `inbox_fix` seam, the same way a Question is answered through Advanced Clarify's seam. The page sends only the action's id; the arguments stay with the stored notice, and the plugin checks them again. When the fix is done, the notice becomes a success with a note saying what was done. While the plugin is still working (a retry applies in the background) it shows as info, and the plugin posts the outcome under the same key. A failed fix stays an error with the new message and its buttons. One click fixes one notice; there are no bulk fixes. Only Skills & memory, Cron and Kanban notices can carry actions, because a plugin stands behind those sections, and that plugin must be enabled in the active profile. Today Advanced Review offers them.
-- **Open chat in <profile>.** One click on any notice that is not cleared opens a new chat in the profile it came from, or in `default` when it names none or the app cannot reach it, with the request as a draft. Nothing is sent until you send it. On a connection without a `default` profile, the active one is used.
-- **Review all** (off by default; turn on **Show Review all** in the plugin settings). A button beside **Mark all read** opens a chat about what the page shows: the section and filter, with the number of items. The agent reads the items, gives a short summary, then asks one question at a time with its recommendation first. You can clear, mark read, leave or Snooze 1d on an item, run one of its fix actions, start **Work on it** in its own profile, or answer an Advanced Clarify question; finished notices can be cleared together. The question comes from the plugin's own tool, and only your answer to it changes anything: no answer leaves the item alone, and an item that changed meanwhile is shown again. On **Skills & memory** it opens the daily review of [Advanced Review](../advanced-skill-review/), in that review's own profile, and a chat never decides proposals any other way; a failed approval keeps its buttons on the page only. **Work on it** makes or uses the notice's Kanban card right when you answer, with exactly the profile and instructions you approved, also when Hermes Desktop is closed after that; the choice says when it uses a card that is already open or opens a follow-up. The review tool refuses messaging chats. The chat uses the model of the profile it opens in (**Review all opens in**; the active profile by default, and another one must share this Inbox).
+**Review all** is off until you turn on **Show Review all**. The page, the buttons and Review all are in [The page](docs/01-the-page.md). Posting a notice from a script, and the fix and chat seams, are in [Commands](docs/02-commands.md).
 
-  ![Review all beside Mark all read, sample data](assets/review-all-wide.png)
+## Settings most people change
 
-- **Work on it.** Every notice that is not cleared has this button. It opens a small form with optional instructions and a profile: the notice's own when the app can reach it, else `default`.
-  - **Run in background** gives the notice to a Kanban card for that profile. It needs [Advanced Kanban](../advanced-kanban/) installed and enabled in the active profile; without it nothing is started, the notice does not change, and the form says why. The plugin's backend makes the card, so the app can be closed right after. The Kanban dispatcher starts it, under the board's own rules.
-  - The notice then shows the card's id, its status as the board has it now, **Open card**, and the card's result once it is done, also after the card is archived. Hermes has no link to a single card, so **Open card** opens the Kanban board and its tooltip names the card and board.
-  - There is one card per notice and repeat count. A double click, a second window, a reload or a lost answer finds the same card. When the notice is posted again, a card still open for it is used; after that the repeat gets its own.
-  - A notice about a Kanban card that is still open uses that card. Instructions are added to it as a comment. Its status, owner and gates are never changed: a card in Blocked or Triage stays there, and its notice stays unread. When the notice's card is done, archived or gone, the form says so, and a follow-up card is made only when you say what is still to do.
-  - A notice is marked read once its card is made or used. If it is refused, no card is made and it stays unread; the form suggests a new chat instead only when no card or older run may still be working on it. If the board or the Inbox's own record fails on the way, it also stays unread, but the card may already exist: the form says so, and trying again uses that card. It is never cleared.
-  - Background runs that 0.4.8 or older started keep their status, **Cancel** and **Open result**. None is ever started again: one that was still waiting for a window is closed. While one may still be working on the notice, no card is made beside it.
-  - **Open in new chat** opens a chat in that profile with the same request as a draft. Nothing is sent until you send it; once the chat and draft open, the notice is marked read. If opening the chat fails, it stays unread. Opening the Work on it form alone changes nothing. A newer repeat or a notice cleared while the chat opens is left untouched.
-  - The request asks the agent to diagnose, fix, verify and then report briefly, under that profile's own rules and approvals. **Done** means the card was completed, not that the problem is gone. Read the result; Advanced Kanban clears its own notice once its card settles, and notices from other sources remain for you to clear.
-- **JSON notices.** A notice whose text is one JSON object or list is shown as labeled lines. **Show raw text** switches to the original.
-- **Wait released notices.** A Kanban wait that released normally is hidden by default: it is not listed, not counted as unread and raises no badge or pop-up. Timeouts, spent release budgets and errors always show. Turn on **Show successful Wait released notices** (`show_wait_released`, Settings ▸ Plugins ▸ Advanced Inbox, or `hermes plugins config advanced-inbox`) to list them again. The setting only filters the view: the notice stays in the store, so nothing is lost, and the page footer says how many are hidden. **Show them here**, under the list, lists them for this visit of the page only (and lets Mark all read reach them) without changing the setting; `hermes advanced-inbox list --wait-released` does the same in a terminal.
-- **Where notices go.** Each plugin has a `notices` setting. `auto` (the default) sends a notice here while a Desktop window has opened the Inbox in the last 14 days, and to Telegram otherwise, so an install without the Desktop app keeps its Telegram messages. `inbox`, `telegram` and `both` force it. Advanced Clarify's `deliver` setting does the same for questions.
-- **In the app:** opening an item marks it read; the sidebar row shows the unread count; Kanban cards whose worker waits on an open question get a **Needs you** badge; optional pop-ups (Settings ▸ Plugins ▸ Advanced Inbox: off, *Needs you* (the default) or everything) as native notifications while you are away from Hermes, when the app's own *Plugin notifications* switch is on.
+In the active profile, under `plugins.entries.advanced-inbox.settings`, or Settings ▸ Plugins ▸ Advanced Inbox. Pop-ups are a separate switch on that form: off, *Needs you* (the default) or everything.
+
+| Setting | Default | Effect |
+| --- | ---: | --- |
+| `show_wait_released` | `false` | List a Kanban wait that released normally. Timeouts, spent budgets and errors always show. |
+| `review_all_button` | `false` | **Review all** on the page, the `inbox_review` tool, and `/advanced-inbox-review`. |
+| `review_profile` | empty | Profile the Review all chat opens in. Empty uses the active profile. |
+| `shared_inbox` | `false` | One Inbox under the root home. Every participating profile opts in. |
+
+## Requirements
+
+Hermes Agent and Hermes Desktop 1.0 or newer. `plugin.yaml` requires Hermes `>=1.0.0`.
 
 ## Install
 
 ```bash
-hermes plugins install catduckgnaf/hermes-advanced-plugins#advanced-inbox --enable
+hermes plugins install advanced-inbox --enable
+# to follow this repository instead of the catalog pin:
+hermes plugins install 'catduckgnaf/hermes-advanced-plugins#advanced-inbox' --enable
 ```
 
-Enable it in the profile that runs the gateway and restart the gateway once: the backend (`dashboard/plugin_api.py`) mounts at start-up. On Hermes 1.0 a gateway serving several profiles loads a profile's dashboard plugins from that profile's own `plugins.enabled`, so install and enable it in every profile you point Desktop at as well (`hermes -p <profile> plugins install 'catduckgnaf/hermes-advanced-plugins#advanced-inbox' --enable`, or link the root copy into the profile's `plugins/` and `hermes -p <profile> plugins enable advanced-inbox`). Each profile has its own Inbox by default, stored under that profile's `plugin-data/advanced-inbox/`. Set `shared_inbox: true` in Advanced Inbox's plugin settings in each participating profile to opt into the root shared Inbox. Advanced Clarify questions appear only when Advanced Clarify is enabled in the active profile. The page is the package's `desktop/plugin.js`. With Desktop on the same machine, the app copies it from the installed package; with Desktop connected to a remote host, install the Desktop half on the machine running the app (**Hermes Market → Plugins → Install from Git**, this repository, Desktop target checked). Like every unified package, the Desktop half ships switched off: turn on **Advanced Inbox** under Plugins. Needs Hermes Agent and Hermes Desktop 1.0 or newer.
+Enable it in the profile that runs the gateway and restart the gateway once. The page is served from that process. On Hermes 1.0 a gateway that serves several profiles loads each profile's dashboard plugins from that profile's own `plugins.enabled`, so enable it in every profile you point Desktop at. Each profile has its own Inbox unless `shared_inbox` is on. Questions appear only when [Advanced Clarify](../advanced-clarify/) is enabled in the active profile.
 
-## Post a notice
-
-From any script, without starting Hermes (stdlib only):
-
-```bash
-INBOX="python3 $HOME/.hermes/plugins/advanced-inbox/inbox_spool.py"
-$INBOX notify --route inbox --section custom --level success --key cleanup:weekly --title "Weekly cleanup" "Removed 3 duplicates.\\nKept 12 messages for review."
-```
-
-Custom reports always stay in the Inbox, regardless of route, and preserve line breaks. For alert notices, use `--section alerts`.
-
-It prints what is left for the caller: `inbox` (done), `telegram` (send it yourself, as before) or `inbox+telegram`. `hermes advanced-inbox notify` takes the same arguments.
-
-The notice goes to the Inbox of the profile in `HERMES_HOME` (the root home without it). Under a Python without Hermes, the script reads `shared_inbox` from that profile's `config.yaml` itself. It knows the indented form Hermes writes (`shared_inbox: true`); with another YAML spelling, such as `{shared_inbox: true}` or `yes`, it posts to the profile's own Inbox, so use `hermes advanced-inbox notify` there.
-
-| Command | What it does |
-| --- | --- |
-| `hermes advanced-inbox notify [--route auto\|inbox\|telegram\|both] [--section S] [--level info\|success\|warning\|error] [--key K] [--card C] [--board B] [--title T] [--actions JSON] "text"` | Post a notice (sections: clarify, skill-review, cron, kanban, alerts, custom). `--actions` is a JSON list of up to 4 `{"id", "label", "args"}` actions (skill-review, cron and kanban only); `"kind": "chat"` makes one a chat action; `args` are flat short values, never a command |
-| `hermes advanced-inbox fix KEY ACTION_ID` | Run one of a notice's fix actions (ids are in `list --json`) |
-| `hermes advanced-inbox inbox-active` | Exit 0 when a Desktop window opened the Inbox in the last 14 days |
-| `hermes advanced-inbox list [--all] [--json] [--unread] [--level L] [--wait-released]` | Notices and questions, as the page shows them; `--unread` and `--level` are the page filter |
-| `/advanced-inbox-review` (in a chat) | Review all for every waiting item, in that chat. Its reply lists the items (up to 30). Needs **Show Review all** on and `plugins.entries.advanced-inbox.allow_gateway_injection: true` in that profile's `config.yaml`; refuses messaging chats |
-| `python3 <plugin dir>/inbox_spool.py notify\|inbox-active ...` | The same without Hermes start-up |
-| `python3 <plugin dir>/inbox_spool.py read --key KEY [--key KEY]` | Mark notices read once what they were about is settled |
-| `python3 <plugin dir>/inbox_spool.py clear --observed KEY COUNT LAST_SEEN [--observed KEY COUNT LAST_SEEN]` | Clear only the notice version previously read by the caller; a newer repeat stays active |
-
-The page's **Settings** button shows pop-ups and this profile's storage and Clarify state; **Edit in Settings** opens Hermes' own form (Settings ▸ Plugins ▸ Advanced Inbox), where `shared_inbox` is a switch. `ADVANCED_INBOX_DIR` overrides the data directory (tests use it). The plugin setting `shared_inbox` defaults to `false`; profiles must opt in individually to use the root shared Inbox.
-
-### Actions from a plugin
-
-A plugin behind a section (`advanced-skill-review`, `advanced-cron`, `advanced-kanban`) can put up to four actions on its notices. It sets `INBOX_FIX = 1`, offers `inbox_ready()` and `inbox_bind(ctx)` so a copy loaded by the Inbox gets its settings, and implements one or both seams:
-
-| Action | On the notice | Seam in the plugin | Answer |
-| --- | --- | --- | --- |
-| Fix (default) | `{"id": "retry", "label": "Retry", "args": {...}}` | `inbox_fix(key, action_id, args)` | `{"ok", "message", "done"}` |
-| Chat | `{"id": "review", "label": "Review now", "kind": "chat", "args": {...}}` | `inbox_chat(key, action_id, args)` | `{"ok": True, "prompt": "Review the listed items...", "profile": "garden"}` or `{"ok": False, "message": "..."}` |
-
-A chat action opens a new chat in `profile` and submits `prompt` there as a normal agent turn. `profile` is optional: the notice's own is used, else the active one. The prompt is a non-empty string, capped at 16,000 characters. The Inbox asks for it when the button is clicked; a prompt or command stored on the notice or sent by the page is ignored. Older plugins that return a slash command are not submitted, because a command that waits for an answer can block the Desktop connection. The notice itself does not change.
-
-## Settings for every Advanced plugin
-
-The page's **Settings** panel (and Settings ▸ Plugins ▸ Advanced Inbox) also lists **Advanced plugins in this profile**: one section for each `advanced-*` plugin that is enabled in the active profile and installed in its `plugins/` folder, such as Advanced Kanban, Advanced Review, Advanced GitHub, Advanced Drive or Advanced Vault. A plugin that is not installed and enabled gets no section and no install prompt. Installing, enabling or removing a plugin changes the list without any change to this plugin.
-
-- **From each plugin's own definition.** The fields are built by Hermes' own reader (`hermes_cli.plugins_settings.plugin_settings_fields`) from the plugin's `config_schema` in `plugin.yaml` (or `plugin.json`). It is the same reader behind Settings ▸ Plugins and `hermes plugins config <name>`. Advanced Inbox keeps no copy of any plugin's field list. A plugin with no `config_schema` shows "This plugin declares no settings."
-- **Secrets.** A `type: secret` field shows only **Set** or **Not set**, and the `.env` name it lives under. The backend never returns, logs or posts a credential value. A field whose name looks like a credential (token, secret, password, api key) is masked the same way even if its schema forgot `type: secret`.
-- **Editing.** Read only. **Edit** opens Hermes' own settings form for that plugin, which validates every value and stores secrets in `.env`. Advanced Inbox never writes another plugin's config or any credential.
-- **Per profile.** Values are the active profile's, like the rest of the Inbox.
-
-## Hiding the built-in Inbox
-
-Hermes' own Inbox (finished scheduled jobs) and this Inbox sit side by side in the sidebar. Advanced Inbox leaves the built-in row shown by default; choose *Hidden* under Settings ▸ Plugins ▸ Advanced Inbox to hide it, using the supported `sidebarNav.prefs` contribution (`SIDEBAR_NAV_PREFS_AREA`). It lists only the `inbox` row and nothing else; on a host that does not know that row id the contribution is a no-op. The built-in page stays reachable at `/inbox`. Your explicit *Hidden* or *Shown* choice is kept in `ctx.storage`, including when you update the plugin. Advanced Cron incident, recovery, copy, and redirect notices may appear in this Inbox's Cron section when Advanced Cron is installed; ordinary finished scheduled-job results appear only in Hermes' own Inbox. Disabling Advanced Inbox removes its sidebar preference. The plugin setting `show_wait_released` defaults to `false` (successful Wait released notices hidden); it is read from the active profile's config.
+With Desktop on the same machine, the app copies `desktop/plugin.js` from the installed package. With Desktop connected to a remote host, install the Desktop half on the machine running the app (Hermes Market → Plugins → Install from Git, this repository, Desktop target checked). The Desktop half ships switched off: turn on **Advanced Inbox** under Plugins.
 
 ## Disclosure
 
@@ -108,7 +53,7 @@ Hermes' own Inbox (finished scheduled jobs) and this Inbox sit side by side in t
 - **Slash command:** `/advanced-inbox-review` queues the Review all prompt as a turn in the chat you send it in, through Hermes' `inject_message`. **That turn uses the profile's model (and its cost).** Hermes allows it only with `allow_gateway_injection: true` for this plugin, which lets the plugin start turns in that profile's chats; it does so only for this command.
 - **Hooks:** one, `on_kanban_dispatch_tick` (at most every 30 s): drops old notices and broadcasts when they changed.
 - **Desktop page (`desktop/plugin.js`):** imports only `@hermes/plugin-sdk`, `react` and `react/jsx-runtime`; talks to its own backend through `ctx.rest` and to a profile's gateway through `host.requestProfile`: `session.create` when you click a chat action or **Review all**, and `prompt.receipt` and `prompt.cancel` for a background run of 0.4.8 or older. It starts no background session; opens a chat only for **Open chat in <profile>**, **Open in new chat**, **Review all**, a chat action or **Open result** (`host.newChat`, `host.composer`, `host.openSession`); registers one page, one sidebar row, one sidebar-nav preference hiding only the built-in `inbox` row, one palette command, one settings page and one Kanban card badge. It polls its backend once a minute for the unread count and pop-ups, shows native notifications through `ctx.os.notify` only as the pop-up setting allows, and keeps four preferences (pop-ups, last section, last filter, whether the built-in Inbox row is hidden) in `ctx.storage`. It writes no files.
-- **Commands run:** none of its own. A fix action runs the posting plugin's own code in this process, which does what that plugin's README discloses (Advanced Review: its apply path). The plugin itself makes **no network** or model calls and has no telemetry; agent runs happen in Hermes, as described above. No credential is read into a response, log or notice: for the Settings list, Hermes' reader checks only whether each secret field has a value. Notices never carry a command (actions are an id and arguments that the posting plugin interprets), and this plugin never sends Telegram messages; the plugin posting a notice sends its own when the route says so.
+- **Commands run:** none of its own. A fix action runs the posting plugin's own code in this process, which does what that plugin's README discloses (Advanced Review: its apply path; Advanced Cron: `resolve-unknown`, closing one unknown or queued rerun after you confirm it). The plugin itself makes **no network** or model calls and has no telemetry; agent runs happen in Hermes, as described above. No credential is read into a response, log or notice: for the Settings list, Hermes' reader checks only whether each secret field has a value. Notices never carry a command (actions are an id and arguments that the posting plugin interprets), and this plugin never sends Telegram messages; the plugin posting a notice sends its own when the route says so.
 
 ## Uninstall
 
