@@ -41,7 +41,7 @@ def command(plugin, *kinds, surface="local", allowed=True, arg="", key="agent:ma
 @pytest.mark.parametrize("kinds", [("desktop",), ("webapp",), ("cli", "desktop")])
 def test_desktop_starts_the_agent_review_and_asks_nothing_itself(plugin, waiting, kinds):
     out, sent, asked = command(plugin, *kinds)
-    assert sent == [(plugin.daily.CHAT_PROMPT, "agent:main:local:dm:x")] and asked == []
+    assert sent == [(plugin.daily.chat_prompt(), "agent:main:local:dm:x")] and asked == []
     assert out.startswith("Reviewing 1 waiting decision in this chat")
 
 

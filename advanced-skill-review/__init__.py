@@ -54,6 +54,8 @@ DEFAULTS = {# Digest card: auto = only while the Advanced Inbox is not carrying 
             # Optional: a profile (e.g. "default") that writes a neutral explanation of each proposal before
             # it reaches the digest. Its batch opens at most once a day (batch_open_hour, max_batches_per_day).
             "review_first": "", "review_wait_hours": 24, "review_now": False,
+            # What every reviewing agent weighs (reviewer cards and Review all). Empty = daily.CRITERIA.
+            "review_criteria": "",
             "retire_applied": True,
             # A proposal that no longer applies to the live skill is shown to the owner as such. Only with
             # revise_stale is it sent back to its profile, at most max_revision_rounds times per skill a week. The
@@ -70,6 +72,8 @@ DEFAULTS = {# Digest card: auto = only while the Advanced Inbox is not carrying 
             # question there (never a Telegram message; the digest stays the Telegram prompt). auto = while a
             # Desktop window reads the Inbox; on; off.
             "inbox": "auto",
+            # Off: staged memory writes are left alone, pending for Hermes' own /memory.
+            "include_memory": True,
             # each = one Inbox question per proposal, notices as they happen; daily = one Inbox item at
             # digest_hour for everything, with failures and publish news held for it (see daily.py).
             "inbox_mode": "each",
@@ -323,6 +327,11 @@ def _link_note(root: Path, rec: dict, linked: list[str]) -> str:
 
 def _reviewer() -> str:
     return str(_setting("review_first") or "").strip()
+
+
+def _memory_on() -> bool:
+    """``include_memory``. Off: staged memory writes are not asked or listed here; they stay pending for /memory."""
+    return _flag(_setting("include_memory"))
 
 
 def _ask_review_now(root: Path, rec: dict, review: dict) -> None:
@@ -1107,7 +1116,7 @@ def scan(root: Optional[Path] = None, now: Optional[float] = None) -> None:
                     brief, board=board, round_=rounds,
                     hold=None if _flag(_setting("review_now")) else _batch_hold(now),
                     budget=0 if _flag(_setting("review_now")) else max(0, _int("max_batches_per_day")),
-                    release_now=_flag(_setting("review_now")))
+                    release_now=_flag(_setting("review_now")), criteria=daily.criteria())
                 ent["review_board"] = board
                 ent["review_round"] = rounds
                 if group.combined:
@@ -1464,6 +1473,7 @@ def _group_suffix(group: consolidate.Group) -> str:
 
 def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
     on = not once_a_day and _inbox_on(root)
+    ask_memory = on and _memory_on()
     profile, everyone = _caller_profile(), bool(_setting("all_profiles"))
     asks, reads, clears, fixable, here = [], [], [], [], str(asker._home(root))
     with store.locked_state(root, wait=False) as state:
@@ -1519,7 +1529,7 @@ def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
                         clears.append((other["inbox_key"], other.get("inbox_home")))
                     del mem[member["_key"]]
             ent = mem.get(rec["_key"])
-            if ent and ent.get("inbox_withdrawn") and on:
+            if ent and ent.get("inbox_withdrawn") and ask_memory:
                 del mem[rec["_key"]]
                 ent = None
             if ent:
@@ -1527,7 +1537,7 @@ def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
                 ent.setdefault("exact", exact)
             if ent and not ent.get("done"):
                 reads.append(("memory", group, want))
-            elif ent is None and on:
+            elif ent is None and ask_memory:
                 mem[rec["_key"]] = {"inbox_key": want, "asked": int(now), "home": rec["_home"],
                                     "inbox_home": here, "first": first, "exact": exact}
                 asks.append(("memory", group, want, ""))
@@ -1564,13 +1574,15 @@ def _inbox_questions(root: Path, now: float, once_a_day: bool) -> None:
         picked = asker.answer(root, key)
         if picked:
             (_inbox_skill_answer if kind == "skill" else _inbox_memory_answer)(root, group, key, picked)
-        elif once_a_day and asker.known(root, key):  # another gateway's question is that gateway's to withdraw
+        elif ((once_a_day or (kind == "memory" and not _memory_on()))
+              and asker.known(root, key)):  # another gateway's question is that gateway's to withdraw
             _withdraw_question(root, kind, group.leader["_key"], key)
 
 
 def _withdraw_question(root: Path, kind: str, rec_key: str, key: str) -> None:
-    """Take an unanswered question out of the Inbox for ``inbox_mode: daily``. It is read once more on the next
-    pass before it is forgotten, so an answer given while it was being withdrawn still counts."""
+    """Take an unanswered question out of the Inbox for ``inbox_mode: daily`` or ``include_memory: false``.
+    It is read once more on the next pass before it is forgotten, so an answer given while it was being withdrawn
+    still counts."""
     with store.locked_state(root) as state:
         ent = (state["proposals"] if kind == "skill" else state.setdefault("memory", {})).get(rec_key) or {}
         if ent.get("inbox_key") != key:
@@ -1619,7 +1631,8 @@ def _inbox_memory_answer(root: Path, group: consolidate.Group, key: str, picked:
     rec = group.leader
     if picked.startswith("revise:"):
         # A memory write is approved or rejected as staged; ask again rather than lose the proposal.
-        again = "It waits for the daily review." if daily.on(root) else "Asked again in the Inbox."
+        again = ("It stays pending; decide it with /memory." if not _memory_on()
+                 else "It waits for the daily review." if daily.on(root) else "Asked again in the Inbox.")
         _tell_owner(root, f"Memory proposals cannot be revised, only approved or rejected: {rec['_key']}. {again}",
                     level="info")
         asker.clear(root, key)
