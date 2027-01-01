@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, os.environ['HERMES_AGENT_REPO'])
 spec = importlib.util.spec_from_file_location('advanced_kanban_gate', Path(__file__).resolve().parents[1] / '__init__.py')
 ak = importlib.util.module_from_spec(spec)
@@ -195,6 +197,29 @@ def test_an_interrupted_release_restores_the_assignee_of_a_card_unblocked_by_han
         assert kb.unblock_task(conn, task_id)
         ak._process_waits(None)
         assert kb.get_task(conn, task_id).assignee == 'fixture'
+        assert json.loads((tmp_path / 'waits.json').read_text())['waits'] == []
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize('status', ['done', 'archived'])
+def test_an_interrupted_release_leaves_a_settled_card_alone(tmp_path, monkeypatch, status):
+    from hermes_cli import kanban_db as kb
+    _fixture_board(tmp_path, monkeypatch)
+    conn, task_id = _waiting_card()
+    try:
+        _resolve_wait(monkeypatch)
+        _interrupt_handoff(monkeypatch, kb)
+        if status == 'done':
+            assert kb.unblock_task(conn, task_id)  # core completes no Scheduled card
+            assert kb.complete_task(conn, task_id, result='Finished by hand')
+        else:
+            assert kb.archive_task(conn, task_id)
+        events = _assigned_events(conn, task_id)
+        ak._process_waits(None)
+        task = kb.get_task(conn, task_id)
+        assert task.status == status and task.assignee is None
+        assert _assigned_events(conn, task_id) == events
         assert json.loads((tmp_path / 'waits.json').read_text())['waits'] == []
     finally:
         conn.close()

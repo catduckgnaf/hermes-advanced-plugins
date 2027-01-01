@@ -591,9 +591,10 @@ def _without_handback(record: dict) -> dict:
 
 def _restore_assignee(kb, conn, task_id: str) -> None:
     """Give an unassigned card back to the profile ``_lift_pr_hold`` saved. Does nothing for a card that
-    someone else unassigned or has assigned since. Reads the record fresh: another gateway may have written it."""
+    someone else unassigned or has assigned since, or that was completed or archived meanwhile.
+    Reads the record fresh: another gateway may have written it."""
     task = kb.get_task(conn, task_id)
-    if task is None or task.assignee:
+    if task is None or task.assignee or task.status in ("done", "archived"):
         return
     owner = next((w["handing_back"] for w in _read_waits_locked(_waits_path())
                   if w.get("task_id") == task_id and w.get("handing_back")), None)

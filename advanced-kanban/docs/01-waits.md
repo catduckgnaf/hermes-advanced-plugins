@@ -6,7 +6,7 @@ The gateway pass runs at most every 30 seconds per board, on a short-lived backg
 
 When the condition is met or the deadline passes, the plugin comments with the outcome and the `then` instructions, unblocks that card back to Ready, and removes the wait record. The release comment writes PR links as `owner/repo#N`.
 
-Core's `active_pr` respawn guard holds a Ready card for 24 hours after a comment that contains a full GitHub PR URL. If the card has such a comment, the release first unassigns it and assigns it back to the same profile with core's `assign_task`, which core accepts as a handoff. This adds two `assigned` events to the card. It happens while the card is still Scheduled, so nothing can pick it up in between. The assignee is saved in the wait record first; if the gateway stops halfway, the next pass restores it. A rate-limit backoff release does the same.
+Core's `active_pr` respawn guard holds a Ready card for 24 hours after a comment that contains a full GitHub PR URL. If the card has such a comment, the release first unassigns it and assigns it back to the same profile with core's `assign_task`, which core accepts as a handoff. This adds two `assigned` events to the card. It happens while the card is still Scheduled, so nothing can pick it up in between. The assignee is saved in the wait record first; if the gateway stops halfway, the next pass restores it, unless the card was completed or archived meanwhile. A rate-limit backoff release does the same.
 
 The guard still applies to cards the plugin did not release, including a card you unblock yourself, and to a PR link posted after the release. Write PRs as `owner/repo#N` in card comments to avoid the hold.
 
