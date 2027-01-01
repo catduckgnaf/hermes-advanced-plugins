@@ -9,6 +9,7 @@ here only READS Hermes files: ``<home>/cron/executions.db`` (opened ``mode=ro``)
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -111,6 +112,42 @@ def last_good_run(home: Path, job_id: str) -> Optional[str]:
             return row[0] if row else None
     except sqlite3.Error:
         return None
+
+
+def desktop_attention(home: Path, job_id: str) -> dict:
+    """What Hermes Desktop's Routines page derives for this job: ``{"state", "run_id", "error"}``.
+
+    Desktop never reads incidents. It follows the job's newest run in the executions ledger, or the job's
+    ``last_*`` fields when the ledger has none, so an acknowledged incident leaves its row where it was.
+    ``state``: ``failed``, ``delivery`` (ran, result not delivered), ``none`` or ``unreadable``."""
+    ok, jobs = read_jobs_checked(home)
+    if not ok:
+        return {"state": "unreadable"}
+    job = jobs.get(job_id)
+    if job is None:
+        return {"state": "none"}
+    row: dict = {}
+    try:
+        conn = _ro(Path(home) / "cron" / "executions.db")
+        if conn is not None:
+            with contextlib.closing(conn):
+                found = conn.execute("SELECT * FROM executions WHERE job_id=? "
+                                     "ORDER BY julianday(claimed_at) DESC, claimed_at DESC, id DESC LIMIT 1",
+                                     (job_id,)).fetchone()
+                row = dict(found) if found else {}
+    except (sqlite3.Error, OSError):
+        return {"state": "unreadable"}
+    if row.get("status") in ("claimed", "running"):
+        return {"state": "none"}
+    failed = row["status"] == "failed" if row else job.get("last_status") == "error" or bool(job.get("last_error"))
+    if failed:
+        return {"state": "failed", "run_id": row.get("id"), "error": row.get("error") or job.get("last_error")}
+    outcome = row.get("delivery_outcome")
+    undelivered = (outcome == "failed" if outcome is not None
+                   else job.get("last_status") == "delivery_failed" or bool(job.get("last_delivery_error")))
+    if undelivered:
+        return {"state": "delivery", "run_id": row.get("id"), "error": job.get("last_delivery_error")}
+    return {"state": "none"}
 
 
 def read_jobs_checked(home: Path) -> tuple[bool, dict[str, dict]]:
@@ -279,10 +316,28 @@ def revise_notice_key(profile: str, job_id: str) -> str:
     return _safe_key(f"cron:revise:{profile}:{job_id}")
 
 
+def occurrence(last_seen_at: Any) -> str:
+    """Short token for one failure of an incident. Core reuses the incident id when the same error repeats, so
+    the id alone cannot tell an old failure from a newer one."""
+    return hashlib.sha256(str(last_seen_at).encode()).hexdigest()[:8]
+
+
+def ack_ref(profile: str, inc: dict) -> str:
+    """``PROFILE:INCIDENT@FAILURE``: the exact failure an Ack command is for."""
+    return f"{profile}:{inc['id']}@{occurrence(inc['last_seen_at'])}"
+
+
+def split_ref(ref: str) -> tuple[str, str, Optional[str]]:
+    """``PROFILE:INCIDENT[@FAILURE]`` as ``(profile, incident, failure or None)``."""
+    profile, _, rest = ref.strip().partition(":")
+    incident, _, token = rest.partition("@")
+    return profile, incident, token or None
+
+
 def commands(profile: str, inc: dict) -> dict[str, str]:
     ref = f"{profile}:{inc['id']}"
     return {"Rerun": f"hermes -p {profile} cron run {inc['job_id']}",
-            "Ack": f"hermes -p {profile} cron incidents ack {inc['id']}",
+            "Ack": f"hermes advanced-cron ack {ack_ref(profile, inc)}",
             "Fix": f"hermes advanced-cron fix {ref}",
             "Snooze 1d": f"hermes advanced-cron snooze {ref}"}
 

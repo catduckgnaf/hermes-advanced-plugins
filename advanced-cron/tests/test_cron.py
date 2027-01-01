@@ -161,15 +161,18 @@ def test_failure_after_an_answer_reopens_the_same_job_question(plugin, failing, 
     assert last[last.index("--key") + 1] == key and "--reopen" in last
 
 
-def test_owner_ack_closes_without_rewriting_the_message(plugin, failing, ledger):
+def test_owner_ack_clears_the_question_without_asking_again(plugin, failing, ledger):
+    """A Clarify Ack closes the incident and removes the question; it does not post a new one."""
     root, prof, inc = failing
     plugin.scan(root)
     key = asks(plugin)[0][asks(plugin)[0].index("--key") + 1]
     plugin.runner.rows[key] = {"key": key, "state": "acked", "answered_at": None}
+    before_asks = len(asks(plugin))
     plugin.scan(root)
-    ledger.ack(prof, inc)  # what `hermes cron incidents ack` does
+    ledger.ack(prof, inc)  # what `hermes cron incidents ack` does; the scan above already closed it
     plugin.scan(root)
-    assert not plugin.runner.named("clarify", "clear")
+    assert plugin.runner.named("clarify", "clear") == [["clarify", "clear", "--key", key]]
+    assert len(asks(plugin)) == before_asks
 
 
 def test_plain_text_fallback(plugin, failing, ledger):
@@ -179,7 +182,7 @@ def test_plain_text_fallback(plugin, failing, ledger):
     [send] = plugin.runner.named("send")
     assert send[:3] == ["send", "-t", "telegram"]
     body = send[-1]
-    for cmd in (f"hermes -p shop cron run {JOB['id']}", f"hermes -p shop cron incidents ack {inc}",
+    for cmd in (f"hermes -p shop cron run {JOB['id']}", f"hermes advanced-cron ack shop:{inc}@",
                 f"hermes advanced-cron fix shop:{inc}", f"hermes advanced-cron snooze shop:{inc}"):
         assert cmd in body
     time.sleep(0.01)
@@ -234,14 +237,16 @@ def test_notify_off_and_profile_gateway_do_nothing(plugin, failing, monkeypatch)
 
 def test_cron_review_acts_and_lists(plugin, failing):
     root, prof, inc = failing
+    assert "Weekly report" in plugin.review("list")
+    assert "cannot ask" in plugin.review("")
+    plugin.ctx.questions.clear()
     plugin.ctx.answers = ["ack"]
     out = plugin.review("")
     question, choices = plugin.ctx.questions[0]
     assert "Weekly report" in question
     assert [c["value"] for c in choices] == ["fix", "rerun", "ack", "skip"] and choices[0]["label"].endswith("(recommended)")
     assert plugin.runner.named("cron", "incidents", "ack") and "Acknowledged" in out
-    assert "Weekly report" in plugin.review("list")
-    assert "cannot ask" in plugin.review("")
+    assert plugin.review("list") == "No open cron incidents."
 
 
 def test_cron_review_from_a_chat_needs_owner_ids(plugin, failing):
@@ -302,10 +307,10 @@ def test_cron_review_acts_on_one_incident_without_asking(plugin, failing):
     for wrong in ("ack", f"ack {inc}", "ack shop:nope"):
         assert plugin.review(wrong, source=LOCAL).startswith("Usage: /cron-review ack")
     assert not plugin.runner.calls
-    assert "Acknowledged" in plugin.review(f"ack shop:{inc}", source=LOCAL)
-    assert plugin.runner.named("cron", "incidents", "ack")
     assert "Rerun queued" in plugin.review(f"rerun shop:{inc}", source=LOCAL)
     assert "Fix card" in plugin.review(f"fix shop:{inc}", source=LOCAL)
+    assert "Acknowledged" in plugin.review(f"ack shop:{inc}", source=LOCAL)
+    assert plugin.runner.named("cron", "incidents", "ack")
     assert not plugin.ctx.questions
 
 
