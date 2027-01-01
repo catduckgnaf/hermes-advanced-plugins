@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.7
+
+- **Ack is one action that says what it did and what it could not do.** The Ack button, `/cron-review ack` and the new `hermes advanced-cron ack` acknowledge the incident, clear its question and then name the run that Hermes Desktop still lists under Needs attention, if there is one. Hermes has no way for a plugin to dismiss that row, so Ack never reports it as dismissed. The README says what to do in Desktop.
+- **An Ack only counts for the failure you saw.** Hermes reuses the incident id when the same error repeats, so an old Ack could silence a newer failure. Commands now carry the failure (`PROFILE:INCIDENT@FAILURE`), and an older one is refused. A late tap on the button asks again about the newer failure.
+- **Ack is checked and can be repeated.** `hermes cron incidents ack` also succeeds when it changed nothing, so the incident is read back before it is called acknowledged. A second Ack changes nothing and shows what is still listed.
+- Run history, the job and its schedule are never changed by an Ack, and it is never reported as a recovery.
+- Corrected the README: acknowledging an incident does not clear anything in Hermes Desktop.
+
 ## 1.2.6
 
 - **One answer starts at most one rerun.** The Clarify answer, `/cron-review rerun` and a finished Fix card now go through one locked step that saves a record to disk before it calls `hermes cron run`. Before, a restart between the rerun and the save, or `/cron-review rerun` beside the Clarify answer, could run the job twice.

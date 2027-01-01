@@ -13,7 +13,7 @@ Nothing a cron job does gets lost in a bot chat. Stock Hermes records every cron
     - **Rerun** persists a `dispatching` record to `state.json` (with `fsync`) *before* calling `hermes -p <profile> cron run <job>`, so a crash or kill never replays a rerun automatically. On success the dispatch becomes `queued`; on failure, timeout, or crash before receipt, it becomes `unknown` and posts a notice under its own key (`cron:unknown:<profile>:<job_id>`) with an Inbox closeout button. No automatic retry happens while `unknown` or `queued` is open; verify whether the job ran and close it with `/cron-review resolve-unknown` or `hermes advanced-cron resolve-unknown`.
     - **Fix** runs `hermes kanban create` to open a card for the owning profile with the error, the incident and the job id (idempotency key `advanced-cron:<profile>:<incident_id>:<round>`). Kanban workers cannot run cron jobs, so the card tells the worker to fix the cause and complete the card. When the card finishes (`done`), Advanced Cron **only** reruns the job automatically if it is listed in `read_only_jobs`; for all other jobs it posts a notice asking you to review and run `/cron-review rerun`. If the job recovers (`resolved`, never on `closed`/ack) while the card is still idle (`todo`, `triage`, `ready`, `blocked`, `scheduled`), Advanced Cron completes the card with that note.
     - **Revise / typed replies** are retained in `state.json` and posted under their own notice key (`cron:revise:<profile>:<job_id>`) without running any automatic action.
-    - Clarify's own **Ack** runs `hermes -p <profile> cron incidents ack <id>` for **one** incident (never applying one Ack tap to sibling incidents on the same job), which also clears the Bots-tab card.
+    - Clarify's own **Ack** acknowledges **one** exact failure (never sibling incidents on the same job). See [What Ack clears](#what-ack-clears).
     - Clarify's own **Snooze 1d** is handled by Clarify.
 
     If the job fails again after you picked Rerun or Fix, Advanced Cron reopens the question with `--reopen` when Clarify supports it; against Clarify 1.2.5 (or if `--reopen` fails), it automatically falls back to asking a fresh legacy `cron:<profile>:<incident_id>:r<N>` question with live buttons, bumping `round` only after a successful ask.
@@ -28,7 +28,25 @@ Nothing a cron job does gets lost in a bot chat. Stock Hermes records every cron
 - **Pause and resume.** Set `pause_execution: true` or run `/cron-review pause [PROFILE:JOB]` / `hermes advanced-cron pause [--job PROFILE:JOB]` to block all automatic and manual reruns without stopping notices. Runtime pauses are stored in `pause.json` under a separate short lock so emergency pause never answers "Busy" while a scan or `cron run` holds `state.lock`. Stock Hermes `enabled: false` in `jobs.json` also blocks reruns.
 - **Bot Chat deliveries** (`bot_chat_output`, off by default). A job delivers into a Bot Chat when its `deliver` contains `bot-chat` (its own profile) or `bot-chat:<profile>`. That output becomes an inbound turn in that profile's Bot Chat on the same machine. `copy` also sends each new non-silent output to Telegram. `redirect` changes the job's delivery to Telegram with `hermes cron edit`, records the old value, and can be undone with one command. Jobs with `local` delivery are intentional and are never touched.
 - **Give-ups count as failures** (`halt_as_failure`, on by default). When Hermes' tool-loop guardrail stops a run ("I stopped retrying because I kept running <tool> 9 times without making progress"), core still marks the turn completed, so the cron scheduler saves `last_status: ok`, opens no incident and nobody hears about it, although the job produced nothing. A `transform_llm_output` hook puts `[CRON_FAILURE]` on the first line of that reply, on cron runs only. That is core's own agent-declared failure marker, so the scheduler records the run as failed, opens an incident, and the notice above goes out. The match uses the fixed 0.23.5 wording and will not detect a reworded reply. Core fix [#160090](https://github.com/NousResearch/hermes-agent/pull/160090) makes this workaround unnecessary. Every other turn is untouched. This hook runs in the profile that owns the job, so enable the plugin in every profile that has cron jobs; the incident scan still runs only in the root gateway.
-- **Review in chat.** `/cron-review` walks open incidents in the configured profile allowlist, one question each: Rerun, Ack, Fix, Skip, with the recommended choice first. `/cron-review list` shows them without asking; `/cron-review rerun|ack|fix PROFILE:INCIDENT` acts on one (`/cron-review ack` also clears the Clarify question when no sibling incident remains open); `/cron-review resolve-unknown PROFILE:INCIDENT` (or `PROFILE:JOB`) closes an `unknown` or `queued` rerun state across all copies for that job; `/cron-review pause|resume [PROFILE:JOB]` pauses or resumes rerun execution. Hermes Desktop ends a slash command after 30 seconds, so there `/cron-review` asks nothing: it lists the incidents with those commands. From a messaging chat only Telegram users listed in `owner_ids` may run it (an empty list refuses every chat); the local `hermes` CLI, TUI and Desktop need no id.
+- **Review in chat.** `/cron-review` walks open incidents in the configured profile allowlist, one question each: Rerun, Ack, Fix, Skip, with the recommended choice first. `/cron-review list` shows them without asking; `/cron-review rerun|ack|fix PROFILE:INCIDENT` acts on one (see [What Ack clears](#what-ack-clears)); `/cron-review resolve-unknown PROFILE:INCIDENT` (or `PROFILE:JOB`) closes an `unknown` or `queued` rerun state across all copies for that job; `/cron-review pause|resume [PROFILE:JOB]` pauses or resumes rerun execution. Hermes Desktop ends a slash command after 30 seconds, so there `/cron-review` asks nothing: it lists the incidents with those commands. From a messaging chat only Telegram users listed in `owner_ids` may run it (an empty list refuses every chat); the local `hermes` CLI, TUI and Desktop need no id.
+
+### What Ack clears
+
+The Ack button, `/cron-review ack` and `hermes advanced-cron ack` do the same thing and can be repeated safely.
+
+| Where | After Ack |
+| --- | --- |
+| Hermes incident (`hermes cron incidents`) | Closed. Hermes stays silent about this exact error on this job. |
+| Advanced Clarify question, also on the Advanced Inbox page | Cleared, unless another incident of the job is still open |
+| Plain-text notice (no Advanced Clarify) | Cannot be edited; no more reminders for it |
+| Hermes Desktop: Routines, Needs attention, and the agent's mark in the sidebar | **Not dismissed.** The reply names the run that keeps it there. After a button tap you get that as a notice. |
+| Run history, job, schedule | Unchanged. An Ack is never reported as a recovery. |
+
+**Why Desktop keeps it.** Desktop does not read incidents. It lists a job while the job's newest run failed, and a finished one-shot never runs clean again. Hermes 1.1.2 has no dismissal. Later builds have a **Dismiss** button on the row ([888a5ff](https://github.com/NousResearch/hermes-agent/commit/888a5ffd4498ca16fda5e836a69908f4fef7e22b)), which is kept in Desktop's own preferences with no command or plugin call behind it. Ack could only clear the row if Hermes stored the acknowledged run on the server side, as asked in [#166497](https://github.com/NousResearch/hermes-agent/issues/166497), or let plugins call Dismiss.
+
+Do not use Desktop's Retry to clear a finished one-shot. Hermes refuses it (409) and records another failed run, which then needs its own Dismiss. That refusal opens no incident; repeat the Ack to see which run Desktop is showing.
+
+**Which failure is acknowledged.** Hermes reuses the incident id when the same error repeats. The commands in notices therefore end in `@FAILURE`, and an Ack for an older failure is refused, with the command for the newest one. Without `@FAILURE`, the last failure you were notified of counts. Once an error is acknowledged, Hermes itself keeps later repeats of that same error silent; Desktop still lists them. Hermes closes incidents by id only, so if the error repeats at the very moment of the Ack, that repeat is silenced too and the reply says so.
 
 ### Why the answer is carried out here, not by a runbook
 
@@ -60,6 +78,7 @@ Enable it in the root profile, the one that runs the Telegram gateway; that cove
 | `/cron-review pause\|resume [PROFILE:JOB]` | Pause or resume rerun execution globally or for one job |
 | `/cron-review list` | List open incidents without asking |
 | `hermes advanced-cron list` | Open incidents in the configured profile allowlist, plus redirects, unknown/queued reruns and revisions |
+| `hermes advanced-cron ack PROFILE:INCIDENT[@FAILURE]` | Acknowledge one exact failure, clear its question, and say what Desktop still shows |
 | `hermes advanced-cron scan` | Run one pass now (same as a gateway tick) |
 | `hermes advanced-cron fix PROFILE:INCIDENT` | Open the Kanban fix card for the owning profile |
 | `hermes advanced-cron snooze PROFILE:INCIDENT` | No plain-text reminder for 1 day |
@@ -120,7 +139,7 @@ To recover:
 
 ## Disclosure
 
-- **Reads (read-only):** `<home>/cron/executions.db` for the active profile and any explicitly allowed `profiles/<name>/`, opened with SQLite `mode=ro`. That covers the `cron_incidents` rows and the newest `completed` row of `executions` for "last good run". Also `<home>/cron/jobs.json` (name, enabled flag, next run, delivery) and, in `copy` mode, `<home>/cron/output/<job>/*.md`. These are core's on-disk formats, not a published API. Every read is checked: on an unreadable or corrupt `executions.db` or `jobs.json`, that home fails closed and pending answers are not consumed. The `halt_as_failure` matcher uses the fixed 0.23.5 wording without importing core's private guardrail internals.
+- **Reads (read-only):** `<home>/cron/executions.db` for the active profile and any explicitly allowed `profiles/<name>/`, opened with SQLite `mode=ro`. That covers the `cron_incidents` rows, the newest `completed` row of `executions` for "last good run", and the job's newest row to say what Desktop still shows after an Ack. Also `<home>/cron/jobs.json` (name, enabled flag, next run, last result, delivery) and, in `copy` mode, `<home>/cron/output/<job>/*.md`. These are core's on-disk formats, not a published API. Every read is checked: on an unreadable or corrupt `executions.db` or `jobs.json`, that home fails closed and pending answers are not consumed. The `halt_as_failure` matcher uses the fixed 0.23.5 wording without importing core's private guardrail internals.
 - **Writes** only under `<root>/plugin-data/advanced-cron/`: `state.json`, `state.lock`, `pause.json`, and `pause.lock`. It never writes `jobs.json`, `executions.db`, core files, SOUL.md, MEMORY.md or USER.md.
 - **Commands run** (as the gateway user, through `hermes`):
   - `clarify --help` (detection), `clarify ask|clear|list --all --json`
@@ -145,7 +164,7 @@ The tests write real incidents and executions through core's `cron.incidents` an
 
 ## Uninstall
 
-Run `hermes advanced-cron undo-redirects` first if you used `redirect`. Then run `hermes plugins disable advanced-cron`, restart the gateway, and delete `<root>/plugin-data/advanced-cron/` if you want the history gone. Core incidents are untouched and stay in the Bots tab and in `hermes cron incidents list`. Open clarify questions stay until you answer them or they expire by their runbook TTL.
+Run `hermes advanced-cron undo-redirects` first if you used `redirect`. Then run `hermes plugins disable advanced-cron`, restart the gateway, and delete `<root>/plugin-data/advanced-cron/` if you want the history gone. Core incidents are untouched and stay in `hermes cron incidents list`. Open clarify questions stay until you answer them or they expire by their runbook TTL.
 
 ## License
 
