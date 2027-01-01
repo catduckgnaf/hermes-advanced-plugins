@@ -22,7 +22,7 @@ auxiliary:
 
 `hybrid` (the default) has rules write the facts and the local model write four reasoning sections. `rules` calls no model. `validate` keeps core's route and only adds the checks. `full` has the local model write the whole summary. With no local model configured, `hybrid` and `full` behave as `validate`. The modes, the checks and the live command are in [How it compacts](docs/01-how-it-compacts.md).
 
-To match a strong cloud model on recall, at about that model's speed, use the measured **v3e** settings in [Results](docs/03-results.md). The defaults are the fast ones: about 11 seconds in the first measurement, and a weaker recall than the cloud model.
+To match a strong cloud model on recall, at about that model's speed, use the measured **v3e** settings in [Results](docs/03-results.md). That setup needs an auxiliary timeout of at least 240 seconds; the 90 above is only a starting example. The defaults are the fast ones: about 11 seconds in the first measurement, and a weaker recall than the cloud model.
 
 ## Settings most people change
 

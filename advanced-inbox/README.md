@@ -4,7 +4,7 @@
 
 Part of [Advanced plugins by catduck](../README.md). The longer notes are linked below, and the same pages are on the [docs site](https://catduckgnaf.github.io/hermes-advanced-docs/advanced-inbox/).
 
-One page in Hermes Desktop for what the other advanced plugins used to send to Telegram, and a place to act on it. It sits under Kanban in the sidebar as **Advanced Inbox** (route `/advanced-inbox`). Hermes' own **Inbox**, the results of finished scheduled jobs, is a separate page.
+One page in Hermes Desktop for what the other advanced plugins used to send to Telegram, and a place to act on it. It sits under Kanban in the sidebar as **Advanced Inbox** (route `/advanced-inbox`). Hermes' own **Inbox**, the results of finished scheduled jobs, is a separate page. Advanced Cron incident, recovery, copy, and redirect notices may appear in this Inbox's Cron section when Advanced Cron is installed; ordinary finished scheduled-job results appear only in Hermes' own Inbox.
 
 ![Advanced Inbox with Questions, Skills and memory, Cron, Kanban, Alerts and Custom, plus Work on it on a sample notice. Sample data, not a live install.](assets/advanced-inbox-all.png)
 
