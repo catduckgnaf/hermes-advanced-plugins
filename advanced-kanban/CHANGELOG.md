@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0
+
+- **A released card starts again.** When a comment from the last 24 hours links a GitHub PR, core's `active_pr` guard kept the released card in Ready for up to 24 hours. A release now hands the card back to its own assignee through core's `assign_task` while it is still Scheduled, which core accepts as a handoff. Cards this plugin did not release are still held. The release limit, assignee, model and subscriptions stay as they are.
+- The assignee is saved in the wait record before the handoff. If the gateway stops halfway, the next pass restores it.
+- `kanban_wait_then` tells workers to write a PR as `owner/repo#N` in card comments.
+
 ## 1.2.11
 
 - Reading the wait records in the board pass now takes the same lock as writing them, so a damaged file is not renamed while another process is saving it, and the lock is released when a save fails.

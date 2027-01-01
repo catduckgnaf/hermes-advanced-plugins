@@ -272,9 +272,8 @@ def _review_wait(monkeypatch, tmp_path, board, **extra):
     return result, path
 
 
-def test_release_respects_cores_active_pr_guard_by_default(monkeypatch, tmp_path):
-    """1.1.0-1.1.3 re-assigned every released card to itself so core's active_pr guard would respawn
-    it at once; every wait became a fresh full-context worker. The plugin never hands the card back."""
+def test_release_without_a_linked_pr_writes_no_assignment(monkeypatch, tmp_path):
+    """Nothing for core's active_pr guard to hold: the card is released without touching its assignee."""
     board = FakeBoard()
     assert _review_wait(monkeypatch, tmp_path, board)[0]["ok"]
     ak._process_waits(None)
@@ -285,9 +284,8 @@ def test_release_respects_cores_active_pr_guard_by_default(monkeypatch, tmp_path
 
 
 def test_no_handoff_even_for_a_legacy_handoff_reason(monkeypatch, tmp_path):
-    """1.1.4-1.1.5 re-assigned the card to itself when a wait passed handoff_reason, which core's active_pr
-    guard deliberately does not count as a handoff. The plugin no longer writes assignment events at all;
-    a wait recorded with the old field (or a worker that still passes it) is released like any other."""
+    """A wait recorded by 1.1.4-1.1.5 with handoff_reason (or a worker that still passes it) is released
+    like any other: the field itself causes no assignment."""
     board = FakeBoard()
     result, path = _review_wait(monkeypatch, tmp_path, board, handoff_reason="reviewer waiting")
     assert result["ok"]

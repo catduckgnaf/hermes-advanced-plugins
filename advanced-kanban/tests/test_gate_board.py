@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, os.environ['HERMES_AGENT_REPO'])
 spec = importlib.util.spec_from_file_location('advanced_kanban_gate', Path(__file__).resolve().parents[1] / '__init__.py')
 ak = importlib.util.module_from_spec(spec)
@@ -64,48 +66,212 @@ def _fixture_board(tmp_path, monkeypatch):
     assert create.returncode == 0, create.stderr
 
 
-def _released_guard(monkeypatch, handoff_reason=None):
-    """A wait whose card already carries a PR link (as a worker's checkpoint comment does), released by
-    the gateway; returns what core's real respawn guard says about the Ready card."""
-    import time
+PR_COMMENT = 'Checkpoint: opened https://github.com/owner/repo/pull/7, waiting for CI.'
+
+
+def _waiting_card(comment=PR_COMMENT):
+    """A card with a model override and a subscriber, in a wait, whose worker commented ``comment``."""
     from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
-    from hermes_cli.kanban_db_dispatch import check_respawn_guard
-    args = {'wait_for': 'time', 'until': '+10m', 'then': 'Continue', 'assignee': 'fixture'}
-    if handoff_reason:
-        args['handoff_reason'] = handoff_reason
-    result = json.loads(ak._wait_then(args))
+    result = json.loads(ak._wait_then({'wait_for': 'time', 'until': '+10m', 'then': 'Continue',
+                                       'assignee': 'fixture'}))
     assert result['ok'], result
+    task_id = result['task_id']
     conn = kbc.connect(board=None)
-    kb.add_comment(conn, result['task_id'], 'fixture',
-                   'Checkpoint: opened https://github.com/owner/repo/pull/7, waiting for CI.')
-    conn.close()
-    time.sleep(1.1)  # core compares whole seconds and keeps a same-second tie guarded
+    assert kb.set_model_override(conn, task_id, 'some-model', 'some-provider')
+    conn.execute("INSERT INTO kanban_notify_subs (task_id, platform, chat_id, thread_id, created_at) "
+                 "VALUES (?, 'telegram', '1', '', 1)", (task_id,))
+    conn.commit()
+    kb.add_comment(conn, task_id, 'fixture', comment)
+    return conn, task_id
+
+
+def _resolve_wait(monkeypatch):
     now = ak._now()
     monkeypatch.setattr(ak, '_now', lambda: now + 601)
-    ak._process_waits(None)
-    conn = kbc.connect(board=None)
+
+
+def _kept(conn, task_id):
+    """What a release must not change."""
+    from hermes_cli import kanban_db as kb
+    task = kb.get_task(conn, task_id)
+    subs = [tuple(r) for r in conn.execute('SELECT * FROM kanban_notify_subs WHERE task_id = ?', (task_id,))]
+    return task.assignee, task.model_override, task.provider_override, subs
+
+
+def _dispatch(conn):
+    """Core's real dispatcher pass, without spawning: (cards it would start, cards its guard holds)."""
+    from hermes_cli.kanban_db_dispatch import dispatch_once
+    result = dispatch_once(conn, dry_run=True)
+    return [s[0] for s in result.spawned], dict(result.respawn_guarded)
+
+
+def _assigned_events(conn, task_id):
+    return [json.loads(p) for (p,) in conn.execute(
+        "SELECT payload FROM task_events WHERE task_id = ? AND kind = 'assigned' ORDER BY id", (task_id,))]
+
+
+def test_a_released_card_starts_although_a_comment_links_its_pr(tmp_path, monkeypatch):
+    from hermes_cli import kanban_db as kb
+    _fixture_board(tmp_path, monkeypatch)
+    conn, task_id = _waiting_card()
     try:
-        task = kb.get_task(conn, result['task_id'])
-        assert task.status == 'ready' and task.assignee == 'fixture'
-        assert all('github.com' not in c.body for c in kb.list_comments(conn, result['task_id'])
-                   if c.author == 'advanced-kanban')
-        return check_respawn_guard(conn, result['task_id'])
+        before = _kept(conn, task_id)
+        assert before[0] == 'fixture' and len(before[3]) == 1
+        _resolve_wait(monkeypatch)
+        ak._process_waits(None)
+        assert kb.get_task(conn, task_id).status == 'ready'
+        assert _dispatch(conn) == ([task_id], {})
+        assert _kept(conn, task_id) == before
+        assert ak._recent_releases(conn, task_id, ak._now()) == 1
+        assert json.loads((tmp_path / 'waits.json').read_text())['waits'] == []
     finally:
         conn.close()
 
 
-def test_released_card_respects_cores_active_pr_guard_by_default(tmp_path, monkeypatch):
-    """1.1.0-1.1.3 handed every released card back to itself to get past this guard, so every wait
-    became a fresh full-context worker. The release now leaves core's guard in charge."""
+def test_a_card_the_plugin_did_not_release_is_still_held(tmp_path, monkeypatch):
+    from hermes_cli import kanban_db as kb
     _fixture_board(tmp_path, monkeypatch)
-    assert _released_guard(monkeypatch) == 'active_pr'
+    conn, task_id = _waiting_card()
+    try:
+        assert kb.unblock_task(conn, task_id)  # by hand, before the wait resolved
+        ak._process_waits(None)
+        assert _dispatch(conn) == ([], {task_id: 'active_pr'})
+        assert _assigned_events(conn, task_id) == []
+    finally:
+        conn.close()
 
 
-def test_handoff_reason_no_longer_gets_past_the_guard(tmp_path, monkeypatch):
-    """Core deliberately refuses to count a same-profile re-assign as a handoff; the plugin no longer
-    writes one. Releasing a PR wait sooner is core's call (NousResearch/hermes-agent#146101)."""
+def test_a_release_without_a_pr_link_leaves_the_assignment_alone(tmp_path, monkeypatch):
     _fixture_board(tmp_path, monkeypatch)
-    assert _released_guard(monkeypatch, handoff_reason='fix red CI on owner/repo#7') == 'active_pr'
+    conn, task_id = _waiting_card('Checkpoint: opened owner/repo#7, waiting for CI.')
+    try:
+        _resolve_wait(monkeypatch)
+        ak._process_waits(None)
+        assert _dispatch(conn) == ([task_id], {})
+        assert _assigned_events(conn, task_id) == []
+    finally:
+        conn.close()
+
+
+def _interrupt_handoff(monkeypatch, kb):
+    """Stop the release right after core unassigned the card, as a gateway crash would."""
+    real = kb.assign_task
+
+    def assign(conn, task_id, profile):
+        if profile is not None:
+            raise RuntimeError('gateway stopped')
+        return real(conn, task_id, profile)
+
+    monkeypatch.setattr(kb, 'assign_task', assign)
+    ak._process_waits(None)
+    monkeypatch.setattr(kb, 'assign_task', real)
+
+
+def test_an_interrupted_release_restores_the_assignee_and_finishes(tmp_path, monkeypatch):
+    from hermes_cli import kanban_db as kb
+    _fixture_board(tmp_path, monkeypatch)
+    conn, task_id = _waiting_card()
+    try:
+        before = _kept(conn, task_id)
+        _resolve_wait(monkeypatch)
+        _interrupt_handoff(monkeypatch, kb)
+        task = kb.get_task(conn, task_id)
+        assert task.status == 'scheduled' and task.assignee is None
+        assert _dispatch(conn) == ([], {})
+        ak._process_waits(None)
+        assert kb.get_task(conn, task_id).status == 'ready'
+        assert _dispatch(conn) == ([task_id], {})
+        assert _kept(conn, task_id) == before
+        assert ak._recent_releases(conn, task_id, ak._now()) == 1  # the interrupted try cost no release
+    finally:
+        conn.close()
+
+
+def test_an_interrupted_release_restores_the_assignee_of_a_card_unblocked_by_hand(tmp_path, monkeypatch):
+    from hermes_cli import kanban_db as kb
+    _fixture_board(tmp_path, monkeypatch)
+    conn, task_id = _waiting_card()
+    try:
+        _resolve_wait(monkeypatch)
+        _interrupt_handoff(monkeypatch, kb)
+        assert kb.unblock_task(conn, task_id)
+        ak._process_waits(None)
+        assert kb.get_task(conn, task_id).assignee == 'fixture'
+        assert json.loads((tmp_path / 'waits.json').read_text())['waits'] == []
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize('status', ['done', 'archived'])
+def test_an_interrupted_release_leaves_a_settled_card_alone(tmp_path, monkeypatch, status):
+    from hermes_cli import kanban_db as kb
+    _fixture_board(tmp_path, monkeypatch)
+    conn, task_id = _waiting_card()
+    try:
+        _resolve_wait(monkeypatch)
+        _interrupt_handoff(monkeypatch, kb)
+        if status == 'done':
+            assert kb.unblock_task(conn, task_id)  # core completes no Scheduled card
+            assert kb.complete_task(conn, task_id, result='Finished by hand')
+        else:
+            assert kb.archive_task(conn, task_id)
+        events = _assigned_events(conn, task_id)
+        ak._process_waits(None)
+        task = kb.get_task(conn, task_id)
+        assert task.status == status and task.assignee is None
+        assert _assigned_events(conn, task_id) == events
+        assert json.loads((tmp_path / 'waits.json').read_text())['waits'] == []
+    finally:
+        conn.close()
+
+
+def test_a_card_someone_unassigned_during_the_wait_stays_unassigned(tmp_path, monkeypatch):
+    from hermes_cli import kanban_db as kb
+    _fixture_board(tmp_path, monkeypatch)
+    conn, task_id = _waiting_card()
+    try:
+        assert kb.assign_task(conn, task_id, None)
+        _resolve_wait(monkeypatch)
+        ak._process_waits(None)
+        task = kb.get_task(conn, task_id)
+        assert task.status == 'ready' and task.assignee is None
+    finally:
+        conn.close()
+
+
+def test_a_card_is_never_unassigned_without_a_saved_assignee(tmp_path, monkeypatch):
+    """Another gateway on the board can finish the release and drop the wait record first."""
+    from hermes_cli import kanban_db as kb
+    _fixture_board(tmp_path, monkeypatch)
+    conn, task_id = _waiting_card()
+    try:
+        ak._update_waits(lambda waits: [])
+        ak._lift_pr_hold(kb, conn, task_id)
+        assert kb.get_task(conn, task_id).assignee == 'fixture'
+        assert _assigned_events(conn, task_id) == []
+    finally:
+        conn.close()
+
+
+def test_a_rate_limit_backoff_release_lifts_the_hold_too(tmp_path, monkeypatch):
+    from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
+    _fixture_board(tmp_path, monkeypatch)
+    task_id = _ready_card_with_runs(['rate_limited'] * 3)
+    conn = kbc.connect(board=None)
+    try:
+        kb.add_comment(conn, task_id, 'fixture', PR_COMMENT)
+        ak._back_off_rate_limited(kb, conn, None)
+        assert kb.get_task(conn, task_id).status == 'scheduled'
+        now = ak._now()
+        monkeypatch.setattr(ak, '_now', lambda: now + ak.RL_BACKOFF_BASE_S + 1)
+        ak._process_waits(None)
+        assert _dispatch(conn) == ([task_id], {})
+    finally:
+        conn.close()
+
+
+def test_the_tool_tells_workers_how_to_write_a_pr():
+    assert 'owner/repo#N' in ak.SCHEMA['description']
 
 
 def _ready_card_with_runs(outcomes, ended_ago=30):

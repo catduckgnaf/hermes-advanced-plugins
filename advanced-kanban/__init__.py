@@ -96,6 +96,7 @@ RL_STREAK = 3
 RL_BACKOFF_BASE_S = 3600
 RL_BACKOFF_MAX_S = 6 * 3600
 BACKOFF_REASON = "advanced-kanban backoff"
+PR_HOLD_S = 24 * 3600  # how long core's active_pr guard holds a card after a comment that links a PR
 
 _S: dict[str, Any] = {"ctx": None}
 _last_board_run: dict[str, float] = {}
@@ -263,7 +264,8 @@ SCHEMA = {
         "current card; it creates no gate or follow-up card. When the condition resolves or the deadline passes, "
         "the gateway posts the outcome and these instructions as a comment, then returns the same card to Ready. "
         "Do not complete the card while waiting. In chat, pass assignee to create one scheduled continuation card. "
-        "Cancel a wait by manually unblocking or archiving its scheduled card."),
+        "Cancel a wait by manually unblocking or archiving its scheduled card. In card comments write a PR as "
+        "owner/repo#N, never as a full GitHub link: core can hold a card with a linked PR for 24 hours."),
     "parameters": {
         "type": "object",
         "properties": {
@@ -550,6 +552,57 @@ def _no_pr_urls(text: str) -> str:
     """``owner/repo#N`` for every GitHub PR link. Core's ``active_pr`` respawn guard holds a Ready card
     for 24 hours after any comment with a PR URL, so the release comment must not carry one."""
     return _PR_URL_RE.sub(lambda m: f"{m.group(1)}/{m.group(2)}#{m.group(3)}", str(text or ""))
+
+
+def _lift_pr_hold(kb, conn, task_id: str) -> None:
+    """Let core start a card this plugin is about to release although a comment links its PR. Core's
+    ``active_pr`` guard accepts an assignment from nobody to a profile as a handoff, so the card is unassigned
+    and given back to the same profile through core's ``assign_task``. This happens while the card is still
+    Scheduled: the dispatcher can neither claim it nor give it to ``kanban.default_assignee`` in between.
+    The assignee is saved in the wait record first, so ``_restore_assignee`` can finish after a crash."""
+    _restore_assignee(kb, conn, task_id)  # another gateway may be halfway through the same release
+    linked = [at for body, at in conn.execute(
+        "SELECT body, created_at FROM task_comments WHERE task_id = ? AND created_at >= ?",
+        (task_id, int(time.time()) - PR_HOLD_S)) if _PR_URL_RE.search(str(body or ""))]
+    if not linked:
+        return
+    if any(isinstance(at, (int, float)) and at >= int(time.time()) for at in linked):
+        time.sleep(1.1)  # core keeps a handoff in the same second as the comment guarded
+    task = kb.get_task(conn, task_id)
+    if task is None or task.status != "scheduled" or not task.assignee:
+        return
+    owner, saved = task.assignee, []
+
+    def save(waits):
+        saved.extend(w for w in waits if w.get("task_id") == task_id)
+        return [{**w, "handing_back": owner} if w.get("task_id") == task_id else w for w in waits]
+
+    _update_waits(save)
+    if not saved:  # another gateway finished this release; without a record a crash could lose the assignee
+        return
+    if not kb.assign_task(conn, task_id, None) or not kb.assign_task(conn, task_id, owner):
+        raise RuntimeError(f"could not hand {task_id} back to {owner}")
+    _update_waits(lambda waits: [_without_handback(w) if w.get("task_id") == task_id else w for w in waits])
+
+
+def _without_handback(record: dict) -> dict:
+    return {k: v for k, v in record.items() if k != "handing_back"}
+
+
+def _restore_assignee(kb, conn, task_id: str) -> None:
+    """Give an unassigned card back to the profile ``_lift_pr_hold`` saved. Does nothing for a card that
+    someone else unassigned or has assigned since, or that was completed or archived meanwhile.
+    Reads the record fresh: another gateway may have written it."""
+    task = kb.get_task(conn, task_id)
+    if task is None or task.assignee or task.status in ("done", "archived"):
+        return
+    owner = next((w["handing_back"] for w in _read_waits_locked(_waits_path())
+                  if w.get("task_id") == task_id and w.get("handing_back")), None)
+    if not owner:
+        return
+    if not kb.assign_task(conn, task_id, owner):
+        raise RuntimeError(f"could not give {task_id} back to {owner}")
+    _update_waits(lambda waits: [_without_handback(w) if w.get("task_id") == task_id else w for w in waits])
 
 
 # --------------------------------------------------------------------------- Advanced Inbox notices
@@ -1077,6 +1130,11 @@ def _process_waits(board: Optional[str]) -> None:
             task_id = record.get("task_id")
             if not isinstance(task_id, str) or not task_id:
                 continue
+            try:  # before the record can be dropped: it names the assignee after an interrupted release
+                _restore_assignee(kb, conn, task_id)
+            except Exception as exc:
+                log.warning("could not restore the assignee of %s: %s", task_id, exc)
+                continue
             task = kb.get_task(conn, task_id)
             if task is None or task.status != "scheduled":
                 _update_waits(lambda current: [w for w in current if w.get("task_id") != task_id])
@@ -1089,7 +1147,7 @@ def _process_waits(board: Optional[str]) -> None:
             _last_gate_poll[poll_key] = now
             spec = {key: value for key, value in record.items()
                     if key not in ("task_id", "board_db", "board", "then", "created_by", "handoff_reason",  # legacy, ignored
-                                   "backoff")}
+                                   "backoff", "handing_back")}
             try:
                 outcome = _check(spec)
             except Exception as exc:
@@ -1103,7 +1161,7 @@ def _process_waits(board: Optional[str]) -> None:
             try:
                 outcome = _redact(outcome)  # it can quote a review
                 if record.get("backoff"):
-                    pass  # a rate-limit pause: nothing new for the next worker to read
+                    _lift_pr_hold(kb, conn, task_id)  # a rate-limit pause: nothing new for the next worker to read
                 elif MAX_RELEASES and _recent_releases(conn, task_id, now) >= MAX_RELEASES:
                     _park_over_budget(kb, conn, task_id, outcome, record)
                     _update_waits(lambda current: [w for w in current if w.get("task_id") != task_id])
@@ -1114,6 +1172,7 @@ def _process_waits(board: Optional[str]) -> None:
                                   f"{chr(10) * 2}Wait outcome: {_no_pr_urls(outcome)}", "warning")
                     continue
                 else:
+                    _lift_pr_hold(kb, conn, task_id)  # before the comment, which counts against the budget
                     body = f"{RELEASE_PREFIX} {_no_pr_urls(outcome)}{chr(10) * 2}Then: {_no_pr_urls(record['then'])}"
                     kb.add_comment(conn, task_id, "advanced-kanban", body)
                 if not kb.unblock_task(conn, task_id):
