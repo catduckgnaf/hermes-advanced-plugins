@@ -2214,8 +2214,25 @@ def _bulk(root: Path, action: str, args: list[str], source: Any) -> str:
     return "\n".join((line("Applied", applied), line("Skipped", skipped), line("Rejected", rejected)))
 
 
-USAGE = ("[daily|list|<id>|revise <id> <what to change>|retry <id>|approve all [profile] [--yes]|"
+USAGE = ("[daily|list|<id>|approve <id>|reject <id>|revise <id> <what to change>|retry <id>|approve all [profile] [--yes]|"
          "reject all [profile] [--yes]]")
+
+
+def _decide_one(root: Path, action: str, pid: str) -> str:
+    """``approve <id>`` or ``reject <id>``: the owner named the decision, so nothing is asked."""
+    with store.locked_state(root) as state:
+        ready, _ = _decisions(root, state, _proposals(root), time.time())
+    group = next((g for g in ready if any(pid in (r["id"], r["_key"]) for r in g.members)), None)
+    if group is None:
+        return f"No waiting skill proposal {pid}. /skill-review list shows what is waiting."
+    return _answer_group(root, group, action)[1]
+
+
+def _in_desktop() -> bool:
+    try:
+        return daily._desktop_attached(_ctx)
+    except Exception:  # a Hermes without the viewer API
+        return False
 
 
 def _command(raw_args: str = "", source: Any = None, session_key: str = "", **_: Any) -> str:
@@ -2226,6 +2243,10 @@ def _command(raw_args: str = "", source: Any = None, session_key: str = "", **_:
     parts = arg.split()
     if len(parts) >= 2 and parts[0] in ("approve", "reject") and parts[1] == "all":
         return _bulk(root, parts[0], parts[2:], source)
+    if parts and parts[0] in ("approve", "reject"):
+        if len(parts) != 2:
+            return f"Usage: /skill-review {parts[0]} <id>, or /skill-review {parts[0]} all"
+        return _decide_one(root, parts[0], parts[1])
     if parts and parts[0] == "evaluate":
         return ("/skill-review evaluate was removed in 1.5.2: the scan checks every proposal against the live skill "
                 "itself, without a model. /skill-review lists what is waiting.")
@@ -2267,6 +2288,12 @@ def _command(raw_args: str = "", source: Any = None, session_key: str = "", **_:
         if started:
             return started + later
     reviewer = _reviewer()
+    if arg != "list" and _is_local(source) and _in_desktop():
+        # Desktop ends a slash command after 30 seconds, so a question asked from here is lost.
+        blocks = [f"{_describe_group(root, g, reviewer, fresh)}\n\n"
+                  + ("" if g.conflict else f"/skill-review approve {g.ids[0]}\n")
+                  + f"/skill-review reject {g.ids[0]}" for g in ready]
+        return "\n\n".join(blocks) + later
     if arg == "list" or not can_ask:
         blocks = [_describe_group(root, g, reviewer, fresh) for g in ready]
         return "\n\n".join(blocks) + "\n\nDecide with /skill-review (one question per proposal)."
@@ -2366,4 +2393,5 @@ def register(ctx: Any) -> None:
                       handler=daily.review_tool)
     ctx.register_hook("transform_tool_result", _on_tool_result)
     ctx.register_hook("on_kanban_dispatch_tick", _on_tick)
-    ctx.register_command("skill-review", _command, description="Review pending skill proposals", args_hint=USAGE)
+    for name in ("skill-review", "advanced-skill-review"):  # the plugin's own name is what people type first
+        ctx.register_command(name, _command, description="Review pending skill proposals", args_hint=USAGE)

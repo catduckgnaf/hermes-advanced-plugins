@@ -4,7 +4,7 @@
 
 Part of [Advanced plugins by catduckgnaf](../README.md).
 
-Formerly Advanced Skill Review. The plugin id is still `advanced-skill-review` and the command is still `/skill-review`.
+Formerly Advanced Skill Review. The plugin id is still `advanced-skill-review` and the command is still `/skill-review` (`/advanced-skill-review` works too).
 
 Simple on purpose: two tools, two hooks, one command, and an optional publisher. With `skills.write_approval: true`, Hermes stages every skill change and tells nobody, and the staged record says only what changes, never why. This plugin brings each proposal to you once a day, with the agent's plain-language reason, for a decision that is yours alone and final.
 
@@ -102,9 +102,10 @@ Enable it in every profile whose agents or Kanban workers stage skills and in th
 
 ## Use
 
-- `/skill-review`: walk all waiting proposals, one question each (Approve, Reject, Revise and prepare a new proposal, Skip for now). In a Desktop chat with a daily review waiting it starts the **Review all** agent turn in that chat instead, so every question carries a recommendation. That needs `plugins.entries.advanced-skill-review.allow_gateway_injection: true` in the profile's `config.yaml`; without it the command asks by itself, and Desktop ends any slash command after 30 seconds.
+- `/skill-review`: walk all waiting proposals, one question each (Approve, Reject, Revise and prepare a new proposal, Skip for now). In a Desktop chat with a daily review waiting it starts the **Review all** agent turn in that chat instead, so every question carries a recommendation. That needs `plugins.entries.advanced-skill-review.allow_gateway_injection: true` in the profile's `config.yaml`; without it, or in a profile that does not hold the daily review, Desktop shows each proposal with the command that decides it, because Desktop ends any slash command after 30 seconds.
 - `/skill-review daily`: with `inbox_mode: daily`, what is left of the current Inbox item, memory decisions and failed approvals included. In a local Desktop, CLI or TUI session it only lists them; decide with **Review all**. In a messaging chat it asks one question each, with choice buttons. Run it in the `digest_profile`.
-- `/skill-review <id>`: just that one (`<id>` or `<profile>:<id>`).
+- `/skill-review <id>`: just that one (`<id>` or `<profile>:<id>`). Desktop shows it instead of asking.
+- `/skill-review approve <id>` and `/skill-review reject <id>`: decide one without a question. Changes grouped into one decision are decided together; conflicting ones are not approved this way.
 - `/skill-review list`: read-only list with the author proposal and, when available, a separate reviewer recommendation, checks and options.
 - `/skill-review revise <id> <what to change>`: send it back with your override; the revision brief still includes the reviewer recommendation and options.
 - `/skill-review retry <id>`: apply a failed approval again.
