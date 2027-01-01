@@ -181,8 +181,9 @@ def release_held_batches(*, board: Optional[str], opened_before: Optional[int], 
 
 
 def review_card(key: str, reviewer: str, title: str, body: str, *, board: Optional[str], round_: int = 0,
-                hold: Optional[str] = None, budget: int = 0, release_now: bool = False) -> str:
-    """Add a proposal to the reviewer's open batch, or create a new batch when none is open."""
+                hold: Optional[str] = None, budget: int = 0, release_now: bool = False, criteria: str = "") -> str:
+    """Add a proposal to the reviewer's open batch, or create a new batch when none is open. ``criteria``: what the
+    reviewer weighs, once in the body of a new batch."""
     from hermes_cli import kanban_db as kb
     conn = _conn(board)
     batch_title = f"Skill review batch: {reviewer}"
@@ -204,7 +205,7 @@ def review_card(key: str, reviewer: str, title: str, body: str, *, board: Option
                           f"For each proposal, inspect its diff and record why and what changes, plus a recommendation, "
                           f"what to check, and any options with skill_proposal_explain. Do NOT approve or reject; "
                           f"the owner decides. Complete this card only after every proposal listed in its comments "
-                          f"has a recorded review.")
+                          f"has a recorded review.") + (f"\n\n{criteria}" if criteria else "")
             hold = hold or budget_hold(conn, batch_title, budget)
             batch_key = f"{CREATED_BY}:review:{reviewer}:batch:{uuid.uuid4().hex}"
             card_id = kb.create_task(conn, title=batch_title, body=batch_body, assignee=reviewer,

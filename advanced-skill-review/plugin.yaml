@@ -1,7 +1,7 @@
 name: advanced-skill-review
-label: Advanced Skill Review
+label: Advanced Review
 kind: standalone
-version: 1.7.21
+version: 1.8.0
 author: catduck
 homepage: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-skill-review
 image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/main/advanced-skill-review/assets/catalog-banner.png
@@ -64,6 +64,11 @@ config_schema:
     description: 'auto while a Desktop window reads the Inbox; on always; off never, which also turns the daily item off.'
     choices: [auto, "on", "off"]
     default: auto
+  include_memory:
+    type: boolean
+    label: Include memory proposals
+    description: 'Ask about staged memory writes beside skills, in the Inbox and the daily review. Off leaves them pending for /memory.'
+    default: true
   notices:
     label: Failure and publish notices
     description: 'auto is the Inbox while it is read, else the next digest; or inbox, telegram (the digest) or both.'
@@ -122,6 +127,11 @@ config_schema:
     label: Review proposals immediately
     description: 'Open the reviewer card as soon as an explanation is recorded and ask the owner when the reviewer finishes. Off keeps the daily batch and digest flow.'
     default: false
+  review_criteria:
+    type: string
+    label: Review criteria
+    description: 'What a reviewing agent weighs, in the reviewer''s batch and in Review all. Your text replaces the built-in criteria (see the README). Empty uses them.'
+    default: ""
   review_wait_hours:
     type: integer
     label: Hours to wait for the reviewer

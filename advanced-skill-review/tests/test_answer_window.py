@@ -41,26 +41,58 @@ def command(plugin, *kinds, surface="local", allowed=True, arg="", key="agent:ma
 @pytest.mark.parametrize("kinds", [("desktop",), ("webapp",), ("cli", "desktop")])
 def test_desktop_starts_the_agent_review_and_asks_nothing_itself(plugin, waiting, kinds):
     out, sent, asked = command(plugin, *kinds)
-    assert sent == [(plugin.daily.CHAT_PROMPT, "agent:main:local:dm:x")] and asked == []
+    assert sent == [(plugin.daily.chat_prompt(), "agent:main:local:dm:x")] and asked == []
     assert out.startswith("Reviewing 1 waiting decision in this chat")
 
 
-@pytest.mark.parametrize("kinds, kw", [(("cli",), {}), (("tui",), {}), ((None,), {}), ((), {"surface": "cli"}),
-                                       (("desktop",), {"allowed": False}), (("desktop",), {"key": ""})])
+@pytest.mark.parametrize("kinds, kw", [(("cli",), {}), (("tui",), {}), ((None,), {}), ((), {"surface": "cli"})])
 def test_everywhere_else_the_command_still_asks(plugin, waiting, kinds, kw):
     out, sent, asked = command(plugin, *kinds, **kw)
     assert sent == [] and len(asked) == 1 and "No answer; stopped" in out
 
 
-def test_one_id_is_still_asked_by_the_command(plugin, waiting):
-    _, sent, asked = command(plugin, "desktop", arg=waiting[1])
-    assert sent == [] and len(asked) == 1
+@pytest.mark.parametrize("kw", [{"allowed": False}, {"key": ""}])
+def test_desktop_lists_when_it_cannot_start_the_review(plugin, waiting, kw):
+    """Desktop ends a command after 30 seconds, so one that waits for an answer there always fails."""
+    out, sent, asked = command(plugin, "desktop", **kw)
+    assert sent == [] and asked == []
+    assert "tea-timer" in out and f"/skill-review approve {waiting[1]}" in out
 
 
-def test_without_a_daily_review_the_command_still_asks(plugin, hermes, monkeypatch, daily):
-    stage_skill(monkeypatch, hermes[0], "tea-timer")
-    _, sent, asked = command(plugin, "desktop")
-    assert sent == [] and len(asked) == 1
+def test_one_id_is_shown_in_desktop_and_asked_in_a_terminal(plugin, waiting):
+    out, sent, asked = command(plugin, "desktop", arg=waiting[1])
+    assert sent == [] and asked == [] and f"/skill-review reject {waiting[1]}" in out
+    _, _, asked = command(plugin, "cli", arg=waiting[1])
+    assert len(asked) == 1
+
+
+def test_desktop_without_a_daily_review_lists(plugin, hermes, monkeypatch, daily):
+    pid = stage_skill(monkeypatch, hermes[0], "tea-timer")
+    out, sent, asked = command(plugin, "desktop")
+    assert sent == [] and asked == [] and f"/skill-review approve {pid}" in out
+
+
+@pytest.mark.parametrize("action", ["approve", "reject"])
+def test_one_id_is_decided_without_a_question(plugin, waiting, action):
+    root, pid = waiting
+    out, sent, asked = command(plugin, "desktop", arg=f"{action} {pid}")
+    assert sent == [] and asked == [] and pid in out and pending(root) == []
+
+
+def test_deciding_an_unknown_id_changes_nothing(plugin, waiting):
+    root, pid = waiting
+    out, _, _ = command(plugin, "desktop", arg="approve nope")
+    assert "No waiting skill proposal nope" in out and pending(root) == [pid]
+
+
+def test_a_stranger_cannot_decide_by_id(plugin, waiting):
+    root, pid = waiting
+    out, _, _ = command(plugin, arg=f"approve {pid}", source=SimpleNamespace(platform="telegram", user_id="7"))
+    assert out == plugin.NOT_OWNER and pending(root) == [pid]
+
+
+def test_the_plugin_name_works_as_a_command(plugin):
+    assert plugin.ctx.commands["advanced-skill-review"] == plugin.ctx.commands["skill-review"]
 
 
 class BatchTurn:

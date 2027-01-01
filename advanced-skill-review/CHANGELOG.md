@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.8.0
+
+- **`/skill-review` no longer fails in Desktop outside the daily review's profile.** When it could not start the Review all turn, it asked from inside the command, which Desktop ends after 30 seconds. In Desktop it now shows the waiting proposals with the command that decides each one. Terminals and messaging chats still ask.
+- **New: `/skill-review approve <id>` and `/skill-review reject <id>`** decide one proposal without a question. Changes grouped into one decision are decided together, and conflicting ones are not approved this way.
+- **`/advanced-skill-review` works too**, as another name for `/skill-review`.
+
+## 1.7.22
+
+- **The plugin is now called Advanced Review**, because it covers memory as well as skills. Only the displayed name and the daily item's title change. The plugin id `advanced-skill-review`, `/skill-review`, the tools, settings, stored data and Kanban card titles stay as they are.
+- **New setting `include_memory`, default `true`.** Staged memory writes are asked beside skills, as before. Set it to `false` and they are no longer asked or listed here: open questions are withdrawn after any answer you already gave is applied, and the proposals stay pending for `/memory`. Nothing is approved or rejected by changing it.
+- **New setting `review_criteria`.** The reviewer's batch (daily and `review_now`) and Review all now weigh the same short criteria and give one short reason. Your own text replaces the built-in criteria. This adds no model call.
+
 ## 1.7.21
 
 - **Optional `review_now` mode.** With `review_first` configured, the review card opens as soon as the author explains a proposal instead of waiting for `batch_open_hour`. After the reviewer records a recommendation for the exact current content, the owner gets one Advanced Clarify question; concrete corrections still go back to the author first. An unanswered question leaves the proposal pending for the next digest. The default is off, preserving the daily batch and digest flow.

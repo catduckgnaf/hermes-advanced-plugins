@@ -54,7 +54,7 @@ Advanced Clarify runbook options can `answer`, `snooze`, `ack` (the clarify item
 
 ### Why on_kanban_dispatch_tick
 
-Like Advanced Skill Review, discovery uses the documented `on_kanban_dispatch_tick` observer. It fires in the gateway, needs no event loop, keeps working when Telegram reconnects, and the work runs on a short-lived thread with a file lock, so two gateways never announce the same incident. It acts only in the root profile's process.
+Like Advanced Review, discovery uses the documented `on_kanban_dispatch_tick` observer. It fires in the gateway, needs no event loop, keeps working when Telegram reconnects, and the work runs on a short-lived thread with a file lock, so two gateways never announce the same incident. It acts only in the root profile's process.
 
 **Requires** Hermes Agent 0.23.5 or newer and a gateway with the Kanban dispatcher running. Advanced Clarify is optional (works with Clarify 1.2.5 and newer).
 

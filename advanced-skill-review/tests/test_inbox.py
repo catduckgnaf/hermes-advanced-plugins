@@ -210,3 +210,36 @@ def test_without_clarify_notices_stay_in_the_digest(plugin, hermes):
     plugin._tell_owner(root, "Publish problem: x")
     with plugin.store.locked_state(root) as state:
         assert state["notices"] == ["Publish problem: x"]
+
+
+def test_include_memory_off_withdraws_the_question_and_leaves_the_proposal_to_slash_memory(
+        plugin, hermes, monkeypatch, inbox):
+    root, prof = hermes
+    monkeypatch.setattr(plugin.asker, "known", lambda root, key: True)
+    answered = stage_memory(monkeypatch, prof, "Prefers green tea.")
+    left = stage_memory(monkeypatch, prof, "Waters plants on Monday.")
+    skill = stage_skill(monkeypatch, prof, "demo-skill")
+    plugin.scan(root)
+    plugin.inbox_pass(root)  # default: memory is asked beside skills
+    assert set(keys(inbox)) == {f"memory-review:coding:{answered}", f"memory-review:coding:{left}",
+                                f"skill-review:coding:{skill}:inbox"}
+    inbox["answers"][f"memory-review:coding:{answered}"] = "Approve"
+    plugin.ctx.settings["include_memory"] = False
+    for _ in range(3):
+        plugin.inbox_pass(root)
+    assert "green tea" in (prof / "memories" / "MEMORY.md").read_text()  # an answer already given still counts
+    assert inbox["cleared"] == [f"memory-review:coding:{left}"] and len(inbox["asks"]) == 3
+    assert (prof / "pending/memory" / f"{left}.json").exists()
+    ok, _ = plugin.memory.decide(prof, "approve", left)  # core's own /memory path
+    assert ok and "Waters plants" in (prof / "memories" / "MEMORY.md").read_text()
+
+
+def test_include_memory_back_on_asks_again(plugin, hermes, monkeypatch, inbox):
+    root, prof = hermes
+    plugin.ctx.settings["include_memory"] = False
+    mid = stage_memory(monkeypatch, prof, "Prefers green tea.")
+    plugin.inbox_pass(root)
+    assert inbox["asks"] == []
+    plugin.ctx.settings["include_memory"] = True
+    plugin.inbox_pass(root)
+    assert keys(inbox) == [f"memory-review:coding:{mid}"]

@@ -52,7 +52,7 @@ PLUGINS = {
     "advanced-kanban": ("Kanban", "kanban", ["Wait: CI", "Wait: review", "Wait: time"], ["Follow-up"]),
     "advanced-cron": ("Cron", "cron", ["Failed run"], ["Rerun", "Fix", "Snooze", "Ack"]),
     "advanced-clarify": ("Clarify", "clarify", ["Worker asks"], ["Inbox", "Telegram", "Owner"]),
-    "advanced-skill-review": ("Skill Review", "skill-review", ["Proposal"], ["Explain", "Approve", "Reject"]),
+    "advanced-skill-review": ("Review", "skill-review", ["Proposal"], ["Explain", "Approve", "Reject"]),
     "advanced-compression": ("Compression", "compression", ["Tool calls", "Errors", "Your words"], ["Checked summary"]),
     "advanced-inbox": ("Inbox", "inbox", ["Questions", "Skills", "Cron", "Alerts"], ["One page"]),
     "advanced-drive": ("Drive", "drive", ["Google Drive", "NAS share", "Any folder"], ["Side by side"]),

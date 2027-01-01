@@ -1,80 +1,46 @@
+![Hermes Advanced Plugins](assets/suite-banner.png)
+
 # Hermes Advanced Plugins
 
-Six plugins by catduck for the parts of Hermes I kept coming back to check: CI, questions from workers, proposed changes, failed scheduled jobs, and slow or broken compaction summaries. Install the ones you need. They extend stock [Hermes Agent](https://github.com/NousResearch/hermes-agent) without patching it.
+Six plugins in this repo, plus [Advanced GitHub](https://github.com/catduckgnaf/hermes-advanced-github) and [Advanced Drive](https://github.com/catduckgnaf/advanced-drive) in their own. They cover the checks I kept doing by hand. Install the ones you need. They extend stock [Hermes Agent](https://github.com/NousResearch/hermes-agent) without patching it.
 
-A worker could finish its part of a PR and still need me to come back when CI finished. Apparently I was the callback. Now the card waits for its own checks and comes back with the result.
+The same pages, kept in sync from the plugin READMEs, are at <https://catduckgnaf.github.io/hermes-advanced-docs/>.
 
-| If you want to… | Install |
+| Plugin | The problem |
 | --- | --- |
-| Park a card until CI, a review, a merge, or a time | [Advanced Kanban](advanced-kanban/) |
-| Answer a worker's question after its session has ended | [Advanced Clarify](advanced-clarify/) |
-| See what a proposed skill or memory change does before you decide | [Advanced Skill Review](advanced-skill-review/) |
-| Hear about a failed scheduled job and decide what to do | [Advanced Cron](advanced-cron/) |
-| Deal with those notices and questions in Hermes Desktop | [Advanced Inbox](advanced-inbox/) |
-| Compact in seconds on a local model, and never keep a summary that isn't one | [Advanced Compression](advanced-compression/) |
+| [Advanced Kanban](advanced-kanban/) | A card has to wait for CI, a review, a merge or a time. The same card parks itself and comes back with the result. |
+| [Advanced Clarify](advanced-clarify/) | A worker has a question and nobody is in the chat. You get one message with buttons, and the answer goes back to whoever asked. |
+| [Advanced Review](advanced-skill-review/) | An agent wants to change a skill or a memory. You see what would change, and why, before you approve it. The plugin id is `advanced-skill-review`. |
+| [Advanced Cron](advanced-cron/) | A scheduled job failed and nobody noticed. You get one notice: rerun it, fix it, snooze it or acknowledge it. |
+| [Advanced Inbox](advanced-inbox/) | Questions and notices end up in too many chats. One page in Hermes Desktop lists them, and you can answer from there. |
+| [Advanced Compression](advanced-compression/) | Compaction is slow, or keeps a reply that is not a summary. A local model writes it, and it is checked before Hermes keeps it. |
+| [Advanced GitHub](https://github.com/catduckgnaf/hermes-advanced-github) | The GitHub bell is a second inbox. Notifications and open pull requests get their own page in Hermes Desktop. |
+| [Advanced Drive](https://github.com/catduckgnaf/advanced-drive) | The agent can read your folders. You can browse them from Hermes, read-only until you say otherwise. |
 
-![Advanced Inbox sample data showing its title, category tabs, and actions on a skill proposal](assets/advanced-inbox-sample.png)
+![Advanced Inbox sample data: the page title, category tabs, and actions on a skill proposal](assets/advanced-inbox-sample.png)
 
-*Sample-data capture. The Advanced Inbox page lets you review a proposal here without going back to the chat that created it. [View the full capture](advanced-inbox/assets/advanced-inbox-all.png).*
+*Sample data, not a live install. [The full capture](advanced-inbox/assets/advanced-inbox-all.png).*
 
-## What each plugin does
+## Install
 
-### Let the card wait for CI
+Kanban, Clarify, Review, Cron and Compression need Hermes 0.23.5 or newer. Inbox, GitHub and Drive need Hermes 1.0 or newer. Inbox, GitHub and Drive are pages in Hermes Desktop.
 
-A worker calls [`kanban_wait_then`](advanced-kanban/) with the condition and what the next worker should do. The **same card** moves to Scheduled. When the condition is met or times out, the plugin comments with the outcome and returns that card to Ready. Stock Kanban still decides when it runs; a card linked to a PR can remain Ready for up to 24 hours before core respawns it. GitHub waits use the gateway user's authenticated `gh` CLI and do not write to GitHub.
-
-**Simulated demo, not a live run:** one card, `DEMO-KB-017`, moves through the wait and is not replaced by a follow-up card.
-
-```text
-DEMO-KB-017  Scheduled
-  waiting for CI on the PR head
-
-DEMO-KB-017  Ready
-  outcome comment: CI passed; continue with the review instructions
+```bash
+hermes plugins install advanced-kanban --enable
 ```
 
-Ready means eligible for stock Kanban to pick up, not that a worker starts immediately.
+Swap in the plugin name. All eight are in the [Hermes plugin catalog](https://github.com/NousResearch/hermes-agent/tree/main/plugin-catalog). A catalog install is the commit a Nous maintainer reviewed, which can be older than the git repo. `hermes plugins update <name>` moves it to the next reviewed pin. `hermes plugins list` shows which source you have.
 
-### Ask a question that can wait for an answer
-
-[Advanced Clarify](advanced-clarify/) lets a worker or script give you a reason and choices. A nightly backup can ask what to do after a failure; if the same question comes up again, a stable key lets it update the existing question. Answer through Telegram or through Advanced Inbox with Clarify enabled. A blocked Kanban worker can pick up your answer when its card is unblocked.
-
-[See a sample backup question](assets/clarify-demo.png) *(rendered from simulated fixture output, not a Telegram screenshot).*
-
-### See what a proposal changes before approving it
-
-[Advanced Skill Review](advanced-skill-review/) puts the proposed change and the agent's reason in front of you. If the agent didn't supply a reason, the review says so. Approve or reject in `/skill-review` or through the supported Inbox setup. You make the decision. The optional publisher can open a PR on supported managed-copy setups; it doesn't merge it. Read the publishing defaults before enabling it.
-
-### Find out when a routine fails
-
-[Advanced Cron](advanced-cron/) watches the gateway profile by default. You can opt other profiles in. With Clarify enabled, a failed run can offer Rerun, Fix, Snooze, or Ack; without it, you get a notice with commands. Repeated failures can update the same incident rather than starting a new conversation about the same backup.
-
-[See a sample failed run](assets/cron-demo.png) *(rendered from simulated fixture output, not a Telegram screenshot).*
-
-### Compact in seconds, and check what gets kept
-
-[Advanced Compression](advanced-compression/) is Hermes' own compressor with a different summary call: rules record every action, error and file in milliseconds, and your local model writes only the reasoning sections, so a compaction takes seconds instead of minutes. Every summary is checked before Hermes keeps it, and core's own compression route stays the fallback.
-
-### Handle it from Desktop
-
-[Advanced Inbox](advanced-inbox/) is a separate page from Hermes' built-in Inbox for scheduled job results. It groups notices from the advanced plugins and your own scripts. With Clarify enabled in the active profile, you can answer questions from the page. Inbox storage is profile-local by default; check each plugin's delivery settings before assuming a notice will also appear in Telegram.
-
-## Install and update
-
-Advanced Kanban, Clarify, Skill Review, Cron, and Compression require Hermes Agent 0.23.5 or later. Advanced Inbox requires Hermes Agent and Hermes Desktop 1.0 or later.
+To follow this repository instead of the catalog pin:
 
 ```bash
 hermes plugins install 'catduckgnaf/hermes-advanced-plugins#advanced-kanban' --enable
 ```
 
-Replace `advanced-kanban` with the plugin you want. Follow its README for which profiles to enable it in and whether to restart the gateway. Use `hermes plugins list` to confirm the source, `hermes plugins check-updates` to see what's available, and `hermes plugins update <name>` to apply a specific update.
+GitHub and Drive have their own repos: `catduckgnaf/hermes-advanced-github` and `catduckgnaf/advanced-drive`. Each plugin's README says which profiles to enable and whether to restart the gateway.
 
-Advanced Kanban, Clarify, Skill Review, Cron and Inbox are in the [Hermes plugin catalog](https://github.com/NousResearch/hermes-agent/tree/main/plugin-catalog), so they also install by name: `hermes plugins install advanced-kanban --enable`. A catalog install gets the commit a Nous maintainer reviewed, which can be older than this repository, and `hermes plugins update <name>` moves it to the next reviewed pin. Advanced Compression is not in the catalog yet; install it from Git as above. A Git install follows this repository and is not a reviewed catalog install.
+Read that plugin's disclosure before you enable it. Some of them shell out, write under the Hermes home, or call Hermes internals that can change between releases.
 
-For maintainers: a release reaches catalog users only through a pull request on `hermes-agent` that moves each entry's pin. The **Catalog bump** workflow (Actions) writes the updated entries and the pull request text with `tools/catalog_entries.py`; **Catalog validate** runs Nous's `hermes plugins validate` on every pull request here.
+For maintainers: catalog users get a release only when a pull request on `hermes-agent` moves that entry's pin. The Catalog bump workflow writes the pull request with `tools/catalog_entries.py`. Catalog validate runs `hermes plugins validate` on every pull request here.
 
-## Before enabling
-
-Each plugin README explains the commands it can run, where it writes data, and what it sends. Read the settings for Skill Review publishing, Clarify check commands, and Cron delivery before enabling those features. Some plugins use Hermes internals or on-disk formats that can change between releases.
-
-[Advanced Delegation](https://github.com/NousResearch/hermes-official-plugins/tree/main/advanced-delegation) was the design example, not a dependency. This project is maintained by catduck, not Nous Research. [MIT](LICENSE).
+[Advanced Delegation](https://github.com/NousResearch/hermes-official-plugins/tree/main/advanced-delegation) was the design example, not a dependency. Maintained by catduck, not Nous Research. [MIT](LICENSE).

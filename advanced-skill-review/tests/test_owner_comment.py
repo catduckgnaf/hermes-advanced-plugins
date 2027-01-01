@@ -92,7 +92,7 @@ def test_a_comment_on_a_failed_approval_sends_only_that_proposal_back(plugin, he
     entry = saved(root)["proposals"][f"default:{pid}"]
     assert entry["revision"]["owner_override"] == COMMENT and entry["revision"]["members"] == [pid]
     assert "apply_failure" not in entry and "decision" not in entry and pending(root) == [pid]
-    assert items(daily)[-1][0] == "Skill review: 1 sent back"
+    assert items(daily)[-1][0] == "Advanced Review: 1 sent back"
 
 
 def test_a_comment_on_memory_is_kept_and_the_memory_stays_pending(plugin, hermes, monkeypatch, daily):
