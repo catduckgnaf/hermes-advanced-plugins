@@ -3,9 +3,11 @@ default ~/.hermes/hermes-agent) writing real incidents and executions, the plugi
 a fake context, and every ``hermes`` command captured instead of run."""
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -59,12 +61,16 @@ class Runner:
 
     def __init__(self):
         self.calls, self.rows, self.fail, self.cards = [], {}, set(), {}
+        self.homes = {}  # {profile: home}: `cron incidents ack` closes the row there, as Hermes does
         self.notify_out = "ok"  # what `hermes advanced-inbox notify` prints: inbox, telegram or inbox+telegram
 
     def __call__(self, *args, timeout=120):
         self.calls.append(list(args))
         if args[:2] == ("advanced-inbox", "notify") and "advanced-inbox" not in self.fail:
             return True, self.notify_out
+        if args[0] == "-p" and args[2:5] == ("cron", "incidents", "ack") and "-p" not in self.fail:
+            with contextlib.closing(sqlite3.connect(self.homes[args[1]] / "cron" / "executions.db")) as db, db:
+                db.execute("UPDATE cron_incidents SET state='closed' WHERE id=?", (args[5],))
         if args[:2] == ("clarify", "list"):
             return True, json.dumps(list(self.rows.values()))
         if args[:2] == ("kanban", "show"):
@@ -127,6 +133,7 @@ def plugin(hermes, monkeypatch):
     ctx.profile_name = "shop"
     mod.register(ctx)
     mod.ctx, mod.runner = ctx, Runner()
+    mod.runner.homes = {"default": hermes[0], "shop": hermes[1]}
     monkeypatch.setattr(mod, "run", mod.runner)
     yield mod
     sys.modules.pop(name, None)

@@ -28,6 +28,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
@@ -202,6 +203,16 @@ def _ack_sig(key: str, row: dict) -> dict:
     if marker is None:
         marker = f"ack:{row.get('count', 1)}:{row.get('last_seen', '')}"
     return _answer_sig(key, marker, "__ack__")
+
+
+def _ack_predates(row: dict, last_seen: Any) -> bool:
+    """The tap in Clarify's history is older than the failure: a repeat announced since does not reopen the question."""
+    try:
+        history = json.loads(row.get("history") or "[]")
+        tapped = max(float(h["ts"]) for h in history if h.get("event") == "ack")
+        return tapped < datetime.fromisoformat(str(last_seen)).timestamp()
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False  # no record of when it was tapped
 
 
 def _sig_token(sig: dict) -> str:
@@ -386,14 +397,120 @@ def _reconcile_in_flight(root: Path, st: dict, now: float) -> None:
             core.save_state(root, st)
 
 
-def _clear_clarify_for_job(st: dict, ent: dict, profile: str, job_id: str) -> None:
-    """Clear the Clarify question for ``profile+job_id`` when acked outside Clarify."""
+def _clear_clarify_for_job(st: dict, ent: dict, profile: str, job_id: str) -> Optional[bool]:
+    """Clear the Clarify question for ``profile+job_id``. None: there is none. False: the clear did not succeed."""
     job_rec = _job_record(st, profile, job_id)
     key = ent.get("key") or job_rec.get("key")
     if key and (ent.get("via") == "clarify" or job_rec.get("key")):
         ok, _ = run("clarify", "clear", "--key", key)
         if ok and job_rec.get("key") == key:
             job_rec.pop("key", None)
+        return ok
+    return None
+
+
+def _desktop_report(home: Path, job_id: str) -> tuple[bool, str]:
+    """``(still shown, text)`` for the job's row in Desktop's Routines page, which this plugin cannot dismiss."""
+    seen = core.desktop_attention(home, job_id)
+    if seen["state"] == "none":
+        return False, "Desktop Routines has no failed run to show for this job."
+    if seen["state"] == "unreadable":
+        return True, "Desktop Routines: not dismissed, and its state could not be read."
+    what = "failed" if seen["state"] == "failed" else "did not deliver its result"
+    run_id = f" {seen['run_id']}" if seen.get("run_id") else ""
+    why = f" ({core.short(seen['error'], 120)})" if seen.get("error") else ""
+    return True, (f"NOT dismissed in Desktop by this action: Routines lists a job under Needs attention while its "
+                  f"newest run is a problem, and run{run_id} {what}{why}. Hermes gives plugins no way to dismiss "
+                  "that row. Use Dismiss on the row if your Desktop has it (builds after 1.1.2).")
+
+
+def _ack(root: Path, st: dict, ent: dict, job_rec: dict, home: Path, inc: dict, incidents: list[dict], *,
+         origin: str, occurrence: Optional[str]) -> tuple[bool, str]:
+    """Acknowledge one exact failure and clear the question about it; say what Desktop still shows.
+
+    Core closes an incident by id, and a repeat of the same error reuses that id, so the failure the owner saw
+    is compared first: ``occurrence`` when the command names it, else the last one this plugin announced.
+    Core's command also exits 0 when it changed nothing, so the result is read back. Repeating it is harmless."""
+    profile, incident_id, job_id = ent["profile"], inc["id"], inc["job_id"]
+    current = core.occurrence(inc["last_seen_at"])
+    expected = occurrence or (core.occurrence(ent.get("last_seen")) if ent.get("notified") else current)
+    if inc["state"] in core.OPEN and expected != current:
+        if origin == "clarify":
+            ent["ack_stale"] = True  # sync_answers asks again about the newer failure
+        return False, (f"Not acknowledged: {incident_id} failed again ({core.when(inc['last_seen_at'])}) after the "
+                       f"failure this Ack was for. For the newest one: /cron-review ack {core.ack_ref(profile, inc)}")
+    if inc["state"] not in (*core.OPEN, "closed"):
+        return False, f"Nothing to acknowledge: incident {incident_id} in {profile} is {inc['state']}."
+
+    receipt = ent.get("ack") if (ent.get("ack") or {}).get("occurrence") == current else None
+    already, raced = inc["state"] == "closed", False
+    if not already:
+        ok, out = run("-p", profile, "cron", "incidents", "ack", incident_id)
+        if ok:
+            read_ok, incidents = core.read_incidents_checked(home)
+            after = next((i for i in incidents if i["id"] == incident_id), None) if read_ok else None
+            if after is None or after["state"] != "closed":
+                ok, out = False, f"Hermes did not confirm it closed the incident: {out}"
+            else:
+                raced = after["last_seen_at"] != inc["last_seen_at"]
+        if not ok:
+            msg = f"Ack failed: {core.short(out, 200)}"
+            if ent.get("ack_failed_noticed") != incident_id:
+                if _notice(f"Ack failed: {core.label(profile)} / {job_id}",
+                           f"Could not acknowledge incident {incident_id} in {profile}: {core.short(out, 200)}",
+                           level="error", key=core.job_notice_key(profile, job_id), profile=profile):
+                    ent["ack_failed_noticed"] = incident_id
+                    core.save_state(root, st)
+            return False, msg
+        job_rec["last_acked_incident"] = incident_id
+        _append_history(job_rec, {"ts": time.time(), "event": "acked", "origin": origin,
+                                  "incident_id": incident_id, "last_seen": inc["last_seen_at"]})
+    ent["acked"] = True
+    if receipt is None:
+        receipt = ent["ack"] = {"occurrence": current, "at": time.time(), "origin": origin}
+
+    parts = [f"{'Already acknowledged' if already else 'Acknowledged'} {incident_id} (silenced; not recovered)."]
+    if raced:
+        parts.append("The same error happened again in that moment, and Hermes silenced that failure too.")
+    elif already and expected != current:
+        parts.append(f"The same error happened again since ({core.when(inc['last_seen_at'])}); Hermes keeps it silent.")
+    question_failed = False
+    if any(i["id"] != incident_id and i["job_id"] == job_id and i["state"] in core.OPEN for i in incidents):
+        parts.append("Another failure of this job is still open.")
+    elif not receipt.get("question_cleared"):
+        cleared = _clear_clarify_for_job(st, ent, profile, job_id)
+        receipt["question_cleared"] = cleared is not False
+        if cleared is False:
+            question_failed = True
+            parts.append("Its question could NOT be cleared; try again.")
+        elif cleared is not None:
+            parts.append("Its question is cleared.")
+    shown, desktop = _desktop_report(home, job_id)
+    parts.append(desktop)
+    msg = " ".join(parts)
+    core.save_state(root, st)
+    # A button tap has no reply of its own. Say when Desktop still lists the run, and never claim the
+    # question was cleared when it was not. A later pass replaces a failure notice once the clear works.
+    if origin == "clarify":
+        if question_failed:
+            kind = "failed"
+        elif shown:
+            kind = "shown"
+        elif receipt.get("notice_kind") == "failed":
+            kind = "cleared"
+        else:
+            kind = None
+        if kind and kind != receipt.get("notice_kind"):
+            title = {
+                "failed": f"Acknowledged, question not cleared: {core.label(profile)} / {job_id}",
+                "shown": f"Acknowledged, still in Desktop: {core.label(profile)} / {job_id}",
+                "cleared": f"Question cleared: {core.label(profile)} / {job_id}",
+            }[kind]
+            if _notice(title, msg, key=core.job_notice_key(profile, job_id), profile=profile):
+                receipt["notice_kind"] = kind
+                receipt["noticed"] = True
+                core.save_state(root, st)
+    return not question_failed, msg
 
 
 def _record_blocked_notice(root: Path, st: dict, ent: dict, sig: dict, title: str, text: str) -> bool:
@@ -412,14 +529,16 @@ def _record_blocked_notice(root: Path, st: dict, ent: dict, sig: dict, title: st
 
 def dispatch_action(root: Path, profile: str, incident_id: str, action: str, *, origin: str = "cli",
                     st: Optional[dict] = None, wait: bool = True, answer_sig: Optional[dict] = None,
-                    clarify_key: Optional[str] = None, _sent_run: Optional[list[bool]] = None) -> tuple[bool, str]:
+                    clarify_key: Optional[str] = None, occurrence: Optional[str] = None,
+                    _sent_run: Optional[list[bool]] = None) -> tuple[bool, str]:
     """Single locked durable dispatch path for Clarify answers, ``/cron-review``, Fix completion and CLI."""
     if st is None:
         sent_flag = [False]
         try:
             with core.locked_state(root, wait=wait) as state:
                 return dispatch_action(root, profile, incident_id, action, origin=origin, st=state, wait=wait,
-                                       answer_sig=answer_sig, clarify_key=clarify_key, _sent_run=sent_flag)
+                                       answer_sig=answer_sig, clarify_key=clarify_key, occurrence=occurrence,
+                                       _sent_run=sent_flag)
         except BlockingIOError:
             return False, "Busy: another advanced-cron pass or action is running; try again shortly."
         except core.StateError as exc:
@@ -447,6 +566,11 @@ def dispatch_action(root: Path, profile: str, incident_id: str, action: str, *, 
         "profile": profile, "id": incident_id, "job_id": inc["job_id"], "round": 0,
         "last_seen": inc["last_seen_at"]})
     job_rec = _job_record(st, profile, inc["job_id"])
+
+    if action == "ack":
+        ok, msg = _ack(root, st, ent, job_rec, home, inc, incidents, origin=origin, occurrence=occurrence)
+        log.info("ack %s:%s (%s) -> %s", profile, incident_id, origin, msg)
+        return ok, msg
 
     if action != "snooze" and inc.get("state") not in core.OPEN:
         ent.update(done=inc.get("state"), done_at=ent.get("done_at") or now)
@@ -563,29 +687,6 @@ def dispatch_action(root: Path, profile: str, incident_id: str, action: str, *, 
                 core.save_state(root, st)
             msg = f"Rerun outcome unknown (will not auto-retry): {core.short(out, 200)}"
 
-    elif action == "ack":
-        ok, out = run("-p", profile, "cron", "incidents", "ack", incident_id)
-        if ok:
-            ent["acked"] = True
-            job_rec["last_acked_incident"] = incident_id
-            _append_history(job_rec, {"ts": time.time(), "event": "acked", "origin": origin,
-                                      "incident_id": incident_id})
-            if origin != "clarify":
-                siblings_open = any(i["id"] != incident_id and i["job_id"] == inc["job_id"]
-                                    and i.get("state") in core.OPEN for i in incidents)
-                if not siblings_open:
-                    _clear_clarify_for_job(st, ent, profile, inc["job_id"])
-            core.save_state(root, st)
-            msg = f"Acknowledged {incident_id} (silenced; not recovered)."
-        else:
-            msg = f"Ack failed: {core.short(out, 200)}"
-            if ent.get("ack_failed_noticed") != incident_id:
-                if _notice(f"Ack failed: {core.label(profile)} / {inc['job_id']}",
-                           f"Could not acknowledge incident {incident_id} in {profile}: {core.short(out, 200)}",
-                           level="error", key=core.job_notice_key(profile, inc["job_id"]), profile=profile):
-                    ent["ack_failed_noticed"] = incident_id
-                    core.save_state(root, st)
-
     elif action == "fix":
         ok_jobs, jobs = core.read_jobs_checked(home)
         if not ok_jobs:
@@ -637,9 +738,10 @@ def dispatch_action(root: Path, profile: str, incident_id: str, action: str, *, 
 
 
 def act(root: Path, profile: str, incident_id: str, action: str, st: Optional[dict] = None, *,
-        wait: bool = True, origin: str = "cli") -> tuple[bool, str]:
+        wait: bool = True, origin: str = "cli", occurrence: Optional[str] = None) -> tuple[bool, str]:
     """rerun | ack | fix | snooze for one incident through the single locked durable dispatch path."""
-    return dispatch_action(root, profile, incident_id, action, origin=origin, st=st, wait=wait)
+    return dispatch_action(root, profile, incident_id, action, origin=origin, st=st, wait=wait,
+                           occurrence=occurrence)
 
 
 def resolve_unknown(root: Path, profile: str, ref_id: str, *, note: str = "",
@@ -879,7 +981,8 @@ def _notify(st: dict, ent: dict, profile: str, home: Path, inc: dict, event: str
                 # Do not overwrite or reopen an unhandled owner decision.
                 return
             need_reopen = True
-        elif existing.get("state") == "acked" and job_rec.get("last_acked_incident") not in (None, inc["id"]):
+        elif existing.get("state") == "acked" and (
+                ent.get("ack_stale") or job_rec.get("last_acked_incident") not in (None, inc["id"])):
             need_reopen = True
 
         def _ask(ask_key: str, with_reopen: bool = False) -> tuple[bool, str]:
@@ -943,8 +1046,8 @@ def _recovered(st: dict, ent: dict, profile: str, inc: dict, rows: dict) -> None
     if ent.get("via") == "clarify" or job_rec.get("key"):
         key = ent.get("key") or job_rec.get("key")
         state = (rows.get(key) or {}).get("state") if key else None
-        # Clear Clarify on verified recovery OR when acked outside Clarify (/cron-review ack), as 1.2.5 does.
-        # Leave alone if already resolved, or if Clarify's own Ack closed it (message already says Acknowledged).
+        # ``_ack`` clears a Clarify-button question, including a failed clear's retry. The row snapshot
+        # for this pass was taken before that, so a row that still says acked is not cleared again here.
         if key and state != "resolved" and not (state == "acked" and inc["state"] == "closed"):
             ok, _ = run("clarify", "clear", "--key", key)
             if ok and job_rec.get("key") == key:
@@ -1062,7 +1165,9 @@ def sync_answers(st: dict, root: Path, rows: dict, now: Optional[float] = None) 
     ordered = sorted(st["incidents"].values(), key=lambda e: str(e.get("last_seen") or ""), reverse=True)
     for ent in ordered:
         key = ent.get("key") or ""
-        if not key or key in processed_keys or ent.get("via") != "clarify" or ent.get("done"):
+        question_left = (ent.get("ack") or {}).get("question_cleared") is False
+        if (not key or key in processed_keys or ent.get("via") != "clarify"
+                or (ent.get("done") and not question_left)):
             continue
         row = rows.get(key)
         if not row:
@@ -1133,12 +1238,26 @@ def sync_answers(st: dict, root: Path, rows: dict, now: Optional[float] = None) 
                          f"(no automatic action taken):\n{shown}"),
                         level="warning", key=core.revise_notice_key(ent["profile"], ent["job_id"]),
                         profile=ent["profile"])
-        elif row.get("state") == "acked" and not ent.get("acked"):
+        elif row.get("state") == "acked" and (
+                not ent.get("acked") or (ent.get("ack") or {}).get("question_cleared") is False):
             ack_sig = _ack_sig(key, row)
             if _is_answer_handled(ent, ack_sig, job_rec):
                 continue
-            ok, msg = dispatch_action(root, ent["profile"], ent["id"], "ack", origin="clarify", st=st)
+            ent.pop("ack_stale", None)
+            ok, msg = dispatch_action(root, ent["profile"], ent["id"], "ack", origin="clarify", st=st,
+                                      occurrence="older" if _ack_predates(row, ent.get("last_seen")) else None)
             ent["last_action"] = msg
+            if ent.get("ack_stale"):
+                # The tap was for an older failure: keep the newer one open and ask about it.
+                home = homes[ent["profile"]]
+                inc = next((i for i in core.read_incidents(home) if i["id"] == ent["id"]), None)
+                if inc is not None and inc["state"] in core.OPEN:
+                    _record_answer_handled(ent, ack_sig, job_rec)
+                    ent["last_seen"] = inc["last_seen_at"]
+                    _notify(st, ent, ent["profile"], home, inc, "reopened", True, rows, now)
+                ent.pop("ack_stale", None)
+                core.save_state(root, st)
+                continue
             if ok:
                 _record_answer_handled(ent, ack_sig, job_rec)
                 core.save_state(root, st)
@@ -1200,6 +1319,7 @@ def scan_incidents(st: dict, root: Path, now: float, clarify: bool, rows: dict, 
                     ent.pop("done", None)
                     ent.pop("done_at", None)
                     ent.pop("acked", None)
+                    ent.pop("ack", None)
                 elif ent.get("last_seen") != inc["last_seen_at"]:
                     event = "repeat" if ent.get("notified") else "new"
                 elif ent.get("via") == "send" and (ent.get("snooze_until") or now + 1) <= now:
@@ -1450,7 +1570,8 @@ def desktop_listing(items: list[tuple[str, Path, dict]]) -> str:
     for profile, home, inc in items:
         d = core.describe(profile, inc, core.read_jobs(home).get(inc["job_id"]), core.last_good_run(home, inc["job_id"]))
         best = d["recommended"].lower()
-        lines = [("Recommended: " if a == best else "Or: ") + f"/cron-review {a} {profile}:{inc['id']}"
+        lines = [("Recommended: " if a == best else "Or: ") + f"/cron-review {a} "
+                 + (core.ack_ref(profile, inc) if a == "ack" else f"{profile}:{inc['id']}")
                  for a in sorted(REVIEW_ACTIONS, key=lambda a: a != best)]
         blocks.append("\n".join([d["title"], d["text"], *lines]))
     return "\n\n".join(blocks)
@@ -1470,6 +1591,14 @@ def review(raw_args: str = "", source: Any = None, **_: Any) -> str:
         if not sep or not profile or not inc_id:
             return "Usage: /cron-review resolve-unknown PROFILE:INCIDENT"
         return resolve_unknown(root, profile, inc_id, wait=False)[1]
+    if verb == "ack" and ref.strip():
+        # Not limited to open incidents: one that is already acknowledged answers what is still shown.
+        profile, inc_id, token = core.split_ref(ref)
+        home = profile_homes(root).get(profile)
+        ok_inc, known = core.read_incidents_checked(home) if home is not None else (True, [])
+        if ok_inc and not any(i["id"] == inc_id for i in known):
+            return "Usage: /cron-review ack PROFILE:INCIDENT[@FAILURE] (see /cron-review list)"
+        return dispatch_action(root, profile, inc_id, "ack", origin="review", wait=False, occurrence=token)[1]
     items = open_incidents(root)
     if not items:
         return "No open cron incidents."
@@ -1497,7 +1626,9 @@ def review(raw_args: str = "", source: Any = None, **_: Any) -> str:
         if pick == "skip":
             report.append(f"{inc['id']}: skipped.")
             continue
-        report.append(f"{inc['id']}: {dispatch_action(root, profile, inc['id'], pick, origin='review', wait=False)[1]}")
+        said = dispatch_action(root, profile, inc["id"], pick, origin="review", wait=False,
+                               occurrence=core.occurrence(inc["last_seen_at"]))[1]
+        report.append(f"{inc['id']}: {said}")
     return "\n".join(report)
 
 
@@ -1540,6 +1671,8 @@ def _cli_setup(parser: Any) -> None:
     for name, text in (("fix", "Open a Kanban fix card for the owning profile"),
                        ("snooze", "No plain-text reminder for 1 day")):
         sub.add_parser(name, help=text).add_argument("ref", metavar="PROFILE:INCIDENT")
+    sub.add_parser("ack", help="Acknowledge one exact failure, clear its question, and say what Desktop still shows") \
+        .add_argument("ref", metavar="PROFILE:INCIDENT[@FAILURE]")
     ru = sub.add_parser("resolve-unknown", help="Close an unknown or queued rerun outcome after owner verification")
     ru.add_argument("ref", metavar="PROFILE:INCIDENT")
     ru.add_argument("--note", default="", help="Optional verification note")
@@ -1567,6 +1700,11 @@ def _cli(args: Any) -> None:
             if d.get("status") in ("unknown", "queued"):
                 print(f"{d['status']} {key} job={ent.get('job_id')}: "
                       f"{d.get('reason') or d.get('detail') or 'verify manually'}")
+            home = profile_homes(root).get(ent["profile"])
+            if ent.get("ack") and home is not None:
+                shown, desktop = _desktop_report(home, ent["job_id"])
+                if shown:
+                    print(f"acknowledged {key} job={ent['job_id']}: {desktop}")
             if ent.get("last_revision"):
                 print(f"revision {key}: {ent['last_revision']}")
     elif cmd == "scan":
@@ -1576,6 +1714,11 @@ def _cli(args: Any) -> None:
             print(str(exc), file=sys.stderr)
             sys.exit(1)
         print("done")
+    elif cmd == "ack":
+        profile, incident, token = core.split_ref(args.ref)
+        ok, msg = act(root, profile, incident, "ack", occurrence=token)
+        print(msg)
+        sys.exit(0 if ok else 1)
     elif cmd in ("fix", "snooze"):
         profile, _, incident = args.ref.partition(":")
         ok, msg = act(root, profile, incident, cmd)
